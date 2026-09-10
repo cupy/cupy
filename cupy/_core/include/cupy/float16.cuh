@@ -25,6 +25,7 @@ class float16 {
 private:
   half  data_;
 public:
+  typedef half native_type;
   __device__ float16() {}
   __device__ float16(float v) : data_(v) {}
 
@@ -39,6 +40,7 @@ public:
   explicit __device__ float16(const __half_raw &v) : data_(v) {}
 
   __device__ operator float() const {return float(data_);}
+  __device__ native_type _as_native() const { return data_; }
 
   // To float16: using template so it's ok if float16 is undefined
   template<typename T, 
