@@ -37,6 +37,12 @@ import cupy as cp         # 仍然可用：xp is cp
 模块对象**，不会出现两份类定义，`isinstance` / `except` 行为完全一致。已有代码无需修改，
 新代码建议使用 `import numpy_xpu as xp`。
 
+> **与上游 `cupy` 发行版冲突——两者不可同时安装。** `numpy-ascend` 与上游
+> [`cupy`](https://pypi.org/project/cupy/) 都会安装顶层 `cupy/` 目录；装到同一环境会
+> **互相覆盖对方的 `cupy/` 文件**，因此两者**互斥**——每个环境只选其一
+>（`pip install numpy-ascend` *或* `pip install cupy`），切勿同时安装。
+> （pip 目前不会自动强制此约束，需由使用者自行保证。）
+
 ## 特性
 
 1. 默认 dtype `float32`（与 GPU 上的 CuPy 一致）——数学计算可获得 10–200 倍 NPU 加速。

@@ -5,17 +5,17 @@
 By Qingfeng Xia
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![CANN](https://img.shields.io/badge/CANN-8.5%20%7C%209.0-orange.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Ascend%20910B-green.svg)]()
 [![Version](https://img.shields.io/badge/version-0.1.0-brightgreen.svg)]()
 [![Coverage](https://img.shields.io/badge/pytest%20pass%20rate-90%25-orange)]()
 
-[API Docs](https://numpy.org/doc/2.4/reference/index.html) | [Developer Docs](docs/ascend/DeveloperNotes.md) | [Benchmark](tools/benchmark.py) | [Architecture](docs/image/numpy-xpu-architecture.jpg) | [Issues](https://github.com/qingfengxia/numpy-ascend/issues)
+[API Docs](https://numpy.org/doc/2.4/reference/index.html) | [Developer Docs](https://github.com/qingfengxia/numpy-ascend/docs/ascend/Readme.md) | [Benchmark](https://github.com/qingfengxia/numpy-ascend/tools/benchmark.py) | [Architecture](https://github.com/qingfengxia/numpy-ascend/docs/image/numpy-xpu-architecture.jpg) | [Issues](https://github.com/qingfengxia/numpy-ascend/issues)
 
 </div>
 
-[English](README.md) | [中文 Readme](Readme_ZH.md)
+[English](README.md) | [中文 Readme](https://github.com/qingfengxia/numpy-ascend/Readme_ZH.md)
 
 **numpy-ascend** brings the CuPy ndarray API to Huawei Ascend NPUs. It is a fork
 of CuPy (v14 lineage, NumPy 2.x) with the CUDA backend replaced by an Ascend
@@ -42,6 +42,14 @@ because the Cython/C++ sources and the wider `import cupy` ecosystem hard-code
 it; both names resolve to the **same module object**, so there is no duplicated
 set of classes and `isinstance` / `except` behave identically. Existing code
 needs no change; new code should prefer `import numpy_xpu as xp`.
+
+> **Conflict with the upstream `cupy` distribution — do not install both.**
+> `numpy-ascend` and the upstream [`cupy`](https://pypi.org/project/cupy/)
+> package both ship a top-level `cupy/` directory. Installing them into the
+> same environment will **overwrite each other's `cupy/` files**, so the two
+> distributions are **mutually exclusive** — use exactly one of them per
+> environment (`pip install numpy-ascend` *or* `pip install cupy`), never both.
+> (pip does not enforce this automatically today, so the choice is left to you.)
 
 ## Features
 
