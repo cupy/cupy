@@ -57,16 +57,56 @@ cudaError_t cudaGetLastError() {
     return ACL_ERROR_NONE; // Placeholder: AscendCL functions return error codes directly.
 }
 
-cudaError_t cudaDriverGetVersion(int *driverVersion) {
-    // CANN driver package version might be obtained through other means (e.g., system info).
-    *driverVersion = 820; // TODO: Assuming CANN 8.2
+// Version reporting.
+//
+// cudaDriverGetVersion / cudaRuntimeGetVersion answer two DIFFERENT questions
+// on Ascend, and only the second one is answerable through AscendCL:
+//
+//  * driver  -- the Ascend *driver package* has its own release line
+//               (e.g. 25.3.1, see /usr/local/Ascend/driver/version.info).
+//               AscendCL exposes no query for it; it is only reachable outside
+//               ACL: `npu-smi info`, that version.info file, or the driver
+//               package's DCMI (`dcmi_get_driver_version` in libdcmi.so,
+//               header /usr/local/Ascend/driver/include/dcmi_interface_api.h).
+//               None of them is a stable AscendCL contract, and reporting the
+//               CANN number here would be a lie, so: UNSUPPORTED.
+//
+//  * runtime -- the CANN toolkit/runtime release. Taken from the toolkit's own
+//               version headers (version/runtime_version.h, then
+//               version/cann_version.h; see cupy_ascend_common.h).
+//               Deliberately NOT aclrtGetVersion(), whose value is the ACL
+//               *interface* version (1.17.0 on CANN 9.0.1) -- a different
+//               number space from CANN releases.
+//
+// The runtime value is encoded the CUDA way (major * 1000 + minor * 10 +
+// patch) so existing callers keep working, i.e. ``driverGetVersion() >= 11030``
+// stays false on Ascend because a CANN number never reaches a CUDA-era
+// threshold.
+//
+// Caveat: it is the version the extension was *built* against; a later CANN
+// upgrade is not reflected. The runtime-accurate query would be
+// aclsysGetVersionStr/Num(pkgName, ...), whose `pkgName` strings are
+// undocumented -- needs an NPU to pin down before use.
+static cudaError_t _cann_version_as_int(int major, int minor, int patch,
+                                        int *out) {
+    *out = major * 1000 + minor * 10 + patch;
     return ACL_SUCCESS;
 }
 
+cudaError_t cudaDriverGetVersion(int *driverVersion) {
+    *driverVersion = 0;
+    return ACL_ERROR_FEATURE_UNSUPPORTED;
+}
+
 cudaError_t cudaRuntimeGetVersion(int *runtimeVersion) {
-    // TODO: aclsysGetCANNVersion(aclCANNPackageName name, aclCANNPackageVersion *version);
-    *runtimeVersion = 820; // Placeholder: Assuming CANN 8.2
-    return ACL_SUCCESS;
+#if defined(CUPY_ASCEND_RUNTIME_MAJOR)
+    return _cann_version_as_int(CUPY_ASCEND_RUNTIME_MAJOR,
+                                CUPY_ASCEND_RUNTIME_MINOR,
+                                CUPY_ASCEND_RUNTIME_PATCH, runtimeVersion);
+#else
+    *runtimeVersion = 0;
+    return ACL_ERROR_FEATURE_UNSUPPORTED;
+#endif
 }
 
 // Primary context management, cuDevicePrimaryCtxRetain()
@@ -207,7 +247,8 @@ cudaError_t cudaMalloc(void** ptr, size_t size) {
 
 cudaError_t cudaMallocAsync(...) {
     // WARNING: Missing direct equivalent in AscendCL for asynchronous allocation.
-    throw std::runtime_error("cudaMallocAsync() is not supported on ASCEND");
+    throw std::runtime_error(
+        "mallocAsync() is not supported on Ascend: use the cupy memory pool");
     return ACL_ERROR_FEATURE_UNSUPPORTED;
 }
 
@@ -217,20 +258,38 @@ cudaError_t cudaHostAlloc(void** ptr, size_t size, unsigned int flags) {
     return ret;
 }
 
-cudaError_t cudaHostRegister(...) {
-    // WARNING: Missing direct equivalent in AscendCL for host memory registration.
+cudaError_t cudaHostRegister(void* ptr, size_t size, unsigned int flags) {
+    // aclrtHostRegisterV2() page-locks an *existing* host range, i.e. exactly
+    // what cudaHostRegister() does (aclrtHostRegister() is the variant that also
+    // returns a mapped device pointer, used by cudaHostRegisterMapped).
+#if defined(CUPY_ASCEND_CANN_VERSION) && CUPY_ASCEND_CANN_VERSION >= 850
+    // CUDA flags (Portable=1, Mapped=2) have no ACL counterpart; the range is
+    // always page-locked process-wide once registered.
+    (void)flags;
+    return aclrtHostRegisterV2(ptr, size, 0);
+#else
+    (void)ptr;
+    (void)size;
+    (void)flags;
     return ACL_ERROR_FEATURE_UNSUPPORTED;
+#endif
 }
 
-cudaError_t cudaHostUnregister(...) {
-    // WARNING: Missing direct equivalent in AscendCL for host memory unregistration.
+cudaError_t cudaHostUnregister(void* ptr) {
+#if defined(CUPY_ASCEND_CANN_VERSION) && CUPY_ASCEND_CANN_VERSION >= 850
+    return aclrtHostUnregister(ptr);
+#else
+    (void)ptr;
     return ACL_ERROR_FEATURE_UNSUPPORTED;
+#endif
 }
 
 cudaError_t cudaMallocManaged(void** ptr, size_t size, unsigned int flags) {
     // WARNING: Unified Memory Management (UVM) might be handled differently in AscendCL.
     // Check AscendCL documentation for similar concepts (e.g., aclrtMalloc with specific flags).
-    throw std::runtime_error("cudaMallocManaged() is not supported on ASCEND");
+    throw std::runtime_error(
+        "mallocManaged() is not supported on Ascend: "
+        "managed/unified memory has no ACL equivalent");
     return ACL_ERROR_FEATURE_UNSUPPORTED;
 }
 
@@ -333,7 +392,9 @@ cudaError_t cudaMemsetAsync(void* dst, int value, size_t sizeBytes,
 cudaError_t cudaMemAdvise(const void *devPtr, size_t count,
                           cudaMemoryAdvise advice, int device) {
     // WARNING: Missing direct equivalent in AscendCL for memory advice.
-    throw std::runtime_error("cudaMemAdvise() is not supported on ASCEND");
+    throw std::runtime_error(
+        "memAdvise() is not supported on Ascend: "
+        "memory access advice has no ACL equivalent");
     return ACL_ERROR_FEATURE_UNSUPPORTED;
 }
 

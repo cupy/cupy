@@ -1802,7 +1802,13 @@ IF CUPY_CANN_VERSION <= 0:
             cdef dict limit = _parse_limit_string()
             dev_counts = runtime.getDeviceCount()
             self._pools = []
-            self.memoryAsyncHasStat = (runtime.driverGetVersion() >= 11030)
+            IF CUPY_CANN_VERSION > 0:
+                # Ascend: driverGetVersion() is unsupported (the Ascend driver
+                # package version has no AscendCL query) and there is no
+                # asynchronous memory pool to introspect either.
+                self.memoryAsyncHasStat = False
+            ELSE:
+                self.memoryAsyncHasStat = (runtime.driverGetVersion() >= 11030)
             prev_dev_id = runtime.getDevice()
             if (cpython.PySequence_Check(pool_handles)
                     and not isinstance(pool_handles, str)):

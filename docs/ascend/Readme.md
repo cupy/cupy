@@ -57,13 +57,14 @@
 | 文档 | 状态 | 内容 |
 |---|---|---|
 | [Package.md](Package.md) | 活跃（2026-10-17 更新命名） | **打包权威文档**：发行版命名/版本策略、wheel 结构、运行时前置（libstdc++/CANN）、安装排错 |
-| [Compliance.md](Compliance.md) | 活跃（2026-10-18） | **发布物合规**：仓库/wheel/sdist 里的 CUDA 资产审计、红线（不 vendor NVIDIA 专有头）、本地获取脚本、打包过滤器与验收命令 |
+| [Compliance.md](Compliance.md) | 活跃（2026-10-29 增 §9） | **发布物合规**：仓库/wheel/sdist 里的 CUDA 资产审计、红线（不 vendor NVIDIA 专有头）、本地获取脚本、打包过滤器与验收命令；§9 **面向用户的字符串不得出现 CUDA 字样**（P5）+ 审计脚本与例外清单 |
 | [../CudaBuild.md](../CudaBuild.md) | 活跃（2026-10-18） | **跨后端构建**：Ascend 的 xpu 抽象（4 条通道）、合规的 CUDA 编译步骤（fp16 头，12.2+ 不需要）、Ascend wheel 端到端构建与验收 A1-A5 |
 | [GithubPackagingAndPypi.md](GithubPackagingAndPypi.md) | 活跃（v3，2026-10-17） | GitHub Release + PyPI 发布全流程：workflow 矩阵、OIDC Trusted Publishing、auditwheel（实测 manylinux_2_34 基线）、本地版本段方案、`--find-links` 安装 |
 | [CondaPackage.md](CondaPackage.md) | 实战总结（2026-10-07） | conda 打包 CANN 9.0 全流程与坑；**conda 保留 per-train 包名**（`numpy-ascend-cann90`），已与 wheel 命名分家 |
 | [InstallCannOpsPackages.md](install_cann_ops_packages.md) | 操作笔记 | 自编 CANN 额外算子包（ops-sparse / ops-fft / ops-solver…） |
 | [CustomKernel.md](CustomKernel.md) | 活跃（M2/M3 落地 2026-10-25） | 自定义 AscendC Kernel（对标 `cupy.RawKernel`）基础设施设计；§8 落地记录：bisheng compile-with-cache + RawKernel/RawModule |
 | [Profiler.md](Profiler.md) | 活跃（2026-10-17） | `cudaProfilerStart/Stop` → ACL profiler（aclprof）映射：语义差异、环境变量、`msprof` 导出、NPU 测试 |
+| [ComputeCapacityDesign.md](ComputeCapacityDesign.md) | 方案（2026-10-29） | **运行时算力识别**：CANN 侧可用的 SoC/arch/显存/能力查询（`aclrtGetSocName`/`aclrtGetDeviceInfo`/`aclGetCannAttribute`/`op::CheckSupport`，含 pyACL 结论）、`ComputeCapacity` 三层模型与三态能力、SoC↔AOT fatbin 匹配、`driver.pyx` 取舍、动态 NPU/CPU 回退策略；P0-P6 实施阶段 |
 
 ### 2.3 库级兼容（cupyx / scipy）
 

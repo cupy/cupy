@@ -9,6 +9,88 @@
 
 #define CUDA_VERSION 0
 
+// ---------------------------------------------------------------------------
+// CANN toolkit version
+//
+// The toolkit ships its own version headers (present since CANN 8.x, but NOT
+// pulled in by <acl/acl.h>, so they must be included explicitly):
+//
+//   <version/cann_version.h>     CANN_VERSION_STR "9.0.1"
+//                                CANN_MAJOR / CANN_MINOR / CANN_PATCH  9/0/1
+//                                CANN_VERSION_NUM
+//                                  = major*10000000 + minor*100000 + patch*1000
+//   <version/runtime_version.h>  same shape, RUNTIME_* (the runtime package)
+//
+// Use these wherever the *toolkit* version is meant. They are the authority;
+// aclrtGetVersion() is NOT -- it reports the ACL *interface* version
+// (acl/acl_rt.h: ACL_MAJOR_VERSION=1, ACL_MINOR_VERSION=17), which is a
+// different number space and must not be compared with CANN releases.
+//
+// Fallback: the build system always passes CUPY_CANN_VERSION encoded as
+// major*100 + minor*10 + patch (install/cupy_builder/backends/ascend.py).
+//
+// Encoding -- TWO DIFFERENT SCALES are in play, never compare across them:
+//
+//   macro / API                      CANN 9.0.1    formula
+//   -------------------------------  ------------  ---------------------------------
+//   CUPY_CANN_VERSION (fork, build)  901           major*100 + minor*10 + patch
+//   CUPY_ASCEND_CANN_VERSION         901           same scale, derived from the header
+//   CANN_VERSION_NUM (CANN)          90001000      major*1e7 + minor*1e5 + patch*1e3
+//   CUPY_ASCEND_CANN_VERSION_NUM     90001000      = CANN_VERSION_NUM
+//   aclrtGetVersion()                1.17.0        ACL *interface* version (unrelated)
+//
+// The fork's coarse scale is what all existing `#if CUPY_CANN_VERSION >= 850`
+// guards use and is kept for compatibility; CANN's own number is finer grained
+// (and is what the toolkit/wheel metadata reports). To convert:
+//   CANN_VERSION_NUM = (CUPY_ASCEND_CANN_VERSION / 100) * 10000000
+//                    + ((CUPY_ASCEND_CANN_VERSION % 100) / 10) * 100000
+//                    + (CUPY_ASCEND_CANN_VERSION % 10) * 1000
+// ---------------------------------------------------------------------------
+#if __has_include(<version/cann_version.h>)
+#include <version/cann_version.h>
+#endif
+#if __has_include(<version/runtime_version.h>)
+#include <version/runtime_version.h>
+#endif
+
+#if defined(CANN_MAJOR)
+#define CUPY_ASCEND_CANN_MAJOR CANN_MAJOR
+#define CUPY_ASCEND_CANN_MINOR CANN_MINOR
+#define CUPY_ASCEND_CANN_PATCH CANN_PATCH
+#elif defined(CUPY_CANN_VERSION) && CUPY_CANN_VERSION > 0
+#define CUPY_ASCEND_CANN_MAJOR (CUPY_CANN_VERSION / 100)
+#define CUPY_ASCEND_CANN_MINOR ((CUPY_CANN_VERSION % 100) / 10)
+#define CUPY_ASCEND_CANN_PATCH (CUPY_CANN_VERSION % 10)
+#endif
+
+#if defined(RUNTIME_MAJOR)
+#define CUPY_ASCEND_RUNTIME_MAJOR RUNTIME_MAJOR
+#define CUPY_ASCEND_RUNTIME_MINOR RUNTIME_MINOR
+#define CUPY_ASCEND_RUNTIME_PATCH RUNTIME_PATCH
+#elif defined(CUPY_ASCEND_CANN_MAJOR)
+#define CUPY_ASCEND_RUNTIME_MAJOR CUPY_ASCEND_CANN_MAJOR
+#define CUPY_ASCEND_RUNTIME_MINOR CUPY_ASCEND_CANN_MINOR
+#define CUPY_ASCEND_RUNTIME_PATCH CUPY_ASCEND_CANN_PATCH
+#endif
+
+// Normalized CANN version on the same scale as the build-time CUPY_CANN_VERSION
+// macro (major*100 + minor*10 + patch), so the two are interchangeable in
+// `#if` and `CUPY_CANN_VERSION >= 850` can be rewritten as
+// `CUPY_ASCEND_CANN_VERSION >= 850`. Prefer this one: it comes from the
+// toolkit's own version header instead of the builder's detection.
+#if defined(CUPY_ASCEND_CANN_MAJOR)
+#define CUPY_ASCEND_CANN_VERSION                      \
+    (CUPY_ASCEND_CANN_MAJOR * 100 +                   \
+     CUPY_ASCEND_CANN_MINOR * 10 +                    \
+     CUPY_ASCEND_CANN_PATCH)
+#endif
+
+// Raw toolkit encoding, kept for callers that want CANN's own number:
+// major*10000000 + minor*100000 + patch*1000 (e.g. 9.0.1 -> 90001000).
+#if defined(CANN_VERSION_NUM)
+#define CUPY_ASCEND_CANN_VERSION_NUM CANN_VERSION_NUM
+#endif
+
 extern "C" {
 
 bool hip_environment = false;

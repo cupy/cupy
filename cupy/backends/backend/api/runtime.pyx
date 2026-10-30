@@ -168,7 +168,7 @@ IF CUPY_CANN_VERSION > 0:
         check_status(status)
 
     # initialize ascend runtime and set device 0
-    initialize_backend(0) # comment out this line if you do not have a NPU
+    #initialize_backend(0) # comment out this line if you do not have a NPU
 
 
 IF CUPY_CANN_VERSION >= 851:
@@ -196,6 +196,16 @@ IF CUPY_CANN_VERSION >= 851:
                                       aclrtPtrAttributes* attrs)
 
 cpdef int driverGetVersion() except? -1:
+    """
+    Returns the device driver version, as ``major * 1000 + minor * 10 + patch``.
+
+    On Ascend there is no driver/runtime version split in the CUDA sense: this
+    returns the CANN (AscendCL) interface version reported by
+    ``aclrtGetVersion``, i.e. the same value as :func:`runtimeGetVersion`.
+
+    .. seealso:: :func:`runtimeGetVersion`
+    """
+
     cdef int version
     status = cudaDriverGetVersion(&version)
     check_status(status)
@@ -203,7 +213,12 @@ cpdef int driverGetVersion() except? -1:
 
 cpdef int runtimeGetVersion() except? -1:
     """
-    Returns the version of the CUDA Runtime statically linked to CuPy.
+    Returns the version of the runtime statically linked to CuPy, as
+    ``major * 1000 + minor * 10 + patch``.
+
+    On Ascend this is the CANN (AscendCL) interface version reported by
+    ``aclrtGetVersion``; if that query is unavailable it falls back to the
+    CANN version CuPy was built against.
 
     .. seealso:: :meth:`cupy.cuda.get_local_runtime_version`
     """

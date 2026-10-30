@@ -72,12 +72,20 @@ cublasStatus_t cublasDestroy(cublasHandle_t handle) {
 }
 
 cublasStatus_t cublasGetVersion(cublasHandle_t handle, int *version) {
-    int32_t major = 0;
-    int32_t minor = 0;
-    int32_t patch = 0;
-    aclError ret = aclrtGetVersion(&major, &minor, &patch);
-    *version = major * 0x01000000 + minor * 0x0001000 * patch * 0x0010;
-    return ret;
+    // Ascend has no cuBLAS-style library version of its own (the BLAS API ships
+    // with the toolkit), so report the CANN release. Encoded the way
+    // CUBLAS_VERSION is: major * 10000 + minor * 100 + patch.
+    // Note: not aclrtGetVersion() -- that returns the ACL *interface* version
+    // (1.17.0), a different number space; see cupy_ascend_common.h.
+#if defined(CUPY_ASCEND_CANN_MAJOR)
+    *version = CUPY_ASCEND_CANN_MAJOR * 10000 +
+               CUPY_ASCEND_CANN_MINOR * 100 +
+               CUPY_ASCEND_CANN_PATCH;
+    return ACL_SUCCESS;
+#else
+    *version = 0;
+    return ACL_ERROR_FEATURE_UNSUPPORTED;
+#endif
 }
 
 cublasStatus_t cublasSetPointerMode(cublasHandle_t handle, cublasPointerMode_t mode) {

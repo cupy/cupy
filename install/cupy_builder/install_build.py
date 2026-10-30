@@ -418,6 +418,73 @@ def _match_cann_version(content: str):
     return None
 
 
+#: CANN ships its own machine-readable version header (CANN 8.x+):
+#:
+#:   include/version/cann_version.h
+#:     #define CANN_VERSION_STR "9.0.1"
+#:     #define CANN_MAJOR 9 / CANN_MINOR 0 / CANN_PATCH 1
+#:     #define CANN_VERSION_NUM ((9 * 10000000) + (0 * 100000) + (1 * 1000))
+#:
+#: This is what the compiler itself sees, so it is authoritative and stable --
+#: prefer it over the version.cfg / version.info text files, whose layout keeps
+#: changing between releases. (``include/version/runtime_version.h`` carries the
+#: same RUNTIME_* set for the runtime package.)
+_CANN_VERSION_HEADER = os.path.join('include', 'version', 'cann_version.h')
+
+_CANN_HDR_PART_RE = re.compile(r'#define\s+CANN_(MAJOR|MINOR|PATCH)\s+(\d+)')
+_CANN_HDR_STR_RE = re.compile(r'#define\s+CANN_VERSION_STR\s+"([^"]+)"')
+#: CANN_VERSION_NUM = major*10000000 + minor*100000 + patch*1000
+_CANN_HDR_NUM_RE = re.compile(
+    r'#define\s+CANN_VERSION_NUM\s+'
+    r'\(\((\d+)\s*\*\s*10000000\)\s*\+\s*\((\d+)\s*\*\s*100000\)'
+    r'\s*\+\s*\((\d+)\s*\*\s*1000\)\)')
+
+
+def _cann_version_from_header(cann_path: str) -> int:
+    """Read the CANN version from ``include/version/cann_version.h``.
+
+    Returns the ``major * 100 + minor * 10 + patch`` encoding used by
+    ``CUPY_CANN_VERSION``, or ``-1`` when the header is missing/unparsable
+    (CANN older than 8.x). ``CANN_PATCH``/patch digit is treated as 0 when
+    absent, matching the version.info path.
+    """
+    try:
+        with open(os.path.join(cann_path, _CANN_VERSION_HEADER), 'r') as f:
+            content = f.read()
+    except OSError:
+        return -1
+
+    # Preferred: the explicit parts.
+    parts = {name: int(value)
+             for name, value in _CANN_HDR_PART_RE.findall(content)}
+    if 'MAJOR' in parts and 'MINOR' in parts:
+        return parts['MAJOR'] * 100 + parts['MINOR'] * 10 + parts.get(
+            'PATCH', 0)
+
+    # Fallback 1: decode CANN_VERSION_NUM (major*1e7 + minor*1e5 + patch*1e3).
+    match = _CANN_HDR_NUM_RE.search(content)
+    if match:
+        major, minor, patch = (int(g) for g in match.groups())
+        return major * 100 + minor * 10 + patch
+
+    # Fallback 2: parse CANN_VERSION_STR (e.g. "9.0.1").
+    match = _CANN_HDR_STR_RE.search(content)
+    if match:
+        return _encode_cann_version_str(match.group(1))
+
+    return -1
+
+
+def _encode_cann_version_str(version: str) -> int:
+    """Encode ``"major.minor[.patch]"`` as ``major*100 + minor*10 + patch``."""
+    match = re.match(r'\s*(\d+)\.(\d+)(?:\.(\d+))?', version)
+    if not match:
+        return -1
+    major, minor, patch = match.groups()
+    return int(major) * 100 + int(minor) * 10 + (
+        int(patch) if patch is not None else 0)
+
+
 def check_cann_version(compiler, settings):
     """Detect the installed CANN version and cache it in ``_cann_version``.
 
@@ -435,34 +502,41 @@ def check_cann_version(compiler, settings):
         # `CUPY_ascend.__init__`) without `get_cann_path()` being called first.
         cann_path = get_cann_path()
 
-    info_file_path = _find_cann_version_file(cann_path)
-    if not info_file_path:
-        utils.print_warning(
-            "CANN version file not found (tried version.cfg, "
-            "compiler/version.info, opp/version.info) under: %s" % cann_path)
-        return False
-
-    try:
-        with open(info_file_path, 'r') as f:
-            content = f.read()
-        match = _match_cann_version(content)
-        if match:
-            groups = match.groups()
-            major = int(groups[0])
-            minor = int(groups[1])
-            # Group 3 (patch) is absent when the third component is not
-            # numeric (e.g. `8.2.T12.0.B077`); such a version counts as `.0`.
-            patch = groups[2] if len(groups) > 2 else None
-            _cann_version = major * 100 + minor * 10 + (
-                int(patch) if patch is not None and patch.isdigit() else 0)
-        else:
+    # Prefer the toolkit's own version header: it is what the compiler sees and
+    # its format is stable (see _cann_version_from_header).
+    detected = _cann_version_from_header(cann_path)
+    if detected >= 0:
+        _cann_version = detected
+    else:
+        info_file_path = _find_cann_version_file(cann_path)
+        if not info_file_path:
             utils.print_warning(
-                "CANN version file found but version string not matched: %s"
-                % info_file_path)
+                "CANN version not found (tried include/version/"
+                "cann_version.h, version.cfg, compiler/version.info, "
+                "opp/version.info) under: %s" % cann_path)
             return False
-    except OSError as e:
-        utils.print_warning(f"Error reading CANN version file: {e}")
-        return False
+
+        try:
+            with open(info_file_path, 'r') as f:
+                content = f.read()
+            match = _match_cann_version(content)
+            if match:
+                groups = match.groups()
+                major = int(groups[0])
+                minor = int(groups[1])
+                # Group 3 (patch) is absent when the third component is not
+                # numeric (e.g. `8.2.T12.0.B077`); such a version counts as `.0`.
+                patch = groups[2] if len(groups) > 2 else None
+                _cann_version = major * 100 + minor * 10 + (
+                    int(patch) if patch is not None and patch.isdigit() else 0)
+            else:
+                utils.print_warning(
+                    "CANN version file found but version string not matched: %s"
+                    % info_file_path)
+                return False
+        except OSError as e:
+            utils.print_warning(f"Error reading CANN version file: {e}")
+            return False
 
     if _cann_version < minimum_cann_version:
         utils.print_warning(
