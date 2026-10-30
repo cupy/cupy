@@ -7,6 +7,7 @@
 #endif
 #include "cupy_ascend_common.h" // 假设的自定义头文件
 #include <stdexcept>
+#include <new>                // std::nothrow (stream callback context)
 
 constexpr int ASCEND_DEFAULT_STREAM_PRIORITY = 1; // TODO: value
 
@@ -469,16 +470,70 @@ cudaError_t cudaStreamSynchronize(cudaStream_t stream) {
     return ret;
 }
 
+#if defined(CUPY_ASCEND_CANN_VERSION) && CUPY_ASCEND_CANN_VERSION >= 850
+// CUDA's stream callback carries (stream, error, userData) while ACL's
+// aclrtCallback is `void (*)(void*)`, so the CUDA-shaped callback needs a
+// heap-allocated context and a trampoline.
+struct _AscendStreamCbCtx {
+    cudaStreamCallback_t fn;
+    cudaStream_t stream;
+    void* user_data;
+};
+
+static void _ascend_stream_cb_trampoline(void* p) {
+    _AscendStreamCbCtx* ctx = static_cast<_AscendStreamCbCtx*>(p);
+    // ACL callbacks fire on success only; failures surface as stream errors.
+    ctx->fn(ctx->stream, ACL_SUCCESS, ctx->user_data);
+    delete ctx;
+}
+#endif
+
 cudaError_t cudaStreamAddCallback(cudaStream_t stream,
                                   cudaStreamCallback_t callback,
                                   void *userData, unsigned int flags) {
-    // WARNING: Missing direct equivalent in AscendCL for stream callbacks.
+#if defined(CUPY_ASCEND_CANN_VERSION) && CUPY_ASCEND_CANN_VERSION >= 850
+    if (callback == nullptr) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    // No ACL equivalent of cudaStreamCallbackBlocking/DeviceSide.
+    (void)flags;
+    _AscendStreamCbCtx* ctx = new (std::nothrow) _AscendStreamCbCtx;
+    if (ctx == nullptr) {
+        return ACL_ERROR_BAD_ALLOC;
+    }
+    ctx->fn = callback;
+    ctx->stream = stream;
+    ctx->user_data = userData;
+    aclError ret = aclrtLaunchCallback(_ascend_stream_cb_trampoline, ctx,
+                                       ACL_CALLBACK_NO_BLOCK, stream);
+    if (ret != ACL_SUCCESS) {
+        delete ctx;  // the callback never got queued
+    }
+    return ret;
+#else
+    (void)stream;
+    (void)callback;
+    (void)userData;
+    (void)flags;
     return ACL_ERROR_FEATURE_UNSUPPORTED;
+#endif
 }
 
 cudaError_t cudaLaunchHostFunc(cudaStream_t stream, cudaHostFn_t fn, void* userData) {
-    // TODO:  aclError aclrtSubscribeHostFunc(uint64_t hostFuncThreadId, aclrtStream exeStream);
+#if defined(CUPY_ASCEND_CANN_VERSION) && CUPY_ASCEND_CANN_VERSION >= 850
+    if (fn == nullptr) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    // cudaHostFn_t and aclrtCallback are both `void (*)(void*)`: pass straight
+    // through, no trampoline (and thus no allocation) needed.
+    return aclrtLaunchCallback(reinterpret_cast<aclrtCallback>(fn), userData,
+                               ACL_CALLBACK_NO_BLOCK, stream);
+#else
+    (void)stream;
+    (void)fn;
+    (void)userData;
     return ACL_ERROR_FEATURE_UNSUPPORTED;
+#endif
 }
 
 // Returns cudaSuccess if all operations in stream have completed, or cudaErrorNotReady if not.

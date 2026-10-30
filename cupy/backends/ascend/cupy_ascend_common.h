@@ -118,7 +118,10 @@ typedef aclrtStream CUstream; // AscendCL Stream
 typedef aclrtStream cudaStream_t;
 typedef aclrtEvent CUevent; // AscendCL事件
 typedef aclrtEvent cudaEvent_t;
-typedef void (*cudaStreamCallback_t)(aclrtStream* stream, aclError status, void* userData); // Adapted to AscendCL stream callback signature
+// CUDA's shape: (stream, status, userData). The first argument is the stream
+// handle itself (aclrtStream == void*), NOT a pointer to it -- cudaStreamAddCallback
+// implementations must pass the stream value.
+typedef void (*cudaStreamCallback_t)(void* stream, int status, void* userData);
 typedef void (*cudaHostFn_t)(void* userData); // Can be implemented via threads/tasks
 
 // TODO: ASCEND GraphExecutation, ascend ge has similar functions
