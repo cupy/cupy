@@ -232,6 +232,31 @@ class TestReductionKernelInvalidArgument(unittest.TestCase):
                 'T x', 'T y', 'x', 'a + b', 'y = a', '0', name='1')
 
 
+class TestReductionKernelMultipleOutputs:
+
+    kernel = cupy.ReductionKernel(
+        'T x', 'T y, T z', 'x', 'a + b', 'y = a, z = a * 2', '0', 'two_out')
+
+    @pytest.mark.parametrize('keepdims', [False, True])
+    def test_returns_all_outputs(self, keepdims):
+        x = testing.shaped_arange((3, 4), cupy, 'f')
+        y, z = self.kernel(x, axis=1, keepdims=keepdims)
+        expected = x.sum(axis=1, keepdims=keepdims)
+        testing.assert_array_equal(y, expected)
+        testing.assert_array_equal(z, expected * 2)
+
+    def test_positional_outputs(self):
+        x = testing.shaped_arange((3, 4), cupy, 'f')
+        y, z = cupy.empty(3, 'f'), cupy.empty(3, 'f')
+        ret = self.kernel(x, y, z, axis=1)
+        assert ret[0] is y and ret[1] is z
+        testing.assert_array_equal(z, x.sum(axis=1) * 2)
+
+    def test_zero_size_output(self):
+        y, z = self.kernel(cupy.empty((0, 4), 'f'), axis=1)
+        assert y.shape == z.shape == (0,)
+
+
 class TestReductionKernelCachedCode:
 
     @pytest.fixture(autouse=True)
