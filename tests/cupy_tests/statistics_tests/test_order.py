@@ -561,6 +561,23 @@ class TestOrder:
             cupy.minmax(a, axis=1, out=(cupy.empty(2),) * n)
 
     @testing.numpy_cupy_allclose()
+    def test_minmax_out_cast(self, xp):
+        a = testing.shaped_random((2, 3), xp, 'f')
+        out = (xp.empty(2, 'd'), xp.empty(2, 'd'))
+        ret = _minmax(xp, a, axis=1, out=out)
+        assert ret[0] is out[0] and ret[1] is out[1]
+        return ret
+
+    @pytest.mark.parametrize('pos', [0, 999])
+    @testing.for_complex_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_minmax_nan_complex(self, xp, dtype, pos):
+        a = testing.shaped_random((4, 1000), xp, dtype)
+        a[0::2, pos] = complex(float('nan'), 0)
+        a[1::2, pos] = complex(0, float('nan'))
+        return _minmax(xp, a, axis=1)
+
+    @testing.numpy_cupy_allclose()
     def test_minmax_zero_size_kept_axis(self, xp):
         return _minmax(xp, xp.empty((0, 3)), axis=1)
 

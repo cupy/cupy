@@ -178,20 +178,18 @@ def minmax(a, axis=None, out=None, keepdims=False):
     if out is not None and not (type(out) is tuple and len(out) == 2):
         raise TypeError('out must be a tuple of two arrays')
     # For a full reduction, amin + amax is faster when they can use CUB.
-    # The other cases are rare, so they take the same two-pass path.
-    if axis is None or out is not None or a.dtype.kind in 'bc':
-        out_min, out_max = (None, None) if out is None else out
+    # The kernel cannot cast, so an `out` of another dtype goes there too.
+    if axis is None or (
+            out is not None and any(o.dtype != a.dtype for o in out)):
+        if out is None:
+            out_min, out_max = None, None
+        else:
+            out_min, out_max = out[0], out[1]
         return (amin(a, axis=axis, out=out_min, keepdims=keepdims),
                 amax(a, axis=axis, out=out_max, keepdims=keepdims))
-    axes = internal._normalize_axis_indices(axis, a.ndim)
-    shape = tuple(s for i, s in enumerate(a.shape) if i not in axes)
-    lo = cupy.empty(shape, a.dtype)
-    hi = cupy.empty(shape, a.dtype)
-    _minmax_kernel(a, lo, hi, axis=axes)
-    if keepdims:
-        lo = cupy.expand_dims(lo, axes)
-        hi = cupy.expand_dims(hi, axes)
-    return lo, hi
+    if out is None:
+        return _minmax_kernel(a, axis=axis, keepdims=keepdims)
+    return _minmax_kernel(a, out[0], out[1], axis=axis, keepdims=keepdims)
 
 
 def nanmin(a, axis=None, out=None, keepdims=False):
