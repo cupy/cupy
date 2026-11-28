@@ -37,7 +37,6 @@ from cupy._core.internal import _normalize_axis_index
 from cupy_backends.cuda.api import runtime
 
 from cupyx import jit
-from cupyx.scipy._lib._util import _get_index_type
 
 
 def _get_typename(dtype, type_decls=None):
@@ -228,11 +227,11 @@ PEAKS_MODULE = cupy.RawModule(
     code=string.Template(PEAKS_KERNEL).substitute(
         type_decls=format_type_decls(TYPE_DECLS)),
     name_expressions=[f'local_maxima_1d<{x}, {i}>'
-                      for x in TYPE_NAMES for i in ('int', 'long long')] +
+                      for x in TYPE_NAMES for i in ('long long',)] +
     [f'peak_prominences<{x}, {i}>'
-     for x in TYPE_NAMES for i in ('int', 'long long')] +
+     for x in TYPE_NAMES for i in ('long long',)] +
     [f'peak_widths<{x}, {i}>'
-     for x in TYPE_NAMES for i in ('int', 'long long')])
+     for x in TYPE_NAMES for i in ('long long',)])
 
 
 ARGREL_KERNEL = r"""
@@ -408,10 +407,10 @@ ARGREL_MODULE = cupy.RawModule(
         type_decls=format_type_decls(TYPE_DECLS)),
     name_expressions=[f'boolrelextrema_1D<{x}, {i}>'
                       for x in FLOAT_INT_NAMES
-                      for i in ('int', 'long long')] +
+                      for i in ('long long',)] +
     [f'boolrelextrema_2D<{x}, {i}>'
      for x in FLOAT_INT_NAMES
-     for i in ('int', 'long long')])
+     for i in ('long long',)])
 
 
 def _get_module_func(module, func_name, *template_args,
@@ -436,7 +435,7 @@ def _local_maxima_1d(x):
 
     local_max_kernel = _get_module_func(
         PEAKS_MODULE, 'local_maxima_1d', x,
-        index_type=_get_index_type(x, midpoints, left_edges, right_edges))
+        index_type='long long')
     local_max_kernel((n_blocks,), (block_sz,),
                      (x.shape[0], x, midpoints, left_edges, right_edges))
 
@@ -726,8 +725,7 @@ def _peak_prominences(x, peaks, wlen=None, check=False):
 
     peak_prom_kernel = _get_module_func(
         PEAKS_MODULE, 'peak_prominences', x,
-        index_type=_get_index_type(x, peaks, prominences,
-                                   left_bases, right_bases))
+        index_type='long long')
     peak_prom_kernel(
         (n_blocks,), (block_sz,),
         (x.shape[0], n, x, peaks, wlen, prominences, left_bases, right_bases))
@@ -769,8 +767,7 @@ def _peak_widths(x, peaks, rel_height, prominences, left_bases, right_bases,
 
     peak_widths_kernel = _get_module_func(
         PEAKS_MODULE, 'peak_widths', x,
-        index_type=_get_index_type(x, peaks, widths, prominences,
-                                   left_bases, right_bases))
+        index_type='long long')
     peak_widths_kernel(
         (n_blocks,), (block_sz,),
         (n, x, peaks, rel_height, prominences, left_bases, right_bases,
@@ -1192,10 +1189,7 @@ def _peak_finding(data, comparator, axis, order, mode, results):
 
     boolrelextrema = _get_module_func(
         ARGREL_MODULE, kernel_name, data,
-        index_type=_get_index_type(data, results,
-                                   max_size=data.size + order + max(
-                                       b * t for b, t in
-                                       zip(num_blocks, block_sz))))
+        index_type='long long')
     boolrelextrema(num_blocks, block_sz, call_args)
 
 
