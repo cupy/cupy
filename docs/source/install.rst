@@ -37,7 +37,7 @@ NumPy/SciPy-compatible API in CuPy v14 is based on NumPy 2.3 and SciPy 1.16, and
 
 * `SciPy <https://scipy.org/>`_ (*optional*): v1.14 / v1.15 / v1.16 / v1.17 / v1.18
 
-    * Required only when copying sparse matrices from GPU to CPU (see :doc:`../reference/scipy_sparse`.)
+    * Required only when copying sparse matrices from GPU to CPU (see :doc:`/reference/scipy_sparse`.)
 
 * `Optuna <https://optuna.org/>`_ (*optional*): v3.x / v4.x / v5.x
 
@@ -61,7 +61,7 @@ Part of the CUDA features in CuPy will be activated only when the corresponding 
 
 * `cuTENSOR <https://developer.nvidia.com/cutensor>`_: v2.0
 
-    * The library to accelerate tensor operations. See :doc:`../reference/environment` for the details.
+    * The library to accelerate tensor operations. See :doc:`/reference/environment` for the details.
 
 * `NCCL <https://developer.nvidia.com/nccl>`_: v2.16 / v2.17 / v2.18 / v2.19 / v2.20 / v2.21 / v2.22 / v2.25 / v2.26 / v2.27 / v2.28 / v2.29 / v2.30 / v2.31
 
