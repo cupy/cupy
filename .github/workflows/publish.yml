@@ -60,7 +60,7 @@ jobs:
         gh run download "${RUN_ID}" -R "${GITHUB_REPOSITORY}" \
           --pattern 'cupy-sdist-*' --pattern 'cupy-cuda*x-*' --dir dist_raw
         find dist_raw -type f \( -name '*.whl' -o -name '*.tar.gz' \) -exec mv {} dist/ \;
-    - name: Check
+    - name: Check Downloaded Artifacts
       id: check
       env:
         RELEASE: ${{ inputs.release }}
