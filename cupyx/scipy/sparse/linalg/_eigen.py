@@ -344,8 +344,7 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         la_shift, ortho_rtol=ortho_rtol, norm_bound=norm_bound)
 
     iter = work
-    w, s, w_host = _eigsh_solve_ritz(alpha, beta, None, k, which,
-                                     alpha_host=a_h, beta_host=b_h)
+    w, s, w_host = _eigsh_solve_ritz(a_h, b_h, None, k, which)
     x = V.T @ s
 
     # Compute residual
@@ -403,8 +402,7 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         # +1 for the u = a @ V[k] above; equals the former ncv - k when no
         # repair re-sweep ran.
         iter += work + 1
-        w, s, w_host = _eigsh_solve_ritz(alpha, beta, beta_k, k, which,
-                                         alpha_host=a_h, beta_host=b_h)
+        w, s, w_host = _eigsh_solve_ritz(a_h, b_h, beta_k, k, which)
         x = V.T @ s
 
         # Compute residual
@@ -590,27 +588,73 @@ _kernel_normalize = cupy.ElementwiseKernel(
 _DIVERGE_RTOL = 8.0
 
 
+# Magnitude of one entry. cupy's own absolute ufunc uses fabsf/fabs for the
+# real types and abs() only for complex (cupy/_core/_routines_math.pyx); a
+# bare abs() on a float can resolve to the integer overload and truncate.
+_ABS_PREAMBLE = '''
+__device__ inline float _eigsh_mag(float x) { return fabsf(x); }
+__device__ inline double _eigsh_mag(double x) { return fabs(x); }
+__device__ inline float _eigsh_mag(complex<float> x) { return abs(x); }
+__device__ inline double _eigsh_mag(complex<double> x) { return abs(x); }
+'''
+
+
+# Absolute row sums of a dense matrix. cupy.abs(a).sum(axis=1) allocates |A|
+# first, an n^2 temporary (488 MB at n = 8000, float64).
+_kernel_abs_sum = cupy.ReductionKernel(
+    'T x', 'S y', '_eigsh_mag(x)', 'a + b', 'y = a', '0',
+    'cupy_eigsh_abs_sum', preamble=_ABS_PREAMBLE
+)
+
+
+# Absolute sums along the compressed axis of a CSR/CSC matrix, reading data
+# and indptr in place. abs(b) @ ones copies the whole matrix (data, indices
+# and indptr) through __abs__, and b._with_data(abs(b.data)) still copies
+# data; both scale with nnz, this is O(1) extra.
+_kernel_abs_axis_sum = cupy.ElementwiseKernel(
+    # i indexes out, the only non-raw parameter: one thread per slice.
+    'raw T data, raw I indptr', 'S out',
+    """
+    S s = 0;
+    for (I j = indptr[i]; j < indptr[i + 1]; ++j) {
+        s += _eigsh_mag(data[j]);
+    }
+    out = s;
+    """,
+    'cupy_eigsh_abs_axis_sum', preamble=_ABS_PREAMBLE
+)
+
+
 def _norm_upper_bound(a):
-    """Max absolute row sum of ``a``, an upper bound on ``||a||_2``.
+    """Absolute row or column sum of ``a``, an upper bound on ``||a||_2``.
+
+    ``||A||_2`` is bounded by the max absolute row sum (``||A||_inf``) and
+    by the max absolute column sum (``||A||_1``), so whichever one the
+    layout gives for free is a valid bound: CSR is read along its rows and
+    CSC along its columns, neither converted. The two agree for the
+    Hermitian input eigsh requires, and the guard stays sound if they do
+    not.
 
     Returns None when the operator's entries are not available (e.g. a
     LinearOperator), in which case no absolute bound can be formed and the
-    caller falls back to checking only for non-finite estimates.
+    caller falls back to checking only for non-finite estimates. Returning
+    None for an operator whose entries ARE available disables the guard on
+    that input type, which is how cupy/cupy#10257 went unnoticed.
     """
     if isinstance(a, cupy.ndarray):
-        # Row-wise, without materializing |A| (an n^2 temporary).
-        return float(cupy.abs(a).sum(axis=1).max())
-    if _csr._is_csr(a) or getattr(a, 'format', None) in ('csr', 'csc', 'coo'):
-        # |A| @ 1 gives the absolute row sums; A is Hermitian here, so a
-        # CSC/COO layout yields the same bound. NOTE: the builtin abs() is
-        # required -- it dispatches to the sparse matrix's __abs__, whereas
-        # cupy.abs() is a bare ufunc that rejects sparse input. A previous
-        # revision used cupy.abs() inside a blanket except and silently
-        # returned None for EVERY sparse operator, disabling this guard on
-        # the primary input type (cupy/cupy#10257).
-        b = a.tocsr()
-        ones = cupy.ones(b.shape[1], dtype=b.dtype)
-        return float(cupy.abs(abs(b) @ ones).max())
+        # eigsh rejects every dtype outside 'fdFD' before this runs, so
+        # .lower() is the matching real type (F -> f, D -> d).
+        out = cupy.empty(a.shape[0], dtype=a.dtype.char.lower())
+        _kernel_abs_sum(a, out, axis=1)
+        return float(out.max())
+    fmt = 'csr' if _csr._is_csr(a) else getattr(a, 'format', None)
+    if fmt in ('csr', 'csc', 'coo'):
+        # COO has no compressed axis to read, so it alone converts.
+        b = a if fmt in ('csr', 'csc') else a.tocsr()
+        n = b.shape[1] if fmt == 'csc' else b.shape[0]
+        out = cupy.empty(n, dtype=b.dtype.char.lower())
+        _kernel_abs_axis_sum(b.data, b.indptr, out)
+        return float(out.max())
     return None
 
 
@@ -786,10 +830,14 @@ def _check_locked(V, k, ortho_rtol, w_host=None):
     # converged pair with an O(1) true residual (cupy/cupy#10257). So this
     # fails closed, like the other guards, instead of fabricating a pair.
     #
-    # Gated on the Ritz values, which the driver already holds on the host:
-    # duplicate rows can only come from a degenerate Ritz basis, i.e. from
-    # (near-)repeated Ritz VALUES -- k host floats, no device sync -- so a
-    # healthy restart never pays for the Gram.
+    # Gated on the Ritz values, which the driver already holds on the host
+    # -- k host floats, no device sync -- so a restart whose values are
+    # well separated never pays for the Gram.
+    #
+    # NOTE: that gate is narrower than the condition above it. Losing
+    # orthogonality in V does not require (near-)repeated Ritz VALUES, so a
+    # basis that lost it with a separated spectrum skips this check
+    # altogether. The gate bounds the cost, not the failure mode.
     if k < 2:
         return
     if w_host is not None:
@@ -897,15 +945,12 @@ def _restart_ortho(V, m, n, dtype, bias_op=None, bias_shift=0.0):
         'different v0.'.format(floor, 2 * len(order) + 1))
 
 
-def _eigsh_solve_ritz(alpha, beta, beta_k, k, which,
-                      alpha_host=None, beta_host=None):
+def _eigsh_solve_ritz(alpha, beta, beta_k, k, which):
     # Note: This is done on the CPU, because there is an issue in
     # cupy.linalg.eigh with CUDA 9.2, which can return NaNs. It will has little
     # impact on performance, since the matrix size processed here is not large.
-    # alpha_host/beta_host: the copies _lanczos_checked already made, so the
-    # sweep boundary costs one device->host transfer of each, not two.
-    alpha = cupy.asnumpy(alpha) if alpha_host is None else alpha_host
-    beta = cupy.asnumpy(beta) if beta_host is None else beta_host
+    # alpha and beta arrive as the host copies _lanczos_checked already made,
+    # so the sweep boundary costs one device->host transfer of each, not two.
     t = numpy.diag(alpha)
     t = t + numpy.diag(beta[:-1], k=1)
     t = t + numpy.diag(beta[:-1], k=-1)
