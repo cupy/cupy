@@ -2775,9 +2775,7 @@ class TestInt64DenseMatmulDispatch:
     def test_hip_row_limits_transa_transb(self, monkeypatch):
         # With both transposes the transa limit applies, even when the
         # transb limit for more than 8 columns is lower.  The CSR has 5
-        # rows.
-        if not cupy.cuda.runtime.is_hip:
-            pytest.skip('hipSPARSE only')
+        # rows.  Only HIP enforces the limits.
         monkeypatch.setattr(cusparse, '_HIP_SPMM_NT_MAX_ROWS', 4)
         monkeypatch.setattr(cusparse, '_HIP_SPMM_TRANS_MAX_ROWS', 5)
         a = self._int64('csc').T
