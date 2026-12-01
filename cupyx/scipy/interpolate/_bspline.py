@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 
+import logging
 import operator
 import string
 from typing import Any
@@ -14,11 +15,31 @@ from cupyx.scipy.sparse.linalg import lsqr
 
 import numpy as np
 
-try:
-    import nvmath.sparse.advanced as adv
-    has_nvmath = True
-except ImportError:
-    has_nvmath = False
+_cudss_available = None
+
+
+def _check_cudss_exists():
+    global _cudss_available
+    if _cudss_available is None:
+        _cudss_available = _find_cudss()
+    return _cudss_available
+
+
+def _find_cudss():
+    try:
+        from cuda import pathfinder
+        import nvmath.sparse.advanced  # NOQA
+    except ImportError:
+        return False
+    try:
+        pathfinder.load_nvidia_dynamic_lib("cudss")
+    except pathfinder.DynamicLibNotFoundError:
+        return False
+    return True
+
+
+_cudss_logger = logging.getLogger(__name__)
+_cudss_logger.setLevel(logging.ERROR)
 
 BSPLINE_TYPE_DECLS: set[Any] = set()
 TYPES = [get_typename(t, BSPLINE_TYPE_DECLS)
@@ -1003,7 +1024,7 @@ def _make_smoothing_spline_user_knots(x, y, w, t, lam, axis, y_shape1):
     XtWy = X.T @ (w[:, None] * y)
     lhs = XtWX + lam * omega
 
-    if not has_nvmath:
+    if not _check_cudss_exists():
         # the solver takes a 1-D right hand side, solve per column
         # (C order: construct_fast expects contiguous coefficients)
         c = cupy.empty(XtWy.shape, dtype=cupy.float64)
@@ -1011,8 +1032,10 @@ def _make_smoothing_spline_user_knots(x, y, w, t, lam, axis, y_shape1):
             rhs = cupy.ascontiguousarray(XtWy[:, i], dtype=cupy.float64)
             c[:, i] = lsqr(lhs, rhs)[0]
     else:
+        import nvmath.sparse.advanced as adv
         rhs = cupy.asfortranarray(XtWy)
-        with adv.DirectSolver(lhs, rhs) as solver:
+        with adv.DirectSolver(lhs, rhs,
+                              options={"logger": _cudss_logger}) as solver:
             solver.plan()
             solver.factorize()
             c = solver.solve()

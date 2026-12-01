@@ -637,9 +637,9 @@ class TestMakeSmoothingSpline:
         return spl(xp.linspace(-2, 2, 100))
 
     def test_nvmath_backend_matches_lsqr(self):
-        pytest.importorskip("nvmath")
         from cupyx.scipy.interpolate import _bspline
-        assert _bspline.has_nvmath
+        if not _bspline._check_cudss_exists():
+            pytest.skip("cuDSS is not available")
 
         rng = np.random.default_rng(1234)
         x = cupy.asarray(np.sort(rng.uniform(0, 4, 50)))
@@ -647,12 +647,12 @@ class TestMakeSmoothingSpline:
 
         spl = csi.make_smoothing_spline(x, y, lam=1e-3)
 
-        orig = _bspline.has_nvmath
-        _bspline.has_nvmath = False
+        orig = _bspline._cudss_available
+        _bspline._cudss_available = False
         try:
             ref = csi.make_smoothing_spline(x, y, lam=1e-3)
         finally:
-            _bspline.has_nvmath = orig
+            _bspline._cudss_available = orig
 
         xx = cupy.linspace(0, 4, 200)
         testing.assert_allclose(spl(xx), ref(xx), rtol=1e-6, atol=1e-8)
