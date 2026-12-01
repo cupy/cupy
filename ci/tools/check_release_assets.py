@@ -41,27 +41,34 @@ _PLATFORMS = {
 _UNCHECKED_PREFIXES = ('cupy_rocm_',)
 
 
-def get_wheel_projects(source_root: Path) -> dict[str, list[tuple[str, str]]]:
-    """Returns the (python-abi, platform) cells of each wheel project."""
+def get_build_matrix(source_root: Path) -> list[tuple[str, str, str]]:
+    """Returns the (project, python, host platform) cells of the wheels."""
     with open(source_root / 'ci' / 'versions.yml', encoding='UTF-8') as f:
         versions = yaml.safe_load(f)
     configs = runpy.run_path(
         str(source_root / 'ci' / 'tools' / 'wheel_configs.py'))
 
-    pythons = []
-    for python in versions['python']['supported']:
-        tag = 'cp' + python.removesuffix('t').replace('.', '')
-        pythons.append(f'{tag}-{tag}t' if python.endswith('t')
-                       else f'{tag}-{tag}')
-
-    projects = {}
+    matrix = []
     for kind in ('build', 'prev_build'):
         major = versions['cuda'][kind]['version'].split('.')[0]
-        projects[configs['WHEEL_PACKAGE_NAMES'][major]] = [
-            (python, _PLATFORMS[platform])
-            for python in pythons
+        matrix += [
+            (configs['WHEEL_PACKAGE_NAMES'][major], python, platform)
+            for python in versions['python']['supported']
             for platform in configs['PRELOAD_LIBRARIES'][major]
         ]
+    return matrix
+
+
+def get_wheel_projects(
+    matrix: list[tuple[str, str, str]]
+) -> dict[str, list[tuple[str, str]]]:
+    """Returns the (python-abi, platform) cells of each wheel project."""
+    projects: dict[str, list[tuple[str, str]]] = {}
+    for project, python, platform in matrix:
+        tag = 'cp' + python.removesuffix('t').replace('.', '')
+        abi = f'{tag}t' if python.endswith('t') else tag
+        projects.setdefault(project, []).append(
+            (f'{tag}-{abi}', _PLATFORMS[platform]))
     return projects
 
 
@@ -86,6 +93,29 @@ def get_basenames_github(tag: str) -> list[str]:
 
 def get_basenames_local(path: str) -> list[str]:
     return [p.name for p in Path(path).iterdir() if p.is_file()]
+
+
+def get_ci_run_artifacts(run_id: str) -> tuple[str, list[str]]:
+    """Returns the commit of a CI run and its sdist/wheel artifacts."""
+    run = f'repos/cupy/cupy/actions/runs/{run_id}'
+    sha = subprocess.check_output(
+        ['gh', 'api', run, '--jq', '.head_sha'], encoding='UTF-8').strip()
+    names = subprocess.check_output([
+        'gh', 'api', '--paginate', f'{run}/artifacts?per_page=100',
+        '--jq', '.artifacts[] | select(.expired == false) | .name',
+    ], encoding='UTF-8').splitlines()
+    return sha, [name for name in names if name.startswith('cupy-')]
+
+
+def get_expected_artifacts(
+    matrix: list[tuple[str, str, str]], suffix: str
+) -> list[str]:
+    # Artifact names of build-sdist.yml and build-wheel.yml.
+    return [
+        f'{sdist_project}-sdist-{suffix}',
+        *(f'{project}-py{python}-{platform}-{suffix}'
+          for project, python, platform in matrix),
+    ]
 
 
 def get_expected_sdist_key(project: str, version: str) -> str:
@@ -174,6 +204,7 @@ def get_expected_wheels(
 class _LibAssetsArgs(argparse.Namespace):
     version: str
     source_root: Path
+    ci_run: str | None
     local: str | None
     github: bool
     pypi_sdist: bool
@@ -186,6 +217,9 @@ def parse_args(argv: Sequence[str]) -> _LibAssetsArgs:
     parser.add_argument(
         '--source-root', type=Path, default=DEFAULT_SOURCE_ROOT,
         help='CuPy source tree of the release (default: this checkout)')
+    parser.add_argument(
+        '--ci-run', metavar='RUN_ID',
+        help='check the artifacts of a CI run by name, without downloading')
     parser.add_argument(
         '--local', metavar='DIR',
         help='check the distributions in a local directory')
@@ -201,7 +235,8 @@ def main(argv: Sequence[str]) -> int:
     tag = 'v' + options.version.removeprefix('v')
     # Distribution file names carry the normalized version.
     version = str(Version(tag))
-    wheel_projects = get_wheel_projects(options.source_root)
+    matrix = get_build_matrix(options.source_root)
+    wheel_projects = get_wheel_projects(matrix)
     expected_whl = get_expected_wheels(wheel_projects, version)
     expected_sdist = [get_expected_sdist_key(sdist_project, version)]
     expected_all = [
@@ -210,6 +245,14 @@ def main(argv: Sequence[str]) -> int:
     ]
 
     success = True
+
+    # Verify artifacts of a CI run
+    if options.ci_run is not None:
+        sha, actual = get_ci_run_artifacts(options.ci_run)
+        success = verify(
+            f'CI run {options.ci_run}',
+            get_expected_artifacts(matrix, sha),
+            actual) and success
 
     # Verify distributions downloaded from a CI run
     if options.local is not None:

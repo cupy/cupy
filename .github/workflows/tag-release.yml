@@ -32,10 +32,12 @@ jobs:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
-        sparse-checkout: ci
+        sparse-checkout: |
+          .github/actions/update-pip
+          ci
         persist-credentials: false
 
-    - name: Check
+    - name: Check Version
       id: check
       env:
         GH_TOKEN: ${{ github.token }}
@@ -55,8 +57,35 @@ jobs:
           echo "::error::Tag ${VERSION} already exists"
           exit 1
         fi
-        ./ci/tools/lookup-run-id "${sha}" "${GITHUB_REPOSITORY}"
         echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+
+    # The tools come from the checkout above; this one only provides the
+    # build matrix of the commit.
+    - name: Checkout (release source)
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        ref: ${{ steps.check.outputs.sha }}
+        path: release-src
+        sparse-checkout: ci
+        persist-credentials: false
+
+    - name: Setup Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      with:
+        python-version: '~3.11.18'
+
+    - name: Update pip
+      uses: ./.github/actions/update-pip
+
+    - name: Check CI Artifacts
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        SHA: ${{ steps.check.outputs.sha }}
+      run: |
+        RUN_ID="$(./ci/tools/lookup-run-id "${SHA}" "${GITHUB_REPOSITORY}")"
+        pip install distlib packaging pyyaml
+        ./ci/tools/check_release_assets.py --version "${VERSION}" --source-root release-src --ci-run "${RUN_ID}"
 
     - name: Mint release-tag App token
       id: app-token
