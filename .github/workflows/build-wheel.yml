@@ -105,34 +105,8 @@ jobs:
       #   if: ${{ inputs.host-platform == 'linux-64' && endsWith(matrix.python-version, 't') }}
       #   uses: ./.github/actions/free-disk-space
 
-      # Pinned rather than `latest`: an sccache release can change its cache-key
-      # format (v0.17.0-rapids.0 split CUDA caching into per-sub-tool
-      # ptxas/cicc/cudafe++), which invalidates the warm GHA sccache cache and
-      # forces a full recompile on every PR until the shared cache re-warms.
-      # Bump SCCACHE_VERSION deliberately.
       - name: Install pinned rapidsai/sccache
-        env:
-          HOST_PLATFORM: ${{ inputs.host-platform }}
-          SCCACHE_VERSION: v0.17.0-rapids.4
-        run: |
-          case "${HOST_PLATFORM}" in
-            linux-*)    URL_TRIPLE="$(uname -m)-unknown-linux-musl"; SCCACHE_BIN="sccache" ;;
-            win-64)     URL_TRIPLE="x86_64-pc-windows-msvc";         SCCACHE_BIN="sccache.exe" ;;
-            win-arm64)  URL_TRIPLE="aarch64-pc-windows-msvc";        SCCACHE_BIN="sccache.exe" ;;
-            *)          echo "Unsupported host-platform: ${HOST_PLATFORM}" >&2; exit 1 ;;
-          esac
-          mkdir -p sccache_bin
-          curl -fsSL "https://github.com/rapidsai/sccache/releases/download/${SCCACHE_VERSION}/sccache-${URL_TRIPLE}.tar.gz" \
-            | tar -C sccache_bin -xzf - --wildcards --strip-components=1 "*/${SCCACHE_BIN}"
-          SCCACHE_BIN_DIR="$(pwd)/sccache_bin"
-          SCCACHE_BIN_FULL="${SCCACHE_BIN_DIR}/${SCCACHE_BIN}"
-          # On Windows, convert Git Bash's POSIX form to a native Windows path.
-          if [[ "${HOST_PLATFORM}" == win-* ]]; then
-            SCCACHE_BIN_DIR="$(cygpath -w "${SCCACHE_BIN_DIR}")"
-            SCCACHE_BIN_FULL="$(cygpath -w "${SCCACHE_BIN_FULL}")"
-          fi
-          echo "${SCCACHE_BIN_DIR}" >> "$GITHUB_PATH"
-          echo "SCCACHE_PATH=${SCCACHE_BIN_FULL}" >> "$GITHUB_ENV"
+        uses: ./.github/actions/install-sccache
 
       # xref: https://github.com/orgs/community/discussions/42856#discussioncomment-7678867
       - name: Adding addtional GHA cache-related env vars

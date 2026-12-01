@@ -1,0 +1,112 @@
+name: Install pinned rapidsai/sccache
+description: Download, verify, and install a pinned rapidsai/sccache binary on Linux or Windows
+
+# Regenerate hashes when bumping SCCACHE_VERSION:
+#   for triple in {x86_64,aarch64}-unknown-linux-musl {x86_64,aarch64}-pc-windows-msvc; do
+#     curl -fsSL "https://github.com/rapidsai/sccache/releases/download/<tag>/sccache-${triple}.tar.gz" | sha256sum
+#   done
+# Cross-check against the `.sha256` files published on the GitHub release.
+#
+# Security note (eMudhra/emSign CA incident):
+# - Every version bump MUST repeat the embedded-roots check on the extracted
+#   `sccache` binary (`sccache.exe` on Windows):
+#     grep -ac 'ISRG Root X1' sccache             # >0 means a root list is embedded
+#     grep -ac 'emSign ECC Root CA - G3' sccache  # must be 0
+#   Pass criteria: either no embedded root list (both return 0; binary defers
+#   to the OS trust store via `rustls-platform-verifier`, as verified for
+#   `rapidsai/sccache` v0.18.0-rapids.7), or an embedded `webpki-roots` list
+#   at 1.0.10+ where `ISRG Root X1` matches and `emSign ECC Root CA - G3`
+#   returns 0. Match the full root name: 1.0.10 removes only that emSign root
+#   and still ships other emSign roots.
+# - Do NOT switch to or bump `mozilla/sccache` to v0.19.0 (or later without
+#   repeating the roots check): `mozilla/sccache` v0.19.0 re-embeds
+#   `webpki-roots` 1.0.5, which still trusts `emSign ECC Root CA - G3`.
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned rapidsai/sccache
+      shell: bash --noprofile --norc -xeuo pipefail {0}
+      env:
+        SCCACHE_VERSION: v0.18.0-rapids.7
+      run: |
+        case "$(uname -s)" in
+          Linux)
+            arch="$(uname -m)"
+            case "${arch}" in
+              x86_64)
+                expected_sha256="44106a2e01aeff99767e66b1a5ae6be074306c518458b367f75287de4532974c"
+                ;;
+              aarch64)
+                expected_sha256="1bad10208481786f2c2e943d7cca8006eaa7e620d122859ef2d61861a733d3d1"
+                ;;
+              *)
+                echo "::error::Unsupported architecture for install-sccache: ${arch}" >&2
+                exit 1
+                ;;
+            esac
+            triple="${arch}-unknown-linux-musl"
+            binary="sccache"
+            ;;
+          MINGW*|MSYS*)
+            # Git Bash's `uname -m` may report the emulated arch on Arm64 hosts.
+            case "${RUNNER_ARCH}" in
+              X64)
+                arch="x86_64"
+                expected_sha256="0b49586ebd83b6f9c3386890624e85246dcfc363c53322660025ebbe7da9978a"
+                ;;
+              ARM64)
+                arch="aarch64"
+                expected_sha256="6701561379ebb7d77a343f6b335d48d7057bd084019234a6616b7bfecfd84c17"
+                ;;
+              *)
+                echo "::error::Unsupported architecture for install-sccache: ${RUNNER_ARCH}" >&2
+                exit 1
+                ;;
+            esac
+            triple="${arch}-pc-windows-msvc"
+            binary="sccache.exe"
+            ;;
+          *)
+            echo "::error::install-sccache only supports Linux and Windows (got $(uname -s))" >&2
+            exit 1
+            ;;
+        esac
+
+        tarball="sccache-${triple}.tar.gz"
+        url="https://github.com/rapidsai/sccache/releases/download/${SCCACHE_VERSION}/${tarball}"
+
+        tmp_dir="$(mktemp -d)"
+        trap 'rm -rf "${tmp_dir}"' EXIT
+
+        # Release downloads fail transiently (e.g. HTTP 618, which `curl --retry` skips);
+        # manylinux_2_28's curl 7.61 lacks --retry-all-errors, so retry in the shell.
+        for attempt in 1 2 3 4 5; do
+          curl -fsSL -o "${tmp_dir}/${tarball}" "${url}" && break
+          [[ "${attempt}" -lt 5 ]] || exit 1
+          sleep 10
+        done
+        (
+          cd "${tmp_dir}"
+          echo "${expected_sha256}  ${tarball}" | sha256sum --check --strict -
+        )
+
+        if [[ "${binary}" == "sccache.exe" ]]; then
+          install_dir="$(cygpath -u "${RUNNER_TEMP}")/sccache"
+          mkdir -p "${install_dir}"
+          tar -C "${install_dir}" -xvzf "${tmp_dir}/${tarball}" --wildcards --strip-components=1 -x '*/sccache.exe'
+          install_dir_win="$(cygpath -w "${install_dir}")"
+          echo "${install_dir_win}" >> "${GITHUB_PATH}"
+          echo "SCCACHE_PATH=${install_dir_win}\\sccache.exe" >> "${GITHUB_ENV}"
+          "${install_dir}/sccache.exe" --version
+          exit 0
+        fi
+
+        if [[ "$(id -u)" -eq 0 ]]; then
+          tar -C /usr/local/bin -xvzf "${tmp_dir}/${tarball}" --wildcards --strip-components=1 -x '*/sccache'
+        else
+          sudo tar -C /usr/local/bin -xvzf "${tmp_dir}/${tarball}" --wildcards --strip-components=1 -x '*/sccache'
+        fi
+
+        echo "SCCACHE_PATH=/usr/local/bin/sccache" >> "${GITHUB_ENV}"
+        /usr/local/bin/sccache --version
