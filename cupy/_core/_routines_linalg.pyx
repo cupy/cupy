@@ -966,7 +966,7 @@ cdef int _batched_matmul_layout(
         op_layout.outer_stride = (
             step // arr.itemsize if collapsible else INT64_MIN)
     # The lowest set bit is the common power-of-two alignment.
-    op_layout.alignment = alignment & -alignment
+    op_layout.alignment = alignment & (~alignment + 1)
     return 0
 
 
