@@ -274,11 +274,13 @@ def _execute_in_chunks(operand, axes, norm, fft_direction):
         if result is None:
             if out is operand:
                 return None
-            # Finish natively, which also applies the norm per axis.
+            # Finish natively, which also applies the norm per axis. out is a
+            # private intermediate here, so it may be overwritten.
             cufft = cupy.cuda.cufft  # lazy import
             direction = (cufft.CUFFT_FORWARD if fft_direction == 'forward'
                          else cufft.CUFFT_INVERSE)
-            return _fft._fft(out, None, tuple(axes[start:]), norm, direction)
+            return _fft._fft(out, None, tuple(axes[start:]), norm, direction,
+                             overwrite_x=True)
         out = result
     return out
 
