@@ -257,6 +257,10 @@ class TestEigsh:
             cupy.sort(w), cupy.ones(self.k), rtol=tol, atol=tol)
 
     clustered_tol = {'f': 1e-4, 'd': 1e-6}
+    # Residuals need more room than the eigenvalues in single
+    # precision: measured in review at up to 1.4e-4 relative over
+    # 1,200 solves on two cards, against 1e-4 here (cupy/cupy#10260).
+    clustered_res_tol = {'f': 4e-4, 'd': 1e-6}
 
     @testing.for_dtypes('fdFD')
     def test_clustered_large_k(self, dtype):
@@ -312,7 +316,8 @@ class TestEigsh:
         # this is the path where a fabricated locked pair would surface.
         r = cupy.linalg.norm(sparse.csr_matrix(a) @ x - x * w[None, :],
                              axis=0)
-        assert bool((r <= tol * 50.0).all())
+        res_tol = self.clustered_res_tol[numpy.dtype(dtype).char.lower()]
+        assert bool((r <= res_tol * 50.0).all())
 
     @testing.for_dtypes('fdFD')
     def test_null_space_start(self, dtype):
@@ -547,6 +552,37 @@ class TestEigshNormBound:
         got = _eigen._norm_upper_bound(sp_a)
         assert got is not None
         assert abs(got - expected) <= 1e-5 * expected
+
+    @testing.for_dtypes('fdFD')
+    def test_dense_bound_matches_reference(self, dtype):
+        # The dense path reduces |a| row-wise in one kernel; pin it against
+        # the expression it replaces.
+        from cupyx.scipy.sparse.linalg import _eigen
+        a = testing.shaped_random((40, 40), cupy, dtype=dtype, seed=0)
+        a = a + a.conj().T
+        expected = float(cupy.abs(a).sum(axis=1).max())
+        got = _eigen._norm_upper_bound(a)
+        assert got is not None
+        assert abs(got - expected) <= 1e-5 * expected
+
+    @testing.for_dtypes('fd')
+    def test_nonhermitian_bound_stays_valid(self, dtype):
+        # eigsh does not verify Hermitian-ness, so a non-Hermitian operator
+        # reaches here. CSR is read along rows and CSC along columns, which
+        # disagree for such a matrix; both must still bound ||A||_2.
+        from cupyx.scipy.sparse.linalg import _eigen
+        a = testing.shaped_random((40, 40), cupy, dtype=dtype, seed=1)
+        a_abs = cupy.abs(a)
+        row_max = float(a_abs.sum(axis=1).max())
+        col_max = float(a_abs.sum(axis=0).max())
+        sp_a = sparse.csr_matrix(a)
+        csr_bound = _eigen._norm_upper_bound(sp_a)
+        csc_bound = _eigen._norm_upper_bound(sp_a.asformat('csc'))
+        assert abs(csr_bound - row_max) <= 1e-5 * row_max
+        assert abs(csc_bound - col_max) <= 1e-5 * col_max
+        norm2 = float(cupy.linalg.svd(a, compute_uv=False)[0])
+        assert csr_bound >= norm2 * (1 - 1e-5)
+        assert csc_bound >= norm2 * (1 - 1e-5)
 
     def test_linear_operator_has_no_bound(self):
         from cupyx.scipy.sparse.linalg import _eigen
