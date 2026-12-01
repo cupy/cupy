@@ -20,7 +20,10 @@ RUN curl -fsSLo /tmp/pip-26.2.2-py3-none-any.whl https://files.pythonhosted.org/
     rm /tmp/pip-26.2.2-py3-none-any.whl && \
     python3 -m pip install --no-cache-dir --break-system-packages --disable-pip-version-check --upgrade pip
 
-RUN python3 -m pip install --no-cache-dir --break-system-packages -f https://pip.cupy.dev/pre/ "cupy-rocm-7-0[all]==14.0.0rc1"
+# docker.yml sets this to the release being published; the latest release
+# is installed when it is unset.
+ARG CUPY_VERSION
+RUN python3 -m pip install --no-cache-dir --break-system-packages -f https://pip.cupy.dev/pre/ "cupy-rocm-7-0[all]${CUPY_VERSION:+==${CUPY_VERSION}}"
 
 ENV LD_LIBRARY_PATH=/opt/rocm/lib:$LD_LIBRARY_PATH
 RUN python3 -c "import cupy; cupy.show_config()"
