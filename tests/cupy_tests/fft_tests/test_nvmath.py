@@ -403,6 +403,13 @@ class TestNvmathNormalization:
             self._check('ifft', (4, 16), cupy.complex64, {}, norm)
         assert len(self._cached_plans()) == 1
 
+    def test_disabled_cache_skips_fused_epilog(self, monkeypatch):
+        config.get_plan_cache().set_size(0)
+        epilog = Mock(side_effect=AssertionError('should not build epilog'))
+        monkeypatch.setattr(self.adapter, '_get_scaling_epilog', epilog)
+        self._check('ifft', (4, 16), cupy.complex64, {}, None)
+        epilog.assert_not_called()
+
     def test_cached_layout_keeps_each_norms_divisor(self):
         for norm in (None, 'ortho', 'forward', None, 'ortho'):
             self._check('ifft', (4, 16), cupy.complex64, {}, norm)

@@ -322,8 +322,11 @@ def _try_use_nvmath(
         # Native CuPy copies misaligned real inputs before execution;
         # nvmath does not.
         return None
-    # Without LTO callbacks, scale the output after execution instead.
-    fused = divisor != 1 and _supports_lto_callbacks()
+    cache = get_plan_cache()
+    # Skip LTO callback fusion when the plan cache is disabled: cuFFT's
+    # nvJitLink overhead far exceeds a single post-execution scaling pass,
+    # so fusion only pays off when the plan is cached and reused.
+    fused = (divisor != 1 and cache.is_enabled and _supports_lto_callbacks())
 
     stream = cupy.cuda.get_current_stream()
     # NOTE: Keep stateful plans stream-local to avoid concurrent plan/workspace
@@ -334,7 +337,6 @@ def _try_use_nvmath(
     key = ('nvmath', stream.ptr, nvmath_key)
     if fused:
         key += (divisor,)
-    cache = get_plan_cache()
     plan = cache.get(key)
     cache_miss = plan is None
 
