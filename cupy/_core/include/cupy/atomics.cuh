@@ -79,7 +79,7 @@ __device__ double atomicMax(double* address, double val) {
   do {
     assumed = old;
     const long long result = __double_as_longlong(
-      fmaxf(val, __longlong_as_double(reinterpret_cast<long long&>(assumed))));
+      fmax(val, __longlong_as_double(reinterpret_cast<long long&>(assumed))));
     old = atomicCAS(
       address_as_i, assumed,
       reinterpret_cast<const unsigned long long&>(result));
@@ -108,7 +108,7 @@ __device__ double atomicMin(double* address, double val) {
   do {
     assumed = old;
     const long long result = __double_as_longlong(
-      fminf(val, __longlong_as_double(reinterpret_cast<long long&>(assumed))));
+      fmin(val, __longlong_as_double(reinterpret_cast<long long&>(assumed))));
     old = atomicCAS(
       address_as_i, assumed,
       reinterpret_cast<const unsigned long long&>(result));
