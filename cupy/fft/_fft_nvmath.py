@@ -94,8 +94,8 @@ def _get_scaling_ltoir(dtype, arch):
 
 
 def _get_scaling_epilog(dtype, divisor):
-    """Return a callback and the immutable scalar in output precision it
-    divides by, for the current device.
+    """Return a callback and the immutable reciprocal scale factor in output
+    precision it multiplies by, for the current device.
 
     The callback only holds a raw pointer to the scalar, so the caller must
     keep the scalar alive for as long as the callback is in use.
@@ -105,7 +105,7 @@ def _get_scaling_epilog(dtype, divisor):
     from cupy.cuda import compiler
 
     ltoir = _get_scaling_ltoir(dtype, compiler._get_arch())
-    scalar = cupy.full(1, divisor, dtype=numpy.finfo(dtype).dtype)
+    scalar = cupy.full(1, 1.0 / divisor, dtype=numpy.finfo(dtype).dtype)
     epilog = nvmath_fft.DeviceCallable(ltoir=ltoir, data=scalar.data.ptr)
     return epilog, scalar
 

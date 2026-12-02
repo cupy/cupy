@@ -513,7 +513,7 @@ class TestNvmathNormalization:
         for (epilog, scalar), value in ((first, 32), (second, 128)):
             assert epilog.data == scalar.data.ptr
             assert scalar.dtype == real_dtype
-            assert scalar.get().tolist() == [value]
+            assert scalar.get().tolist() == [1.0 / value]
 
     @testing.multi_gpu(2)
     @pytest.mark.parametrize('name,dtype,kwargs', [

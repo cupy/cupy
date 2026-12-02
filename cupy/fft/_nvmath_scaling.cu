@@ -35,12 +35,12 @@ __device__ void CUPY_FFT_CALLBACK_NAME(
     void* data_out, CallbackOffset offset, CallbackOutput value,
     void* user_info, void* unused)
 {
-    const CallbackReal divisor = *static_cast<const CallbackReal*>(user_info);
+    const CallbackReal scale = *static_cast<const CallbackReal*>(user_info);
 #if CUPY_FFT_CALLBACK_COMPLEX
-    value.x /= divisor;
-    value.y /= divisor;
+    value.x *= scale;
+    value.y *= scale;
 #else
-    value /= divisor;
+    value *= scale;
 #endif
     static_cast<CallbackOutput*>(data_out)[offset] = value;
 }
