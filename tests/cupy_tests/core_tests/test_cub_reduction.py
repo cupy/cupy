@@ -91,6 +91,18 @@ class TestSimpleCubReductionKernelMisc(CubReductionTestBase):
         c = cupy.empty((2, 3, ))
         assert self.can_use([a, b], [c], (2,), (0, 1)) is None
 
+    def test_can_use_cub_non_contiguous_output(self):
+        a = cupy.random.random((_MIN_SIZE, _MIN_SIZE + 1))
+        b = cupy.empty((_MIN_SIZE, 2))[:, 0]
+        assert self.can_use([a], [b], (1,), (0,)) is None
+
+    def test_non_contiguous_output(self):
+        x = testing.shaped_random((300, 1000), cupy, 'd')
+        buf = cupy.zeros((300, 2), 'q')
+        x.argmax(axis=1, out=buf[:, 0])
+        testing.assert_array_equal(buf[:, 0], x.get().argmax(axis=1))
+        testing.assert_array_equal(buf[:, 1], 0)
+
     def test_can_use_cub_nonsense_input2(self):
         # reduce_axis and out_axis do not add up to full axis set
         self._test_can_use((2, 3, 4), (2, 3), (2,), (0,), 'C', False)
