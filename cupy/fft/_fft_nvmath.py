@@ -163,7 +163,7 @@ def _cuda_execution(device_id):
     return nvmath_fft.ExecutionCUDA(device_id=device_id)
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=512)
 def _create_key_from_metadata(
         operand_shape, operand_strides, operand_dtype, operand_device_id,
         axes, fft_type, execution_device_id):
@@ -365,7 +365,7 @@ def _try_use_nvmath(
                 operand,
                 axes=axes,
                 options=options,
-                execution='cuda',
+                execution=_cuda_execution(execution_device_id),
                 stream=stream,
             )
             # DeviceCallable.data is a raw pointer to the scalar.
