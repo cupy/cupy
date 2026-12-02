@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from unittest.mock import Mock
 import warnings
 
@@ -27,25 +29,99 @@ def _create_key(adapter, operand, axes, fft_type, execution_device_id):
         operand.data.device_id, axes, fft_type, execution_device_id)
 
 
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
+def test_nvmath_lazy_import():
+    code = (
+        'import sys, cupy\n'
+        'assert "cupy.fft._fft_nvmath" not in sys.modules\n'
+        'assert "nvmath" not in sys.modules\n'
+        'a = cupy.empty((16,), dtype=cupy.complex64)\n'
+        'cupy.fft.config.use_nvmath = False\n'
+        'cupy.fft.fft(a)\n'
+        'assert "cupy.fft._fft_nvmath" not in sys.modules\n'
+        'assert "nvmath" not in sys.modules\n'
+        'cupy.fft.config.use_nvmath = True\n'
+        'cupy.fft.fft(a)\n'
+        'assert "cupy.fft._fft_nvmath" in sys.modules\n'
+        'assert "nvmath.fft" in sys.modules\n'
+    )
+    subprocess.run([sys.executable, '-c', code], check=True)
+
+
 @pytest.mark.parametrize('ndim,axes,expected', [
     (1, None, (0,)),
     (2, (0, 1), (0, 1)),
     (3, (-3, -2, -1), (0, 1, 2)),
     (2, [-2, -1], (0, 1)),
-    (3, -1, (2,)),
+    (3, (-1,), (2,)),
+    (3, (np.int64(-1),), (2,)),
     (3, (2, 0), (2, 0)),
     (3, (), ()),
     (3, (0, -3), None),
     (2, (2,), None),
     (2, (-3,), None),
+    (3, -1, None),
     (2, 2, None),
-    (4, None, None),
-    (4, (0, 1, 2, 3), None),
+    (3, (1.0,), None),
+    (3, ((0, 1),), None),
+    (3, (None,), None),
+    (3, (np.array([0]),), None),
+    (3, np.array([0, 1]), None),
+    (4, None, (0, 1, 2, 3)),
+    (4, (0, 1, 2, 3), (0, 1, 2, 3)),
+    (5, (4, 0, -2, 1), (4, 0, 3, 1)),
     (0, None, ()),
-    (0, 0, None),
+    (0, (0,), None),
 ])
 def test_normalize_axes(adapter, ndim, axes, expected):
     assert adapter._normalize_axes(ndim, axes) == expected
+
+
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
+@pytest.mark.parametrize('name,dtype', [
+    ('fft', cupy.complex64),
+    ('ifft', cupy.complex64),
+    ('rfft', cupy.float32),
+    ('irfft', cupy.complex64),
+])
+@pytest.mark.parametrize('axis', [(0, 1), None, 0.0])
+def test_1d_fft_rejects_invalid_axis(name, dtype, axis):
+    a = cupy.empty((4, 8), dtype=dtype)
+    with pytest.raises(TypeError):
+        getattr(cupy.fft, name)(a, axis=axis)
+
+
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
+@pytest.mark.parametrize('name,dtype', [
+    ('fft2', cupy.complex64),
+    ('ifft2', cupy.complex64),
+    ('fftn', cupy.complex64),
+    ('ifftn', cupy.complex64),
+    ('rfft2', cupy.float32),
+    ('irfft2', cupy.complex64),
+    ('rfftn', cupy.float32),
+    ('irfftn', cupy.complex64),
+])
+@pytest.mark.parametrize('axes', [-1, 0, (0.0,)])
+def test_nd_fft_rejects_invalid_axes(name, dtype, axes):
+    a = cupy.empty((4, 8), dtype=dtype)
+    with pytest.raises(TypeError):
+        getattr(cupy.fft, name)(a, axes=axes)
+
+
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
+@pytest.mark.parametrize('shape,axes', [((4, 1), (-1,)), ((1, 4), (1, 0))])
+def test_c2r_length_one_last_axis_falls_back_silently(adapter, shape, axes):
+    a = cupy.empty(shape, dtype=cupy.complex64)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert adapter._try_use_nvmath(
+            a, None, axes, None,
+            fft_type='C2R', fft_direction='inverse') is None
 
 
 @pytest.mark.parametrize('shape,axes,kind,scaling,expected', [
@@ -95,7 +171,7 @@ def test_keys_distinguish_execution_devices(adapter):
     for device_id in (0, 1):
         with cupy.cuda.Device(device_id):
             operand = cupy.empty((4, 16), dtype=cupy.complex64)
-            key, _, _, axes, options = _create_key(
+            key, _, _, axes, options, _ = _create_key(
                 adapter, operand, (1,), 'C2C', device_id)
             assert key == adapter.nvmath_fft.FFT.create_key(
                 operand, axes=axes, options=options,
@@ -115,10 +191,10 @@ def test_key_copies_operand_from_other_device(
         expected_permutation, expected_axes):
     with cupy.cuda.Device(1 - execution_device_id):
         operand = cupy.empty(shape, dtype=cupy.complex64, order='F')
-    key, dtype, permutation, axes, options = _create_key(
+    key, dtype, permutation, axes, options, copied = _create_key(
         adapter, operand, axes, 'C2C', execution_device_id)
-    assert (dtype, permutation, axes, options.inplace) == (
-        operand.dtype, expected_permutation, expected_axes, True)
+    assert (dtype, permutation, axes, options.inplace, copied) == (
+        operand.dtype, expected_permutation, expected_axes, True, True)
     if permutation is not None:
         shape = tuple(shape[axis] for axis in permutation)
     with cupy.cuda.Device(execution_device_id):
@@ -130,25 +206,26 @@ def test_key_copies_operand_from_other_device(
 
 @pytest.mark.parametrize('shape,order,dtype,axes,fft_type,expected', [
     # Accepted layouts are used as is.
-    ((4, 16), 'C', np.complex64, (1,), 'C2C', (None, (1,), False)),
-    ((16, 4), 'F', np.complex64, (0,), 'C2C', (None, (0,), False)),
+    ((4, 16), 'C', np.complex64, (1,), 'C2C', (None, (1,), False, False)),
+    ((16, 4), 'F', np.complex64, (0,), 'C2C', (None, (0,), False, False)),
     # Promotion copies into C order, permuted only if nvmath rejects that.
-    ((4, 16), 'C', np.float32, (1,), 'C2C', (None, (1,), True)),
-    ((16, 4), 'F', np.float32, (0,), 'C2C', (None, (0,), True)),
-    ((8, 6, 4), 'C', np.float16, (2, 0), 'R2C', ((1, 2, 0), (1, 2), False)),
+    ((4, 16), 'C', np.float32, (1,), 'C2C', (None, (1,), True, True)),
+    ((16, 4), 'F', np.float32, (0,), 'C2C', (None, (0,), True, True)),
+    ((8, 6, 4), 'C', np.float16, (2, 0), 'R2C',
+     ((1, 2, 0), (1, 2), False, True)),
     # Rejected layouts are copied as nvmath recommends.
     ((8, 12, 16, 20), 'C', np.complex64, (0, 2), 'C2C',
-     ((1, 3, 0, 2), (2, 3), True)),
+     ((1, 3, 0, 2), (2, 3), True, True)),
 ])
 def test_create_key_layouts(
         adapter, shape, order, dtype, axes, fft_type, expected):
     operand = cupy.empty(shape, dtype=dtype, order=order)
-    _, _, permutation, new_axes, options = _create_key(
+    _, _, permutation, new_axes, options, copied = _create_key(
         adapter, operand, axes, fft_type, cupy.cuda.Device().id)
-    assert (permutation, new_axes, options.inplace) == expected
+    assert (permutation, new_axes, options.inplace, copied) == expected
 
 
-@pytest.mark.parametrize('order', ['C', 'F'])
+@pytest.mark.parametrize('layout', ['C', 'F', 'reversed', 'broadcast'])
 @pytest.mark.parametrize('shape,axes,dtype,fft_type', [
     ((16,), (0,), np.complex64, 'C2C'),
     ((4, 16), (1,), np.complex64, 'C2C'),
@@ -161,16 +238,25 @@ def test_create_key_layouts(
     ((4, 9), (1,), np.float32, 'C2R'),
 ])
 def test_metadata_key_matches_operand(adapter, shape, axes, dtype,
-                                      fft_type, order):
-    operand = cupy.empty(shape, dtype=dtype, order=order)
+                                      fft_type, layout):
+    if layout == 'reversed':
+        operand = cupy.empty(shape, dtype=dtype)[..., ::-1]
+    elif layout == 'broadcast':
+        operand = cupy.broadcast_to(
+            cupy.empty((1,) + shape[1:], dtype=dtype), shape)
+    else:
+        operand = cupy.empty(shape, dtype=dtype, order=layout)
     device_id = operand.data.device_id
-    key, dtype, permutation, axes, options = _create_key(
+    key, dtype, permutation, axes, options, copied = _create_key(
         adapter, operand, axes, fft_type, device_id)
+    if layout in ('reversed', 'broadcast'):
+        assert copied
+        assert options.inplace == (fft_type == 'C2C')
     if permutation is not None:
         operand = operand.transpose(permutation).astype(
             dtype, order='C', copy=True)
-    elif operand.dtype != dtype:
-        operand = operand.astype(dtype, order='C')
+    elif copied:
+        operand = operand.astype(dtype, order='C', copy=True)
     assert key == adapter.nvmath_fft.FFT.create_key(
         operand, axes=axes, options=options,
         execution=adapter._cuda_execution(device_id))
@@ -317,6 +403,13 @@ class TestNvmathNormalization:
             self._check('ifft', (4, 16), cupy.complex64, {}, norm)
         assert len(self._cached_plans()) == 1
 
+    def test_disabled_cache_skips_fused_epilog(self, monkeypatch):
+        config.get_plan_cache().set_size(0)
+        epilog = Mock(side_effect=AssertionError('should not build epilog'))
+        monkeypatch.setattr(self.adapter, '_get_scaling_epilog', epilog)
+        self._check('ifft', (4, 16), cupy.complex64, {}, None)
+        epilog.assert_not_called()
+
     def test_cached_layout_keeps_each_norms_divisor(self):
         for norm in (None, 'ortho', 'forward', None, 'ortho'):
             self._check('ifft', (4, 16), cupy.complex64, {}, norm)
@@ -372,9 +465,29 @@ class TestNvmathNormalization:
             self._check_operand('fft', operand, {}, None)
         assert len(self._cached_plans()) == 1
 
+    @pytest.mark.parametrize('layout', ['reversed', 'broadcast'])
+    @pytest.mark.parametrize('name,shape,dtype,kwargs', [
+        ('fft', (4, 16), cupy.complex64, {}),
+        ('rfft', (4, 16), cupy.float32, {}),
+        ('irfft', (4, 9), cupy.complex64, {}),
+        ('fftn', (8, 12, 16, 20), cupy.complex64, {'axes': (0, 2)}),
+    ])
+    def test_nonpositive_strides(self, name, shape, dtype, kwargs, layout):
+        if layout == 'reversed':
+            a = testing.shaped_random(shape, cupy, dtype)[..., ::-1]
+        else:
+            a = cupy.broadcast_to(
+                testing.shaped_random((1,) + shape[1:], cupy, dtype), shape)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            self._check_operand(name, a, kwargs, None)
+        plans = self._cached_plans()
+        assert len(plans) == 1
+        assert isinstance(plans[0], self.adapter.CachedFFT)
+
     def test_direct_call_on_permuted_copys_layout_keeps_its_input(self):
         a = testing.shaped_random((8, 12, 16, 20), cupy, cupy.complex64)
-        _, _, permutation, axes, options = _create_key(
+        _, _, permutation, axes, options, _ = _create_key(
             self.adapter, a, (0, 2), 'C2C', a.device.id)
         assert options.inplace
         self._check_operand('fftn', a, {'axes': (0, 2)}, None)
@@ -407,7 +520,7 @@ class TestNvmathNormalization:
         for (epilog, scalar), value in ((first, 32), (second, 128)):
             assert epilog.data == scalar.data.ptr
             assert scalar.dtype == real_dtype
-            assert scalar.get().tolist() == [value]
+            assert scalar.get().tolist() == [1.0 / value]
 
     @testing.multi_gpu(2)
     @pytest.mark.parametrize('name,dtype,kwargs', [
