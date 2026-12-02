@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 import enum
 from functools import cache, lru_cache
 import math
+import operator
 from pathlib import Path
 import threading
 import warnings
@@ -131,18 +131,28 @@ class CachedFFT(nvmath_fft.FFT):
 
 
 def _normalize_axes(ndim, axes):
-    if isinstance(axes, Sequence):
-        axes = tuple(axes)
-    return _normalize_axes_cached(ndim, axes)
+    """Return axes as non-negative ints, or None to fall back to native.
 
-
-@lru_cache(maxsize=128)
-def _normalize_axes_cached(ndim, axes):
+    Only None and tuples or lists of integers are supported.
+    """
     if axes is None:
-        return tuple(range(ndim)) if ndim <= 3 else None
-    if isinstance(axes, int):
-        return (axes % ndim,) if -ndim <= axes < ndim else None
-    if len(axes) > 3 or any(not -ndim <= axis < ndim for axis in axes):
+        return tuple(range(ndim))
+    if type(axes) is not tuple and type(axes) is not list:
+        return None
+    try:
+        return _normalize_axes_cached(ndim, *axes)
+    except TypeError:  # Unhashable element, such as an ndarray.
+        return None
+
+
+# Unpacked so typed=True keys on each axis's type (1.0 must not hit 1).
+@lru_cache(maxsize=128, typed=True)
+def _normalize_axes_cached(ndim, *axes):
+    try:
+        axes = tuple(map(operator.index, axes))
+    except TypeError:
+        return None
+    if any(not -ndim <= axis < ndim for axis in axes):
         return None
     axes = tuple(axis % ndim for axis in axes)
     return axes if len(set(axes)) == len(axes) else None
@@ -271,6 +281,9 @@ def _try_use_nvmath(
     if not axes:
         return operand if fft_type == 'C2C' else None
     if operand.size == 0:
+        return None
+    if len(axes) > 3:
+        # cuFFT plans have rank at most 3.
         return None
 
     if fft_type == 'C2R':

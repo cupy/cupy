@@ -54,20 +54,62 @@ def test_nvmath_lazy_import():
     (2, (0, 1), (0, 1)),
     (3, (-3, -2, -1), (0, 1, 2)),
     (2, [-2, -1], (0, 1)),
-    (3, -1, (2,)),
+    (3, (-1,), (2,)),
+    (3, (np.int64(-1),), (2,)),
     (3, (2, 0), (2, 0)),
     (3, (), ()),
     (3, (0, -3), None),
     (2, (2,), None),
     (2, (-3,), None),
+    (3, -1, None),
     (2, 2, None),
-    (4, None, None),
-    (4, (0, 1, 2, 3), None),
+    (3, (1.0,), None),
+    (3, ((0, 1),), None),
+    (3, (None,), None),
+    (3, (np.array([0]),), None),
+    (3, np.array([0, 1]), None),
+    (4, None, (0, 1, 2, 3)),
+    (4, (0, 1, 2, 3), (0, 1, 2, 3)),
+    (5, (4, 0, -2, 1), (4, 0, 3, 1)),
     (0, None, ()),
-    (0, 0, None),
+    (0, (0,), None),
 ])
 def test_normalize_axes(adapter, ndim, axes, expected):
     assert adapter._normalize_axes(ndim, axes) == expected
+
+
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
+@pytest.mark.parametrize('name,dtype', [
+    ('fft', cupy.complex64),
+    ('ifft', cupy.complex64),
+    ('rfft', cupy.float32),
+    ('irfft', cupy.complex64),
+])
+@pytest.mark.parametrize('axis', [(0, 1), None, 0.0])
+def test_1d_fft_rejects_invalid_axis(name, dtype, axis):
+    a = cupy.empty((4, 8), dtype=dtype)
+    with pytest.raises(TypeError):
+        getattr(cupy.fft, name)(a, axis=axis)
+
+
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
+@pytest.mark.parametrize('name,dtype', [
+    ('fft2', cupy.complex64),
+    ('ifft2', cupy.complex64),
+    ('fftn', cupy.complex64),
+    ('ifftn', cupy.complex64),
+    ('rfft2', cupy.float32),
+    ('irfft2', cupy.complex64),
+    ('rfftn', cupy.float32),
+    ('irfftn', cupy.complex64),
+])
+@pytest.mark.parametrize('axes', [-1, 0, (0.0,)])
+def test_nd_fft_rejects_invalid_axes(name, dtype, axes):
+    a = cupy.empty((4, 8), dtype=dtype)
+    with pytest.raises(TypeError):
+        getattr(cupy.fft, name)(a, axes=axes)
 
 
 @pytest.mark.parametrize('shape,axes,kind,scaling,expected', [
