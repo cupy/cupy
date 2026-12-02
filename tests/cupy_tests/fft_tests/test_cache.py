@@ -198,32 +198,34 @@ class TestPlanCache(unittest.TestCase):
         cache = config.get_plan_cache()
         assert cache.get_curr_size() == 0 <= cache.get_size()
 
-        # this creates a Plan1d
+        # this creates a 1D plan
         a = testing.shaped_random((10,), cupy, cupy.float32)
         cupy.fft.fft(a)
         assert cache.get_curr_size() == 1 <= cache.get_size()
+        plan1 = next(iter(cache))[1].plan
 
-        # this creates a PlanNd
+        # this creates an ND plan
         a = testing.shaped_random((10, 20), cupy, cupy.float32)
         cupy.fft.fftn(a)
         assert cache.get_curr_size() == 2 <= cache.get_size()
+        plan2 = next(iter(cache))[1].plan
 
         # The first in the cache is the most recently used one;
         # using an iterator to access the linked list guarantees that
         # we don't alter the cache order
         iterator = iter(cache)
-        assert isinstance(next(iterator)[1].plan, cufft.PlanNd)
-        assert isinstance(next(iterator)[1].plan, cufft.Plan1d)
+        assert next(iterator)[1].plan is plan2
+        assert next(iterator)[1].plan is plan1
         with pytest.raises(StopIteration):
             next(iterator)
 
-        # this brings Plan1d to the top
+        # this brings the 1D plan to the top
         a = testing.shaped_random((10,), cupy, cupy.float32)
         cupy.fft.fft(a)
         assert cache.get_curr_size() == 2 <= cache.get_size()
         iterator = iter(cache)
-        assert isinstance(next(iterator)[1].plan, cufft.Plan1d)
-        assert isinstance(next(iterator)[1].plan, cufft.PlanNd)
+        assert next(iterator)[1].plan is plan1
+        assert next(iterator)[1].plan is plan2
         with pytest.raises(StopIteration):
             next(iterator)
 
@@ -411,28 +413,29 @@ class TestPlanCache(unittest.TestCase):
     @prepare_and_restore_caches()
     def test_LRU_cache8(self):
         # test if Plan1d and PlanNd can coexist in the same cache
-        cache = config.get_plan_cache()
-        assert cache.get_curr_size() == 0 <= cache.get_size()
+        old_use_nvmath = config.use_nvmath
+        config.use_nvmath = False
+        try:
+            cache = config.get_plan_cache()
+            assert cache.get_curr_size() == 0 <= cache.get_size()
 
-        # do a 1D FFT
-        a = testing.shaped_random((10,), cupy, cupy.float32)
-        cupy.fft.fft(a)
-        assert cache.get_curr_size() == 1 <= cache.get_size()
-        assert isinstance(next(iter(cache))[1].plan, cufft.Plan1d)
+            # do a 1D FFT
+            a = testing.shaped_random((10,), cupy, cupy.float32)
+            cupy.fft.fft(a)
+            assert cache.get_curr_size() == 1 <= cache.get_size()
+            assert isinstance(next(iter(cache))[1].plan, cufft.Plan1d)
 
-        # then a 3D FFT
-        a = testing.shaped_random((8, 8, 8), cupy, cupy.complex128)
-        cupy.fft.fftn(a)
-        assert cache.get_curr_size() == 2 <= cache.get_size()
-        iterator = iter(cache)
+            # then a 3D FFT
+            a = testing.shaped_random((8, 8, 8), cupy, cupy.complex128)
+            cupy.fft.fftn(a)
+            assert cache.get_curr_size() == 2 <= cache.get_size()
+            iterator = iter(cache)
 
-        # The N-D entry is most recent, followed by the 1-D entry.
-        plan = next(iterator)[1].plan
-        if is_cuda_python:
-            assert callable(plan._cupy_fft_cache_cleanup)
-        else:
-            assert isinstance(plan, cufft.PlanNd)
-        assert isinstance(next(iterator)[1].plan, cufft.Plan1d)
+            # The N-D entry is most recent, followed by the 1-D entry.
+            assert isinstance(next(iterator)[1].plan, cufft.PlanNd)
+            assert isinstance(next(iterator)[1].plan, cufft.Plan1d)
+        finally:
+            config.use_nvmath = old_use_nvmath
 
     @prepare_and_restore_caches()
     def test_LRU_cache9(self):

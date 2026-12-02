@@ -879,6 +879,16 @@ class TestMultiGpuPlanCtxManagerFft:
 @pytest.mark.thread_unsafe(reason="`nd_planning_states` is not thread-safe")
 class TestFftnContiguity:
 
+    @pytest.fixture(autouse=True)
+    def disable_nvmath(self):
+        # Contiguity guarantees tested here are specific to native _fftn.
+        use_nvmath = config.use_nvmath
+        config.use_nvmath = False
+        try:
+            yield
+        finally:
+            config.use_nvmath = use_nvmath
+
     @nd_planning_states([True])
     @testing.for_all_dtypes()
     def test_fftn_orders(self, dtype, enable_nd):
@@ -1454,6 +1464,8 @@ class TestNvmathConfig:
             cache.clear()
 
     def test_use_nvmath_selects_the_path(self):
+        from cupy.fft import _fft_nvmath
+
         cache = config.get_plan_cache()
         a = testing.shaped_random((16,), cupy, cupy.complex64)
 
@@ -1461,12 +1473,10 @@ class TestNvmathConfig:
         config.use_nvmath = True
         cupy.fft.fft(a)
         assert cache.get_curr_size() == 1
-        # The nvmath plan releases its workspace after every execution.
-        assert cache.get_curr_memsize() == 0
+        assert isinstance(next(iter(cache))[1].plan, _fft_nvmath.CachedFFT)
 
         cache.clear()
         config.use_nvmath = False
         cupy.fft.fft(a)
         assert cache.get_curr_size() == 1
-        # The native Plan1d owns a work area for as long as it is cached.
-        assert cache.get_curr_memsize() > 0
+        assert isinstance(next(iter(cache))[1].plan, cupy.cuda.cufft.Plan1d)
