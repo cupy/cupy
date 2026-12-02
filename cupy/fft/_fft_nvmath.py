@@ -5,6 +5,7 @@ from functools import cache, lru_cache
 import math
 import operator
 from pathlib import Path
+import sys
 import threading
 import warnings
 
@@ -269,7 +270,8 @@ def _try_use_nvmath(
         # cuFFT callbacks are supported only by CuPy's native plans.
         return None
 
-    if cupy.cuda.cufft.get_current_plan() is not None:  # lazy import
+    cufft = sys.modules.get('cupy.cuda.cufft')
+    if cufft is not None and cufft.get_current_plan() is not None:
         return None
 
     original_axes = axes
