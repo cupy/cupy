@@ -256,6 +256,80 @@ class TestReductionKernelMultipleOutputs:
         y, z = self.kernel(cupy.empty((0, 4), 'f'), axis=1)
         assert y.shape == z.shape == (0,)
 
+    @pytest.mark.thread_unsafe(reason="Mutates the accelerators.")
+    @pytest.mark.parametrize('shape, order, axis', [
+        ((300, 1000), 'C', 1),
+        ((1000, 6, 50), 'F', 0),
+        ((100000,), 'C', None),
+    ])
+    def test_cub(self, shape, order, axis):
+        x = testing.shaped_random(shape, cupy, 'd', order=order)
+        old = _acc.get_reduction_accelerators()
+        _acc.set_reduction_accelerators(['cub'])
+        try:
+            y, z = self.kernel(x, axis=axis)
+        finally:
+            _acc.set_reduction_accelerators(old)
+        testing.assert_allclose(y, x.sum(axis=axis))
+        testing.assert_allclose(z, 2 * x.sum(axis=axis))
+
+    @pytest.mark.thread_unsafe(reason="Mutates the accelerators.")
+    @pytest.mark.parametrize('in_params, map_expr, post_map_expr', [
+        # input name clashes with a local of the CUB template
+        ('T i', 'i * 2', 'y = a, z = a'),
+        # _in_ind only exists in the generic kernel
+        ('T x', 'x', 'y = a, z = a / _in_ind.size()'),
+    ])
+    @pytest.mark.parametrize('axis', [1, None])
+    def test_cub_fallback(self, in_params, map_expr, post_map_expr, axis):
+        k = cupy.ReductionKernel(
+            in_params, 'T y, T z', map_expr, 'a + b', post_map_expr, '0',
+            'cub_fallback')
+        x = testing.shaped_random((300, 1000), cupy, 'd')
+        old = _acc.get_reduction_accelerators()
+        try:
+            _acc.set_reduction_accelerators([])
+            expected = k(x, axis=axis)
+            _acc.set_reduction_accelerators(['cub'])
+            actual = k(x, axis=axis)
+        finally:
+            _acc.set_reduction_accelerators(old)
+        testing.assert_allclose(actual[0], expected[0])
+        testing.assert_allclose(actual[1], expected[1])
+
+    @pytest.mark.thread_unsafe(reason="Mutates the accelerators.")
+    def test_cub_fallback_f_order_strides(self):
+        def kernel(name):
+            return cupy.ReductionKernel(
+                'T i', 'T y, T z', 'i * 2', 'a + b', 'y = a, z = a', '0',
+                name)
+        k1, k2 = kernel('cub_fallback_f1'), kernel('cub_fallback_f2')
+        x = testing.shaped_random((1000, 6, 50), cupy, 'd', order='F')
+        y, z = cupy.zeros((6, 50)), cupy.zeros((6, 50))
+        old = _acc.get_reduction_accelerators()
+        _acc.set_reduction_accelerators(['cub'])
+        try:
+            first, _ = k1(x, axis=0)
+            second, _ = k1(x, axis=0)
+            k2(x, y, z, axis=0)
+        finally:
+            _acc.set_reduction_accelerators(old)
+        assert first.strides == second.strides == y.strides == (400, 8)
+        testing.assert_allclose(y, 2 * x.sum(axis=0))
+
+    @pytest.mark.thread_unsafe(reason="Mutates the accelerators.")
+    def test_cub_strided_outputs(self):
+        x = testing.shaped_random((300, 1000), cupy, 'd')
+        y, z = cupy.zeros((300, 2)), cupy.zeros((300, 2))
+        old = _acc.get_reduction_accelerators()
+        _acc.set_reduction_accelerators(['cub'])
+        try:
+            self.kernel(x, y[:, 0], z[:, 1], axis=1)
+        finally:
+            _acc.set_reduction_accelerators(old)
+        testing.assert_allclose(y[:, 0], x.sum(axis=1))
+        testing.assert_allclose(z[:, 1], 2 * x.sum(axis=1))
+
 
 class TestReductionKernelCachedCode:
 

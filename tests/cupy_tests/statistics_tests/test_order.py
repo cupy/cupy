@@ -577,6 +577,22 @@ class TestOrder:
         a[1::2, pos] = complex(0, float('nan'))
         return _minmax(xp, a, axis=1)
 
+    @pytest.mark.thread_unsafe(reason="Mutates the accelerators.")
+    @pytest.mark.parametrize('shape, axis', [
+        ((300, 1000), 1),
+        ((300, 1000), (0, 1)),
+    ])
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_minmax_cub(self, xp, dtype, shape, axis):
+        a = testing.shaped_random(shape, xp, dtype)
+        old = _acc.get_reduction_accelerators()
+        _acc.set_reduction_accelerators(['cub'])
+        try:
+            return _minmax(xp, a, axis=axis)
+        finally:
+            _acc.set_reduction_accelerators(old)
+
     @testing.numpy_cupy_allclose()
     def test_minmax_zero_size_kept_axis(self, xp):
         return _minmax(xp, xp.empty((0, 3)), axis=1)
