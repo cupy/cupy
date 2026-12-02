@@ -275,7 +275,7 @@ def _execute_in_chunks(operand, axes, norm, fft_direction):
     Axes are taken innermost first. The first chunk writes a private result,
     which later chunks transform in place.
     """
-    axes = sorted(axes, key=lambda axis: abs(operand.strides[axis]))
+    axes = sorted(axes, key=lambda axis: (abs(operand.strides[axis]), axis))
     out = operand
     for start in range(0, len(axes), 3):
         result = _try_use_nvmath(
