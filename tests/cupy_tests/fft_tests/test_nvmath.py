@@ -186,7 +186,7 @@ def test_keys_distinguish_execution_devices(adapter):
 @pytest.mark.parametrize('execution_device_id', [0, 1])
 @pytest.mark.parametrize('shape,axes,expected_permutation,expected_axes', [
     ((16, 4), (0,), (1, 0), (1,)),
-    ((8, 12, 16, 20), (0, 2), (3, 1, 0, 2), (2, 3)),
+    ((8, 12, 16, 20), (0, 2), (3, 1, 2, 0), (2, 3)),
 ])
 def test_key_copies_operand_from_other_device(
         adapter, execution_device_id, shape, axes,
