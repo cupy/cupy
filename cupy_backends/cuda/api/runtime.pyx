@@ -306,8 +306,12 @@ cpdef getDeviceProperties(int device):
         properties['directManagedMemAccessFromHost'] = (
             props.directManagedMemAccessFromHost)
     if CUPY_USE_CUDA_PYTHON or CUPY_CUDA_VERSION >=10000:
-        properties['uuid'] = props.uuid.bytes
-        properties['luid'] = props.luid
+        # Do not use props.uuid.bytes directly: Cython converts a char array
+        # to bytes like a C string, so it stops at the first zero byte.
+        properties['uuid'] = cpython.PyBytes_FromStringAndSize(
+            <char*>props.uuid.bytes, 16)
+        properties['luid'] = cpython.PyBytes_FromStringAndSize(
+            <char*>props.luid, 8)
         properties['luidDeviceNodeMask'] = props.luidDeviceNodeMask
     if CUPY_USE_CUDA_PYTHON or CUPY_CUDA_VERSION >= 11000:
         properties['persistingL2CacheMaxSize'] = props.persistingL2CacheMaxSize
