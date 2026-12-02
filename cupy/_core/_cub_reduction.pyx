@@ -290,7 +290,7 @@ cpdef inline tuple _can_use_cub_block_reduction(
     parameters, otherwise returns None.
     '''
     cdef tuple axis_permutes_cub
-    cdef _ndarray_base in_arr
+    cdef _ndarray_base in_arr, out_arr
     cdef Py_ssize_t contiguous_size = 1
     cdef str order
 
@@ -325,6 +325,11 @@ cpdef inline tuple _can_use_cub_block_reduction(
         axis_permutes_cub = out_axis + reduce_axis
     else:
         return None
+    # CUB writes outputs linearly, ignoring their strides
+    for out_arr in out_args:
+        if not (out_arr._c_contiguous
+                or order == 'F' and out_arr._f_contiguous):
+            return None
     if axis_permutes_cub != tuple(range(in_arr.ndim)):
         return None
 
