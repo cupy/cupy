@@ -14,9 +14,15 @@ from cupy.fft._cache import get_plan_cache
 _reduce = functools.reduce
 _prod = cupy._core.internal.prod
 _is_cuda_python_build = driver._is_cuda_python()
+_try_use_nvmath = None
 
-if _is_cuda_python_build:
-    from cupy.fft._fft_nvmath import _try_use_nvmath
+
+def _get_nvmath_dispatcher():
+    global _try_use_nvmath
+    if _try_use_nvmath is None:
+        from cupy.fft._fft_nvmath import _try_use_nvmath as impl
+        _try_use_nvmath = impl
+    return _try_use_nvmath
 
 
 @cupy._util.memoize()
@@ -714,9 +720,9 @@ def fft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.fft`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
-            a, n, axis, norm, fft_type='C2C', fft_direction='forward')
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
+            a, n, (axis,), norm, fft_type='C2C', fft_direction='forward')
         if out is not None:
             return out
     cufft = cupy.cuda.cufft  # lazy import
@@ -743,9 +749,9 @@ def ifft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.ifft`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
-            a, n, axis, norm, fft_type='C2C', fft_direction='inverse')
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
+            a, n, (axis,), norm, fft_type='C2C', fft_direction='inverse')
         if out is not None:
             return out
     cufft = cupy.cuda.cufft  # lazy import
@@ -772,8 +778,8 @@ def fft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.fft2`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
             a, s, axes, norm, fft_type='C2C', fft_direction='forward')
         if out is not None:
             return out
@@ -803,8 +809,8 @@ def ifft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.ifft2`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
             a, s, axes, norm, fft_type='C2C', fft_direction='inverse')
         if out is not None:
             return out
@@ -834,8 +840,8 @@ def fftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.fftn`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
             a, s, axes, norm, fft_type='C2C', fft_direction='forward')
         if out is not None:
             return out
@@ -865,8 +871,8 @@ def ifftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.ifftn`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
             a, s, axes, norm, fft_type='C2C', fft_direction='inverse')
         if out is not None:
             return out
@@ -897,9 +903,9 @@ def rfft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.rfft`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
-            a, n, axis, norm, fft_type='R2C', fft_direction='forward')
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
+            a, n, (axis,), norm, fft_type='R2C', fft_direction='forward')
         if out is not None:
             return out
     cufft = cupy.cuda.cufft  # lazy import
@@ -930,8 +936,8 @@ def irfft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.irfft`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
             a, n, (axis,), norm, fft_type='C2R', fft_direction='inverse')
         if out is not None:
             return out
@@ -962,8 +968,8 @@ def rfft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.rfft2`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
             a, s, axes, norm, fft_type='R2C', fft_direction='forward')
         if out is not None:
             return out
@@ -996,8 +1002,8 @@ def irfft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.irfft2`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
             a, s, axes, norm, fft_type='C2R', fft_direction='inverse')
         if out is not None:
             return out
@@ -1029,8 +1035,8 @@ def rfftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.rfftn`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
             a, s, axes, norm, fft_type='R2C', fft_direction='forward')
         if out is not None:
             return out
@@ -1072,8 +1078,8 @@ def irfftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.irfftn`
     """
-    if _is_cuda_python_build:
-        out = _try_use_nvmath(
+    if _is_cuda_python_build and config.use_nvmath:
+        out = _get_nvmath_dispatcher()(
             a, s, axes, norm, fft_type='C2R', fft_direction='inverse')
         if out is not None:
             return out

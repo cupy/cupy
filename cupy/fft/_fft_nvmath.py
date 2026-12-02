@@ -95,8 +95,8 @@ def _get_scaling_ltoir(dtype, arch):
 
 
 def _get_scaling_epilog(dtype, divisor):
-    """Return a callback and the immutable scalar in output precision it
-    divides by, for the current device.
+    """Return a callback and the immutable reciprocal scale factor in output
+    precision it multiplies by, for the current device.
 
     The callback only holds a raw pointer to the scalar, so the caller must
     keep the scalar alive for as long as the callback is in use.
@@ -106,7 +106,7 @@ def _get_scaling_epilog(dtype, divisor):
     from cupy.cuda import compiler
 
     ltoir = _get_scaling_ltoir(dtype, compiler._get_arch())
-    scalar = cupy.full(1, divisor, dtype=numpy.finfo(dtype).dtype)
+    scalar = cupy.full(1, 1.0 / divisor, dtype=numpy.finfo(dtype).dtype)
     epilog = nvmath_fft.DeviceCallable(ltoir=ltoir, data=scalar.data.ptr)
     return epilog, scalar
 
@@ -134,15 +134,15 @@ class CachedFFT(nvmath_fft.FFT):
 def _normalize_axes(ndim, axes):
     """Return axes as non-negative ints, or None to fall back to native.
 
-    Only None, integers, and tuples or lists of integers are supported.
+    Only None and tuples or lists of integers are supported.
     """
     if axes is None:
         return tuple(range(ndim))
     if type(axes) is not tuple and type(axes) is not list:
-        axes = (axes,)
+        return None
     try:
         return _normalize_axes_cached(ndim, *axes)
-    except TypeError:  # Unhashable, such as arrays.
+    except TypeError:  # Unhashable element, such as an ndarray.
         return None
 
 
@@ -164,17 +164,18 @@ def _cuda_execution(device_id):
     return nvmath_fft.ExecutionCUDA(device_id=device_id)
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=512)
 def _create_key_from_metadata(
         operand_shape, operand_strides, operand_dtype, operand_device_id,
         axes, fft_type, execution_device_id, overwrite):
-    """Return ``(key, dtype, permutation, axes, options)`` for an operand.
+    """Return ``(key, dtype, permutation, axes, options, copied)`` for an
+    operand.
 
-    Promoted or cross-device operands, and layouts nvmath rejects, are copied
-    C-contiguous as ``transpose(permutation)`` to the execution device, with
-    the FFT axes innermost; ``permutation`` is None when no transpose is
-    needed. C2C runs in place on copies, and on operands that ``overwrite``
-    allows to be overwritten.
+    Promoted, cross-device, or non-positive-stride operands, and layouts
+    nvmath rejects, are copied C-contiguous as ``transpose(permutation)`` to
+    the execution device, with the FFT axes innermost; ``permutation`` is
+    None when no transpose is needed. C2C runs in place on copies, and on
+    operands that ``overwrite`` allows to be overwritten.
 
     Returns None, after warning, if nvmath does not support the operand. Key
     creation depends only on these arguments, so caching the None warns once
@@ -212,8 +213,12 @@ def _create_key_from_metadata_uncached(
         axes, fft_type, execution_device_id, overwrite):
     execution = _cuda_execution(execution_device_id)
     input_dtype = numpy.dtype(_fft._output_dtype(operand_dtype, fft_type))
+    nonpositive_stride = any(
+        dim > 1 and stride <= 0
+        for dim, stride in zip(operand_shape, operand_strides))
     if (input_dtype == operand_dtype
-            and operand_device_id == execution_device_id):
+            and operand_device_id == execution_device_id
+            and not nonpositive_stride):
         options = _get_fft_options(
             fft_type, inplace=overwrite and fft_type == 'C2C')
         try:
@@ -222,7 +227,7 @@ def _create_key_from_metadata_uncached(
                 strides=operand_strides,
                 strides_in_bytes=True, axes=axes, options=options,
                 execution=execution)
-            return key, input_dtype, None, axes, options
+            return key, input_dtype, None, axes, options, False
         except nvmath_fft.UnsupportedLayoutError as e:
             permutation = tuple(e.permutation)
             axes = tuple(e.axes)
@@ -247,7 +252,7 @@ def _create_key_from_metadata_uncached(
         'cupy', shape, input_dtype, execution_device_id,
         axes=axes, options=options,
         execution=execution)
-    return key, input_dtype, permutation, axes, options
+    return key, input_dtype, permutation, axes, options, True
 
 
 def _invert_permutation(permutation):
@@ -312,14 +317,6 @@ def _try_use_nvmath(
     if requested_shape is not None:
         # Keep CuPy's existing padding and truncation behavior for now.
         return None
-    # cuFFT R2C requires alignment to the complex element size (2 * itemsize):
-    # 8 bytes for float32 input, 16 bytes for float64 input.
-    if (fft_type == 'R2C'
-            and operand.dtype == _fft._output_dtype(operand.dtype, fft_type)
-            and operand.data.ptr % (2 * operand.itemsize)):
-        # Native CuPy copies misaligned real inputs before execution;
-        # nvmath does not.
-        return None
     if config.devices is not None:
         # CuPy's configured multi-GPU execution remains on the native path.
         return None
@@ -327,7 +324,8 @@ def _try_use_nvmath(
         # cuFFT callbacks are supported only by CuPy's native plans.
         return None
 
-    if cupy.cuda.cufft.get_current_plan() is not None:  # lazy import
+    cufft = sys.modules.get('cupy.cuda.cufft')
+    if cufft is not None and cufft.get_current_plan() is not None:
         return None
 
     original_axes = axes
@@ -345,6 +343,10 @@ def _try_use_nvmath(
         return _execute_in_chunks(operand, axes, norm, fft_direction)
 
     if fft_type == 'C2R':
+        if operand.shape[axes[-1]] <= 1:
+            # With no requested shape, a length-1 last axis implies zero
+            # real outputs (2 * (1 - 1)); let native CuPy raise directly.
+            return None
         caster = _fft._compat_caster(operand, original_axes)
 
     if norm is None:
@@ -371,9 +373,19 @@ def _try_use_nvmath(
         overwrite_operand)
     if result is None:
         return None
-    nvmath_key, dtype, permutation, axes, options = result
-    # Without LTO callbacks, scale the output after execution instead.
-    fused = divisor != 1 and _supports_lto_callbacks()
+    nvmath_key, dtype, permutation, axes, options, copied = result
+    # cuFFT R2C requires alignment to the complex element size (2 * itemsize):
+    # 8 bytes for float32 input, 16 bytes for float64 input.
+    if (fft_type == 'R2C' and not copied
+            and operand.data.ptr % (2 * operand.itemsize)):
+        # Native CuPy copies misaligned real inputs before execution;
+        # nvmath does not.
+        return None
+    cache = get_plan_cache()
+    # Skip LTO callback fusion when the plan cache is disabled: cuFFT's
+    # nvJitLink overhead far exceeds a single post-execution scaling pass,
+    # so fusion only pays off when the plan is cached and reused.
+    fused = (divisor != 1 and cache.is_enabled and _supports_lto_callbacks())
 
     stream = cupy.cuda.get_current_stream()
     # NOTE: Keep stateful plans stream-local to avoid concurrent plan/workspace
@@ -384,7 +396,6 @@ def _try_use_nvmath(
     key = ('nvmath', stream.ptr, nvmath_key)
     if fused:
         key += (divisor,)
-    cache = get_plan_cache()
     plan = cache.get(key)
     cache_miss = plan is None
 
@@ -395,9 +406,8 @@ def _try_use_nvmath(
         # hit or the miss path.
         operand = operand.transpose(permutation).astype(
             dtype, order='C', copy=True)
-    elif (operand.dtype != dtype
-          or operand.data.device_id != execution_device_id):
-        operand = operand.astype(dtype, order='C')
+    elif copied:
+        operand = operand.astype(dtype, order='C', copy=True)
 
     if cache_miss:
         try:
@@ -415,7 +425,7 @@ def _try_use_nvmath(
                 operand,
                 axes=axes,
                 options=options,
-                execution='cuda',
+                execution=_cuda_execution(execution_device_id),
                 stream=stream,
             )
             # DeviceCallable.data is a raw pointer to the scalar.
