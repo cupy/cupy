@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from unittest.mock import Mock
 import warnings
 
@@ -25,6 +27,26 @@ def _create_key(adapter, operand, axes, fft_type, execution_device_id):
     return adapter._create_key_from_metadata_uncached(
         operand.shape, operand.strides, operand.dtype,
         operand.data.device_id, axes, fft_type, execution_device_id)
+
+
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
+def test_nvmath_lazy_import():
+    code = (
+        'import sys, cupy\n'
+        'assert "cupy.fft._fft_nvmath" not in sys.modules\n'
+        'assert "nvmath" not in sys.modules\n'
+        'a = cupy.empty((16,), dtype=cupy.complex64)\n'
+        'cupy.fft.config.use_nvmath = False\n'
+        'cupy.fft.fft(a)\n'
+        'assert "cupy.fft._fft_nvmath" not in sys.modules\n'
+        'assert "nvmath" not in sys.modules\n'
+        'cupy.fft.config.use_nvmath = True\n'
+        'cupy.fft.fft(a)\n'
+        'assert "cupy.fft._fft_nvmath" in sys.modules\n'
+        'assert "nvmath.fft" in sys.modules\n'
+    )
+    subprocess.run([sys.executable, '-c', code], check=True)
 
 
 @pytest.mark.parametrize('ndim,axes,expected', [
