@@ -167,11 +167,13 @@ def _cuda_execution(device_id):
 def _create_key_from_metadata(
         operand_shape, operand_strides, operand_dtype, operand_device_id,
         axes, fft_type, execution_device_id):
-    """Return ``(key, dtype, permutation, axes, options)`` for an operand.
+    """Return ``(key, dtype, permutation, axes, options, copied)`` for an
+    operand.
 
-    Promoted or cross-device operands are copied C-contiguous to the execution
-    device. Layouts nvmath rejects are copied as ``transpose(permutation)``;
-    otherwise ``permutation`` is None. C2C runs in place on copies.
+    Promoted, cross-device, or non-positive-stride operands are copied
+    C-contiguous to the execution device. Layouts nvmath rejects are copied as
+    ``transpose(permutation)``; otherwise ``permutation`` is None. C2C runs in
+    place on copies.
 
     Returns None, after warning, if nvmath does not support the operand. Key
     creation depends only on these arguments, so caching the None warns once
@@ -198,8 +200,12 @@ def _create_key_from_metadata_uncached(
         axes, fft_type, execution_device_id):
     execution = _cuda_execution(execution_device_id)
     input_dtype = numpy.dtype(_fft._output_dtype(operand_dtype, fft_type))
+    nonpositive_stride = any(
+        dim > 1 and stride <= 0
+        for dim, stride in zip(operand_shape, operand_strides))
     copied = (input_dtype != operand_dtype
-              or operand_device_id != execution_device_id)
+              or operand_device_id != execution_device_id
+              or nonpositive_stride)
     # Omitted strides describe a C-contiguous layout.
     strides = None if copied else operand_strides
     options = _get_fft_options(
@@ -210,7 +216,7 @@ def _create_key_from_metadata_uncached(
             strides=strides,
             strides_in_bytes=True, axes=axes, options=options,
             execution=execution)
-        return key, input_dtype, None, axes, options
+        return key, input_dtype, None, axes, options, copied
     except nvmath_fft.UnsupportedLayoutError as e:
         permutation = tuple(e.permutation)
         shape = tuple(operand_shape[axis] for axis in permutation)
@@ -223,7 +229,7 @@ def _create_key_from_metadata_uncached(
         'cupy', shape, input_dtype, execution_device_id,
         axes=axes, options=options,
         execution=execution)
-    return key, input_dtype, permutation, axes, options
+    return key, input_dtype, permutation, axes, options, True
 
 
 def _invert_permutation(permutation):
@@ -255,14 +261,6 @@ def _try_use_nvmath(
         return None
     if requested_shape is not None:
         # Keep CuPy's existing padding and truncation behavior for now.
-        return None
-    # cuFFT R2C requires alignment to the complex element size (2 * itemsize):
-    # 8 bytes for float32 input, 16 bytes for float64 input.
-    if (fft_type == 'R2C'
-            and operand.dtype == _fft._output_dtype(operand.dtype, fft_type)
-            and operand.data.ptr % (2 * operand.itemsize)):
-        # Native CuPy copies misaligned real inputs before execution;
-        # nvmath does not.
         return None
     if config.devices is not None:
         # CuPy's configured multi-GPU execution remains on the native path.
@@ -316,7 +314,14 @@ def _try_use_nvmath(
         operand.data.device_id, axes, fft_type, execution_device_id)
     if result is None:
         return None
-    nvmath_key, dtype, permutation, axes, options = result
+    nvmath_key, dtype, permutation, axes, options, copied = result
+    # cuFFT R2C requires alignment to the complex element size (2 * itemsize):
+    # 8 bytes for float32 input, 16 bytes for float64 input.
+    if (fft_type == 'R2C' and not copied
+            and operand.data.ptr % (2 * operand.itemsize)):
+        # Native CuPy copies misaligned real inputs before execution;
+        # nvmath does not.
+        return None
     # Without LTO callbacks, scale the output after execution instead.
     fused = divisor != 1 and _supports_lto_callbacks()
 
@@ -339,9 +344,8 @@ def _try_use_nvmath(
         # operand is bound to a plan on either the hit or the miss path.
         operand = operand.transpose(permutation).astype(
             dtype, order='C', copy=True)
-    elif (operand.dtype != dtype
-          or operand.data.device_id != execution_device_id):
-        operand = operand.astype(dtype, order='C')
+    elif copied:
+        operand = operand.astype(dtype, order='C', copy=True)
 
     if cache_miss:
         try:
