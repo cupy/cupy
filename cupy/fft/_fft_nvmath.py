@@ -287,6 +287,10 @@ def _try_use_nvmath(
         return None
 
     if fft_type == 'C2R':
+        if operand.shape[axes[-1]] <= 1:
+            # With no requested shape, a length-1 last axis implies zero
+            # real outputs (2 * (1 - 1)); let native CuPy raise directly.
+            return None
         caster = _fft._compat_caster(operand, original_axes)
 
     if norm is None:

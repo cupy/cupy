@@ -112,6 +112,18 @@ def test_nd_fft_rejects_invalid_axes(name, dtype, axes):
         getattr(cupy.fft, name)(a, axes=axes)
 
 
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
+@pytest.mark.parametrize('shape,axes', [((4, 1), (-1,)), ((1, 4), (1, 0))])
+def test_c2r_length_one_last_axis_falls_back_silently(adapter, shape, axes):
+    a = cupy.empty(shape, dtype=cupy.complex64)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert adapter._try_use_nvmath(
+            a, None, axes, None,
+            fft_type='C2R', fft_direction='inverse') is None
+
+
 @pytest.mark.parametrize('shape,axes,kind,scaling,expected', [
     ((4, 8, 16), (1, 2), 'C2C', 'N', 128),
     ((4, 8, 16), (0, 2), 'R2C', 'N', 64),
