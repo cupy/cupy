@@ -429,9 +429,9 @@ class TestNvmathNormalization:
         self._check(
             'fft', (4, 16), cupy.complex64,
             {'axis': np.int64(-1)}, None)
-        assert all(
-            isinstance(plan, self.adapter.CachedFFT)
-            for plan in self._cached_plans())
+        plans = self._cached_plans()
+        assert len(plans) == 1
+        assert isinstance(plans[0], self.adapter.CachedFFT)
 
     @pytest.mark.parametrize('norm', [None, 'ortho', 'forward'])
     @pytest.mark.parametrize('name,shape,dtype,kwargs', _NORMALIZED_FFTS)
@@ -550,7 +550,8 @@ class TestNvmathNormalization:
         assert len(plans) >= 2
         assert all(isinstance(plan, self.adapter.CachedFFT) for plan in plans)
 
-    def test_rejected_later_chunk_finishes_natively(self, monkeypatch):
+    @pytest.mark.parametrize('name', ['fftn', 'ifftn'])
+    def test_rejected_later_chunk_finishes_natively(self, monkeypatch, name):
         try_use_nvmath = self.adapter._try_use_nvmath
         calls = []
 
@@ -566,7 +567,7 @@ class TestNvmathNormalization:
             cupy.fft._fft, '_try_use_nvmath', try_use_nvmath)
         monkeypatch.setattr(
             self.adapter, '_try_use_nvmath', reject_second_chunk)
-        self._check('fftn', (2, 3, 4, 5, 6), cupy.complex64, {}, 'ortho')
+        self._check(name, (2, 3, 4, 5, 6), cupy.complex64, {}, 'ortho')
         # Innermost axes first; only the private intermediate is overwritten.
         assert calls == [((2, 3, 4), False), ((0, 1), True)]
 
@@ -606,6 +607,15 @@ class TestNvmathNormalization:
         b = a.transpose(permutation).copy()
         self._check_operand('fftn', b, {'axes': axes}, None)
 
+    def test_direct_call_after_chunked_fft_keeps_its_input(self):
+        # Chunk 1 caches an inplace=True plan for axis 0; a direct call on
+        # axis 0 must use a separate out-of-place plan and keep its input.
+        self._check('fftn', (2, 3, 4, 5), cupy.complex64, {}, None)
+        self._check('fftn', (2, 3, 4, 5), cupy.complex64, {'axes': (0,)}, None)
+        plans = self._cached_plans()
+        assert len(plans) == 3
+        assert all(isinstance(plan, self.adapter.CachedFFT) for plan in plans)
+
     def test_epilog_failure_falls_back_to_native(self, monkeypatch):
         error = RuntimeError('compilation failed')
         monkeypatch.setattr(self.adapter, '_supports_lto_callbacks',
@@ -616,6 +626,18 @@ class TestNvmathNormalization:
                 RuntimeWarning, match='compilation failed') as record:
             self._check('ifft', (4, 16), cupy.complex64, {}, None)
         assert record[0].filename == __file__
+        plans = self._cached_plans()
+        assert not any(
+            isinstance(plan, self.adapter.CachedFFT) for plan in plans)
+
+    @pytest.mark.parametrize('name,dtype', [
+        ('rfftn', cupy.float32),
+        ('irfftn', cupy.complex64),
+    ])
+    def test_high_rank_real_fft_falls_back_silently(self, name, dtype):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            self._check(name, (2, 3, 4, 5), dtype, {}, None)
         plans = self._cached_plans()
         assert not any(
             isinstance(plan, self.adapter.CachedFFT) for plan in plans)
