@@ -210,13 +210,24 @@ def test_key_copies_operand_from_other_device(
     # Accepted layouts are used as is.
     ((4, 16), 'C', np.complex64, (1,), 'C2C', (None, (1,), False, False)),
     ((16, 4), 'F', np.complex64, (0,), 'C2C', (None, (0,), False, False)),
-    # Promotion copies with the batch axes outermost and the FFT axes last.
+    # Promotion copies with the batch axes outermost and the FFT axes last,
+    # both groups kept in memory order (with R2C/C2R keeping axes[-1] last).
     ((4, 16), 'C', np.float32, (1,), 'C2C', (None, (1,), True, True)),
     ((16, 4), 'F', np.float32, (0,), 'C2C', ((1, 0), (1,), True, True)),
     ((4, 6, 8), 'C', np.float32, (0, 1), 'C2C',
      ((2, 0, 1), (1, 2), True, True)),
+    ((4, 6, 8), 'C', np.float32, (1, 0), 'C2C',
+     ((2, 0, 1), (1, 2), True, True)),
+    ((4, 6, 8), 'C', np.float32, (2, 1, 0), 'C2C',
+     (None, (0, 1, 2), True, True)),
+    ((4, 6, 8, 10), 'F', np.float32, (0, 1, 2), 'C2C',
+     ((3, 2, 1, 0), (1, 2, 3), True, True)),
     ((8, 6, 4), 'C', np.float16, (2, 0), 'R2C',
      ((1, 2, 0), (1, 2), False, True)),
+    ((8, 6, 4), 'C', np.float16, (2, 1, 0), 'R2C',
+     ((1, 2, 0), (0, 1, 2), False, True)),
+    ((8, 6, 4), 'C', np.float16, (1, 0, 2), 'R2C',
+     (None, (0, 1, 2), False, True)),
 ])
 def test_create_key_layouts(
         adapter, shape, order, dtype, axes, fft_type, expected):

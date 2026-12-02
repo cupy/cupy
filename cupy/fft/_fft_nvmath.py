@@ -233,13 +233,19 @@ def _create_key_from_metadata_uncached(
             axes = tuple(e.axes)
     else:
         # The operand is copied anyway, so lay the copy out like nvmath's
-        # suggested permutation: batch axes, then the FFT axes. The batch
-        # axes keep their memory order so the copy stays cheap.
+        # suggested permutation: batch axes, then the FFT axes. Keep each
+        # group in memory order so the copy stays cheap and equivalent axis
+        # orders share one plan (R2C/C2R must keep axes[-1] last).
         ndim = len(operand_shape)
-        batch = sorted((axis for axis in range(ndim) if axis not in axes),
-                       key=lambda axis: -abs(operand_strides[axis]))
-        permutation = (*batch, *axes)
-        axes = tuple(range(len(batch), ndim))
+        last = None if fft_type == 'C2C' else axes[-1]
+        permutation = tuple(sorted(
+            range(ndim),
+            key=lambda axis: (
+                2 if axis == last else (1 if axis in axes else 0),
+                -abs(operand_strides[axis]),
+            ),
+        ))
+        axes = tuple(range(ndim - len(axes), ndim))
         if permutation == tuple(range(ndim)):
             permutation = None
     shape = (operand_shape if permutation is None
