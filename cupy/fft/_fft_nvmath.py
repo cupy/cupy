@@ -1,3 +1,5 @@
+"""nvmath-python FFT backend for ``cupy.fft``."""
+
 from __future__ import annotations
 
 import enum
@@ -94,6 +96,15 @@ def _get_scaling_ltoir(dtype, arch):
             source, options, arch=arch, to_ltoir=True)
 
 
+def _get_result_dtype(input_dtype, fft_type):
+    """Return the FFT output dtype for a normalized input dtype."""
+    if fft_type == 'R2C':
+        return numpy.dtype(f'c{input_dtype.itemsize * 2}')
+    if fft_type == 'C2R':
+        return numpy.dtype(f'f{input_dtype.itemsize // 2}')
+    return input_dtype
+
+
 def _get_scaling_epilog(dtype, divisor):
     """Return a callback and the immutable reciprocal scale factor in output
     precision it multiplies by, for the current device.
@@ -167,14 +178,15 @@ def _cuda_execution(device_id):
 @lru_cache(maxsize=512)
 def _create_key_from_metadata(
         operand_shape, operand_strides, operand_dtype, operand_device_id,
-        axes, fft_type, execution_device_id):
+        axes, fft_type, execution_device_id, overwrite):
     """Return ``(key, dtype, permutation, axes, options, copied)`` for an
     operand.
 
-    Promoted, cross-device, or non-positive-stride operands are copied
-    C-contiguous to the execution device. Layouts nvmath rejects are copied as
-    ``transpose(permutation)``; otherwise ``permutation`` is None. C2C runs in
-    place on copies.
+    Promoted, cross-device, or non-positive-stride operands, and layouts
+    nvmath rejects, are copied C-contiguous as ``transpose(permutation)`` to
+    the execution device, with the FFT axes innermost; ``permutation`` is
+    None when no transpose is needed. C2C runs in place on copies, and on
+    operands that ``overwrite`` allows to be overwritten.
 
     Returns None, after warning, if nvmath does not support the operand. Key
     creation depends only on these arguments, so caching the None warns once
@@ -183,66 +195,137 @@ def _create_key_from_metadata(
     try:
         return _create_key_from_metadata_uncached(
             operand_shape, operand_strides, operand_dtype, operand_device_id,
-            axes, fft_type, execution_device_id)
+            axes, fft_type, execution_device_id, overwrite)
     except Exception as e:
-        warnings.warn(
+        _warn_fallback(
             f'nvmath-python rejected this FFT, so it will run on CuPy native '
             f'cuFFT plans instead: {e!r}. Later calls with the same shape, '
-            f'strides and dtype will use the native path without warning.',
-            RuntimeWarning,
-            # 1 is this frame (lru_cache adds none), 2 is _try_use_nvmath and
-            # 3 is the public API function, so 4 points at the user's call.
-            stacklevel=4)
+            f'strides and dtype will use the native path without warning.')
         return None
+
+
+_FFT_DIR = Path(__file__).parent
+
+
+def _warn_fallback(message):
+    # Chunked execution nests calls, so no fixed stacklevel reaches the
+    # caller; point at the first frame outside cupy.fft instead.
+    frame = sys._getframe(1)
+    stacklevel = 2
+    while (frame is not None
+           and Path(frame.f_code.co_filename).parent == _FFT_DIR):
+        frame = frame.f_back
+        stacklevel += 1
+    warnings.warn(message, RuntimeWarning, stacklevel=stacklevel)
 
 
 def _create_key_from_metadata_uncached(
         operand_shape, operand_strides, operand_dtype, operand_device_id,
-        axes, fft_type, execution_device_id):
+        axes, fft_type, execution_device_id, overwrite):
+    """Build an nvmath metadata key and any copy permutation needed.
+
+    Returns ``(key, dtype, permutation, axes, options, copied)``.
+    """
     execution = _cuda_execution(execution_device_id)
     input_dtype = numpy.dtype(_fft._output_dtype(operand_dtype, fft_type))
     nonpositive_stride = any(
         dim > 1 and stride <= 0
         for dim, stride in zip(operand_shape, operand_strides))
-    copied = (input_dtype != operand_dtype
-              or operand_device_id != execution_device_id
-              or nonpositive_stride)
-    # Omitted strides describe a C-contiguous layout.
-    strides = None if copied else operand_strides
-    options = _get_fft_options(
-        fft_type, inplace=copied and fft_type == 'C2C')
-    try:
-        key = nvmath_fft.FFT.create_key_from_metadata(
-            'cupy', operand_shape, input_dtype, execution_device_id,
-            strides=strides,
-            strides_in_bytes=True, axes=axes, options=options,
-            execution=execution)
-        return key, input_dtype, None, axes, options, copied
-    except nvmath_fft.UnsupportedLayoutError as e:
-        permutation = tuple(e.permutation)
-        shape = tuple(operand_shape[axis] for axis in permutation)
-        axes = tuple(e.axes)
-    # The rejected layout is always copied into a private operand, so C2C,
-    # the only type nvmath runs in place, can overwrite it.
+    can_use_directly = (
+        input_dtype == operand_dtype
+        and operand_device_id == execution_device_id
+        and not nonpositive_stride
+    )
+    if can_use_directly:
+        # Try passing the operand directly to nvmath without copying.
+        options = _get_fft_options(
+            fft_type, inplace=overwrite and fft_type == 'C2C')
+        try:
+            key = nvmath_fft.FFT.create_key_from_metadata(
+                'cupy', operand_shape, input_dtype, execution_device_id,
+                strides=operand_strides,
+                strides_in_bytes=True, axes=axes, options=options,
+                execution=execution)
+            return key, input_dtype, None, axes, options, False  # not copied
+        except nvmath_fft.UnsupportedLayoutError as e:
+            permutation = tuple(e.permutation)
+            axes = tuple(e.axes)
+    else:
+        # The operand must be copied anyway. Put batch axes (0) first,
+        # FFT axes (1) last, and keep axes[-1] last (2) for R2C/C2R so the
+        # copy is contiguous for cuFFT in one pass. Sort each group by
+        # descending stride so copies stay cheap and share plans.
+        ndim = len(operand_shape)
+        last = None if fft_type == 'C2C' else axes[-1]
+        permutation = tuple(sorted(
+            range(ndim),
+            key=lambda axis: (
+                2 if axis == last else (1 if axis in axes else 0),
+                -abs(operand_strides[axis]),
+            ),
+        ))
+        axes = tuple(range(ndim - len(axes), ndim))
+        if permutation == tuple(range(ndim)):
+            permutation = None
+    shape = (operand_shape if permutation is None
+             else tuple(operand_shape[axis] for axis in permutation))
+    # The copy is private, so C2C, the only type nvmath runs in place, can
+    # overwrite it.
     options = _get_fft_options(fft_type, inplace=fft_type == 'C2C')
     # Omitted strides describe a C-contiguous layout.
     key = nvmath_fft.FFT.create_key_from_metadata(
         'cupy', shape, input_dtype, execution_device_id,
         axes=axes, options=options,
         execution=execution)
-    return key, input_dtype, permutation, axes, options, True
+    return key, input_dtype, permutation, axes, options, True  # copied
 
 
 def _invert_permutation(permutation):
+    """Return the inverse permutation that restores original axis order."""
     inverse = [None] * len(permutation)
     for new_axis, old_axis in enumerate(permutation):
         inverse[old_axis] = new_axis
     return tuple(inverse)
 
 
+def _execute_in_chunks(operand, axes, norm, fft_direction):
+    """Run a C2C FFT over more than 3 axes as batched FFTs of up to 3 axes.
+
+    The norm applies per chunk, since chunk divisors multiply to the total.
+    Axes are taken innermost first. The first chunk writes a private result,
+    which later chunks transform in place.
+    """
+    # Run the most contiguous axes first; break stride ties by axis index.
+    axes = sorted(axes, key=lambda axis: (abs(operand.strides[axis]), axis))
+    out = operand
+    for start in range(0, len(axes), 3):
+        chunk_axes = tuple(sorted(axes[start:start + 3]))
+        # Chunk 0 allocates a private buffer; later chunks run in place on it.
+        result = _try_use_nvmath(
+            out, None, chunk_axes, norm,
+            fft_type='C2C', fft_direction=fft_direction,
+            overwrite_operand=out is not operand)
+        if result is None:
+            if out is operand:
+                return None
+            # Finish natively, which also applies the norm per axis. out is a
+            # private intermediate here, so it may be overwritten.
+            cufft = cupy.cuda.cufft  # lazy import
+            direction = (cufft.CUFFT_FORWARD if fft_direction == 'forward'
+                         else cufft.CUFFT_INVERSE)
+            return _fft._fft(out, None, tuple(axes[start:]), norm, direction,
+                             overwrite_x=True)
+        out = result
+    return out
+
+
 def _try_use_nvmath(
-        operand, requested_shape, axes, norm, *, fft_type, fft_direction):
+        operand, requested_shape, axes, norm, *, fft_type, fft_direction,
+        overwrite_operand=False):
     """Execute with nvmath, or return None to use CuPy's native path.
+
+    ``overwrite_operand`` lets C2C run in place on ``operand``; only private
+    intermediates may set it.
 
     Shape changes, misaligned real inputs, multi-GPU execution, callbacks and
     explicit plans fall back silently. Anything nvmath rejects while building
@@ -256,9 +339,11 @@ def _try_use_nvmath(
     compiled code is reusable across divisors. User callback contexts remain
     native.
     """
-    if not config.use_nvmath:
-        return None
+    # --- 1. Fall back early for native-only options ---
     if not isinstance(operand, cupy.ndarray):
+        return None
+    if operand.size == 0:
+        # Empty arrays are handled on CuPy's native path.
         return None
     if requested_shape is not None:
         # Keep CuPy's existing padding and truncation behavior for now.
@@ -274,25 +359,33 @@ def _try_use_nvmath(
     if cufft is not None and cufft.get_current_plan() is not None:
         return None
 
+    # --- 2. Normalize and validate the transform axes ---
     original_axes = axes
     axes = _normalize_axes(operand.ndim, axes)
     if axes is None:
         return None
     if not axes:
+        # Empty axes is a no-op for C2C; let native CuPy raise for R2C/C2R.
         return operand if fft_type == 'C2C' else None
-    if operand.size == 0:
-        return None
     if len(axes) > 3:
-        # cuFFT plans have rank at most 3.
-        return None
+        # nvmath-python supports at most 3 axes per plan; split larger C2C
+        # FFTs into chunks of up to 3 axes and fall back for R2C/C2R.
+        if fft_type == 'C2C':
+            return _execute_in_chunks(operand, axes, norm, fft_direction)
+        else:
+            # TODO: support chunked execution for R2C/C2R over >3 axes.
+            return None
 
     if fft_type == 'C2R':
         if operand.shape[axes[-1]] <= 1:
             # With no requested shape, a length-1 last axis implies zero
             # real outputs (2 * (1 - 1)); let native CuPy raise directly.
             return None
+        # Casts 1-axis C2R output back to the input's NumPy-compatible real
+        # dtype (captured here before section 5 may promote operand's dtype).
         caster = _fft._compat_caster(operand, original_axes)
 
+    # --- 3. Validate norm and direction, and compute scaling ---
     if norm is None:
         norm = 'backward'
     elif norm not in _VALID_NORMS:
@@ -309,16 +402,21 @@ def _try_use_nvmath(
     scaling = _Scaling.from_norm(norm, fft_direction)
     divisor = scaling.get_normalization_divisor(fft_type, operand.shape, axes)
 
+    # --- 4. Build the plan key, check alignment, and query the cache ---
+
     # Execute on the current device, as CuPy's other functions do.
     execution_device_id = cupy.cuda.runtime.getDevice()
     result = _create_key_from_metadata(
         operand.shape, operand.strides, operand.dtype,
-        operand.data.device_id, axes, fft_type, execution_device_id)
+        operand.data.device_id, axes, fft_type, execution_device_id,
+        overwrite_operand)
     if result is None:
+        # Rejected by nvmath (already warned); fall back to native CuPy.
         return None
     nvmath_key, dtype, permutation, axes, options, copied = result
     # cuFFT R2C requires alignment to the complex element size (2 * itemsize):
-    # 8 bytes for float32 input, 16 bytes for float64 input.
+    # 8 bytes for float32, 16 bytes for float64. Checked here because any copy
+    # planned above will already be aligned.
     if (fft_type == 'R2C' and not copied
             and operand.data.ptr % (2 * operand.itemsize)):
         # Native CuPy copies misaligned real inputs before execution;
@@ -342,10 +440,12 @@ def _try_use_nvmath(
     plan = cache.get(key)
     cache_miss = plan is None
 
+    # --- 5. Copy the input if needed, then create or bind the plan ---
     if permutation is not None:
-        # Materialize the layout nvmath recommended, matching the C-contiguous
-        # metadata the key was built from. This has to happen before the
-        # operand is bound to a plan on either the hit or the miss path.
+        # Materialize the copy's layout in one pass with any promotion,
+        # matching the C-contiguous metadata the key was built from. This
+        # has to happen before the operand is bound to a plan on either the
+        # hit or the miss path.
         operand = operand.transpose(permutation).astype(
             dtype, order='C', copy=True)
     elif copied:
@@ -355,13 +455,7 @@ def _try_use_nvmath(
         try:
             epilog = scalar = None
             if fused:
-                result_dtype = operand.dtype
-                if fft_type == 'R2C':
-                    result_dtype = numpy.dtype(
-                        f'c{result_dtype.itemsize * 2}')
-                elif fft_type == 'C2R':
-                    result_dtype = numpy.dtype(
-                        f'f{result_dtype.itemsize // 2}')
+                result_dtype = _get_result_dtype(operand.dtype, fft_type)
                 epilog, scalar = _get_scaling_epilog(result_dtype, divisor)
             plan = CachedFFT(
                 operand,
@@ -370,23 +464,21 @@ def _try_use_nvmath(
                 execution=_cuda_execution(execution_device_id),
                 stream=stream,
             )
-            # DeviceCallable.data is a raw pointer to the scalar.
+            # epilog only holds a raw pointer to scalar, so keep a reference
+            # on the plan to prevent scalar from being freed while cached.
             plan._cupy_normalization_scalar = scalar
             plan.plan(stream=stream, epilog=epilog)
         except Exception as e:
             if plan is not None:
                 plan.free()
-            warnings.warn(
+            _warn_fallback(
                 f'nvmath-python rejected this FFT, so it will run on CuPy '
-                f'native cuFFT plans instead: {e!r}',
-                RuntimeWarning,
-                # 1 is this frame and 2 is the public API function, so 3
-                # points at the user's call.
-                stacklevel=3)
+                f'native cuFFT plans instead: {e!r}')
             return None
     else:
         plan.reset_operand_unchecked(operand, axes=axes, stream=stream)
 
+    # --- 6. Execute, update the cache, and restore layout and dtype ---
     try:
         try:
             out = plan.execute(
@@ -395,10 +487,15 @@ def _try_use_nvmath(
                 release_workspace=True,
             )
         finally:
+            # Drop the plan's reference to the input array once the FFT is
+            # launched (or if launch fails) so the cached plan does not keep
+            # it alive.
             plan.release_operand()
         if not fused and divisor != 1:
             out /= divisor
     except Exception:
+        # On execution failure, free the newly created plan if it has not
+        # been added to the cache yet.
         if cache_miss:
             plan.free()
         raise
@@ -408,6 +505,8 @@ def _try_use_nvmath(
             try:
                 cache[key] = plan
             except Exception:
+                # Cache insertion failed (e.g. during LRU eviction), so the
+                # plan has no owner and must be freed before re-raising.
                 plan.free()
                 raise
         else:
@@ -416,6 +515,7 @@ def _try_use_nvmath(
             plan.free()
 
     if permutation is not None:
+        # Restore original axis order without copying.
         out = out.transpose(_invert_permutation(permutation))
     if fft_type == 'C2R':
         out = caster(out)
