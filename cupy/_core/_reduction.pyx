@@ -225,6 +225,12 @@ cdef Py_ssize_t _get_contiguous_size(
     return contiguous_size
 
 
+cdef tuple _where_params = (ParameterInfo('bool _where', True),)
+cdef tuple _initial_params = (ParameterInfo('T _initial', True),)
+cdef str _where_code = 'if (!_raw__where[_in_ind.get()]) continue;\n'
+cdef str _initial_code = '_s = REDUCE(_s, _type_reduce(_initial));\n'
+
+
 cdef Py_ssize_t _default_block_size = (
     256 if runtime._is_hip_environment else 512)
 cdef Py_ssize_t _min_block_size_log = 5
@@ -309,7 +315,8 @@ cdef class _AbstractReductionKernel:
             axis, dtype,
             bint keepdims, bint reduce_dims, int device_id,
             stream, bint try_use_cub=False, bint try_use_cuda_compute=False,
-            bint sort_reduce_axis=True, bint cuda_compute_only=False):
+            bint sort_reduce_axis=True, bint cuda_compute_only=False,
+            initial=None):
         cdef tuple reduce_axis, out_axis, axis_permutes
         cdef tuple params, opt_params
         cdef tuple shape_and_strides
@@ -317,7 +324,13 @@ cdef class _AbstractReductionKernel:
         cdef Py_ssize_t block_size, block_stride, out_block_num = 0
         cdef shape_t out_shape
         cdef _ndarray_base ret
-        cdef bint cub_success, cuda_compute_success
+        cdef bint cub_success, cuda_compute_success, out_given
+        cdef tuple in_params = self.in_params
+        cdef list extra_args = []
+        cdef str input_code = '', output_code = ''
+
+        if kargs.has_where or initial is not None:
+            try_use_cuda_compute = False
 
         if dtype is not None:
             dtype = get_dtype(dtype).type
@@ -327,6 +340,14 @@ cdef class _AbstractReductionKernel:
             in_types, out_types, reduce_type,
             type_map,
         ) = self._get_expressions_and_types(kargs, dtype)
+
+        if initial is not None:
+            # Assign to convert exactly as NumPy does for ``initial``.
+            initial_value = numpy.empty((), out_types[0])
+            initial_value[()] = initial
+            extra_args.append(_scalar.CScalar(
+                initial_value[()], initial_value.dtype))
+            output_code = _initial_code
 
         reduce_axis, out_axis = _get_axis(axis, in_shape.size())
 
@@ -342,12 +363,14 @@ cdef class _AbstractReductionKernel:
             out_axis = _sort_axis(out_axis, strides)
 
         out_shape = _get_out_shape(in_shape, reduce_axis, out_axis, keepdims)
+        out_given = kargs.get_out(0) is not None
         self._create_out_args(kargs, out_types, out_shape)
         ret = kargs.get_out(0)  # result(), always one argument
         if ret.size == 0:
             return ret
 
-        if self.identity == '' and internal.is_in(in_shape, 0):
+        if (self.identity == '' and initial is None
+                and internal.is_in(in_shape, 0)):
             raise ValueError(('zero-size array to reduction operation'
                               ' %s which has no identity') % self.name)
 
@@ -366,9 +389,17 @@ cdef class _AbstractReductionKernel:
             shape_and_strides = _get_shape_and_strides(kargs)
             key = (self.name, shape_and_strides,
                    in_types, out_types, reduce_type, device_id)
+            if initial is not None:
+                key += ('initial',)
 
         in_args = kargs.in_args
         out_args = kargs.out_args
+        if kargs.has_where:
+            in_args.append(kargs.get_where())
+            in_params += _where_params
+            input_code = _where_code
+        params = (in_params + self._params[len(self.in_params):]
+                  + (_initial_params if extra_args else ()))
         for accelerator in _accelerator._reduction_accelerators:
             if (try_use_cuda_compute
                     and accelerator == _accelerator.ACCELERATOR_CUDA_COMPUTE):
@@ -386,7 +417,8 @@ cdef class _AbstractReductionKernel:
                     self, in_args, out_args, in_shape, stream,
                     optimize_context, key, map_expr, reduce_expr,
                     post_map_expr, reduce_type, type_map, reduce_axis,
-                    out_axis, out_shape, ret)
+                    out_axis, out_shape, ret, out_given, kargs.has_where,
+                    extra_args)
                 if cub_success:
                     return ret
 
@@ -397,20 +429,18 @@ cdef class _AbstractReductionKernel:
 
         axis_permutes = reduce_axis + out_axis
         in_shape = _set_permuted_args(
-            in_args, axis_permutes, in_shape, self.in_params)
+            in_args, axis_permutes, in_shape, in_params)
 
         if reduce_dims:
             # TODO(seberg): Would be nice to move _reduce_dims logic to later.
-            in_shape = _reduce_dims(in_args, self.in_params, in_shape)
+            in_shape = _reduce_dims(in_args, in_params, in_shape)
             out_shape = _reduce_dims(out_args, self.out_params, out_shape)
-
-        params = self._params
 
         # Calculate the reduction block dimensions.
         if optimize_context is None:
             # Calculate manually
             contiguous_size = _get_contiguous_size(
-                in_args, self.in_params, out_shape, in_shape.size())
+                in_args, in_params, out_shape, in_shape.size())
             block_size, block_stride, out_block_num = _get_block_specs(
                 internal.prod(in_shape),
                 internal.prod(out_shape),
@@ -423,7 +453,8 @@ cdef class _AbstractReductionKernel:
                 opt_params = self._get_optimized_params(
                     optimize_context.config, in_args, out_args,
                     in_shape, out_shape, type_map, map_expr, reduce_expr,
-                    post_map_expr, reduce_type, stream)
+                    post_map_expr, reduce_type, stream, params, in_params,
+                    extra_args, input_code, output_code)
                 optimize_context.set_params(key, opt_params)
             block_size, block_stride, out_block_num = opt_params
 
@@ -436,20 +467,20 @@ cdef class _AbstractReductionKernel:
             in_shape, out_shape,
             type_map,
             map_expr, reduce_expr, post_map_expr, reduce_type,
-            stream, params)
+            stream, params, extra_args, input_code, output_code)
 
         return ret
 
     def _get_optimized_params(
             self, optimize_config, in_args, out_args, in_shape, out_shape,
             type_map, map_expr, reduce_expr, post_map_expr, reduce_type,
-            stream):
+            stream, params, in_params, extra_args, input_code, output_code):
         out_size = internal.prod(out_shape)
         in_args = [_optimizer_copy_arg(a) for a in in_args]
         out_args = [_optimizer_copy_arg(a) for a in out_args]
 
         contiguous_size = _get_contiguous_size(
-            in_args, self.in_params, out_shape, len(in_shape))
+            in_args, in_params, out_shape, len(in_shape))
         block_size, block_stride, default_out_block_num = _get_block_specs(
             internal.prod(in_shape),
             internal.prod(out_shape),
@@ -461,7 +492,8 @@ cdef class _AbstractReductionKernel:
             self._launch(
                 out_block_num, block_size, block_stride, in_args, out_args,
                 in_shape, out_shape, type_map, map_expr, reduce_expr,
-                post_map_expr, reduce_type, stream, self._params)
+                post_map_expr, reduce_type, stream, params, extra_args,
+                input_code, output_code)
 
         def suggest_func(trial):
             block_size_log = trial.suggest_int(
@@ -496,7 +528,8 @@ cdef class _AbstractReductionKernel:
             self, out_block_num, block_size, block_stride,
             in_args, out_args, in_shape, out_shape, type_map,
             map_expr, reduce_expr, post_map_expr, reduce_type,
-            stream, params) except -1:
+            stream, params, list extra_args, str input_code,
+            str output_code) except -1:
         cdef function.Function func
 
         inout_args = (
@@ -505,9 +538,9 @@ cdef class _AbstractReductionKernel:
             + [
                 _carray._indexer_init(in_shape),
                 _carray._indexer_init(out_shape),
-                # block_stride is passed as the last argument.
                 _scalar.CScalar.from_int32(block_stride),
-            ])
+            ]
+            + extra_args)
 
         # Retrieve the kernel function
         func = self._get_function(
@@ -515,7 +548,7 @@ cdef class _AbstractReductionKernel:
             _get_arginfos(inout_args),
             type_map,
             map_expr, reduce_expr, post_map_expr, reduce_type,
-            block_size)
+            block_size, input_code, output_code)
 
         # Launch the kernel
         func.linear_launch(
@@ -534,7 +567,7 @@ cdef class _AbstractReductionKernel:
             self,
             tuple params, tuple arginfos, _kernel._TypeMap type_map,
             str map_expr, str reduce_expr, str post_map_expr, str reduce_type,
-            Py_ssize_t block_size):
+            Py_ssize_t block_size, str input_code, str output_code):
         raise NotImplementedError()
 
     @property
@@ -610,28 +643,63 @@ cdef class _SimpleReductionKernel(_AbstractReductionKernel):
         self._sort_reduce_axis = sort_reduce_axis
 
     def __call__(self, object a, axis=None, dtype=None, _ndarray_base out=None,
-                 bint keepdims=False, bint cuda_compute_only=False):
-        cdef shape_t in_shape
+                 bint keepdims=False, bint cuda_compute_only=False, *,
+                 initial=None, where=True):
+        cdef shape_t in_shape, where_shape
         if hasattr(a, '__cupy_override_reduction_kernel__'):
             return a.__cupy_override_reduction_kernel__(
-                self, axis, dtype, out, keepdims)
+                self, axis, dtype, out, keepdims,
+                **_util._reduction_kwargs(initial, where))
 
         cdef _ndarray_base arr = _convert_from_cupy_like(
             a, error="Argument 'a'")
         cdef KernelArguments kargs
         cdef int dev_id = device.get_device_id()
 
+        if where is not True:
+            if where is None:
+                mask = False
+            elif _convert_from_cupy_like(where, error=False) is None:
+                # Scalars are type checked like kernel arguments, then cast
+                # with bool() as NumPy does.
+                mask = bool(_scalar.CScalar(where).value)
+            else:
+                mask = where
+            if self.identity == '' and initial is None:
+                raise ValueError(
+                    f"reduction operation '{self.name}' does not have an "
+                    "identity, so to use a where mask one has to specify "
+                    "'initial'")
+            if mask is False:
+                where = cupy.zeros((), dtype=bool)
+            elif mask is True:
+                where = True
+        if where is True:
+            where = None
+
         kargs = KernelArguments.create(
-            1, 1, (arr,), out, None, True, dev_id, self.name)
+            1, 1, (arr,), out, where, True, dev_id, self.name)
 
         reduce_dims = True
         in_shape = arr._shape
+        if kargs.has_where:
+            where = kargs.get_where()
+            where_shape = in_shape
+            if (not internal._broadcast_shape(
+                    where_shape, (<_ndarray_base>where)._shape)
+                    or where_shape != in_shape):
+                raise ValueError(
+                    f'where with shape {where.shape} cannot be broadcast '
+                    f'to the reduction input shape {arr.shape}')
+            kargs.set_where(internal._broadcast_to_unchecked(
+                <_ndarray_base>where, in_shape))
+
         return self._call(
             kargs, in_shape, axis, dtype, keepdims, reduce_dims, dev_id,
             None, try_use_cub=not cuda_compute_only,
             try_use_cuda_compute=True,
             sort_reduce_axis=self._sort_reduce_axis,
-            cuda_compute_only=cuda_compute_only)
+            cuda_compute_only=cuda_compute_only, initial=initial)
 
     cdef tuple _get_expressions_and_types(
             self, KernelArguments kargs, dtype):
@@ -679,26 +747,30 @@ cdef class _SimpleReductionKernel(_AbstractReductionKernel):
             self,
             tuple params, tuple arginfos, _kernel._TypeMap type_map,
             str map_expr, str reduce_expr, str post_map_expr, str reduce_type,
-            Py_ssize_t block_size):
+            Py_ssize_t block_size, str input_code, str output_code):
 
         in_types = []
         for x in arginfos:
             if x.type is cupy.ndarray:
                 in_types.append(cupy.dtype(x.dtype).char)
         in_types = tuple(in_types)
+        if output_code:
+            in_types += ('initial',)
         if in_types not in self._cached_codes:
             code = _SimpleReductionKernel_get_cached_function_code(
                 map_expr, reduce_expr, post_map_expr, reduce_type,
                 params, arginfos, type_map,
                 self.name, block_size, self.identity,
-                self._input_expr, self._output_expr, self.preamble, ())
+                input_code + self._input_expr,
+                self._output_expr + output_code, self.preamble, ())
             self._cached_codes[in_types] = code
 
         return _SimpleReductionKernel_get_cached_function(
             map_expr, reduce_expr, post_map_expr, reduce_type,
             params, arginfos, type_map,
             self.name, block_size, self.identity,
-            self._input_expr, self._output_expr, self.preamble, ())
+            input_code + self._input_expr, self._output_expr + output_code,
+            self.preamble, ())
 
 
 @_util.memoize()
@@ -876,13 +948,14 @@ cdef class ReductionKernel(_AbstractReductionKernel):
             self,
             tuple params, tuple arginfos, _kernel._TypeMap type_map,
             str map_expr, str reduce_expr, str post_map_expr, str reduce_type,
-            Py_ssize_t block_size):
+            Py_ssize_t block_size, str input_code, str output_code):
 
         in_types = []
         for x in arginfos:
             if x.type is cupy.ndarray:
                 in_types.append(cupy.dtype(x.dtype).char)
         in_types = tuple(in_types)
+        assert not input_code and not output_code
         if in_types not in self._cached_codes:
             code =_ReductionKernel_get_cached_function_code(
                 self.nin, self.nout, params, arginfos, type_map,
