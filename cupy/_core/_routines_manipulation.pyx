@@ -561,7 +561,8 @@ cdef _ndarray_base _repeat_perelement(
 
     # Launch min and cumsum back-to-back so both GPU kernels are
     # queued before we sync.
-    reps_min = reps.min()
+    # Python call so subclass overrides only get the given arguments.
+    reps_min = (<object>reps).min()
     boundaries = cupy.cumsum(reps)
     total = int(boundaries[-1])  # synchronize!
     if int(reps_min) < 0:  # synchronize! (D2H memcpy only; already synced)
