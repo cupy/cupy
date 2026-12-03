@@ -1,4 +1,38 @@
-"""nvmath-python FFT backend for ``cupy.fft``."""
+"""nvmath-python FFT backend for cupy.fft.
+
+On CUDA-Python builds (CUPY_USE_CUDA_PYTHON), eligible public cupy.fft calls
+are dispatched here to run via stateful nvmath.fft.FFT objects cached in
+CuPy's per-thread, per-device PlanCache.
+
+Plan lifecycle and caching
+--------------------------
+CachedFFT adapts nvmath.fft.FFT to PlanCache:
+- Opts into explicit disposal via free().
+- Releases workspaces and input references after every launch.
+- Keeps cached plans stream-local (avoiding cross-stream contention, see
+  cupy/cupy#8079) and separate from native Plan1d/PlanNd entries.
+
+Normalization
+-------------
+nvmath transforms are unnormalized.
+- When cuFFT >= 11.3 and the plan cache is enabled, scaling is fused into a
+  cuFFT LTO-IR store callback (_nvmath_scaling.cu).
+- Otherwise, scaling runs post-execution (out /= divisor) on a shared
+  unscaled plan.
+
+Fallback policy
+---------------
+For known gaps including the following, execution falls back silently to
+CuPy's native path:
+- Resizing (n / s specified)
+- Misaligned R2C inputs
+- R2C/C2R over more than 3 axes, or length-1 C2R last axis
+- Invalid or repeated axes
+- Multi-GPU execution, cuFFT callback managers, or active explicit plans
+
+Unexpected nvmath rejections during keying or planning emit a RuntimeWarning
+and fall back.
+"""
 
 from __future__ import annotations
 
@@ -36,8 +70,10 @@ _compile_lock = threading.Lock()
 
 @cache
 def _get_fft_options(fft_type, inplace):
-    # nvmath never mutates these options, so it's safe to reuse the same
-    # options across different FFT plans.
+    # nvmath never mutates FFTOptions, so reusing instances across plans is
+    # safe. last_axis_parity='even' matches NumPy/CuPy's default C2R output
+    # length 2 * (m - 1) when s/n is omitted (ignored for C2C/R2C);
+    # result_layout='optimized' lets cuFFT pick its fastest output layout.
     return nvmath_fft.FFTOptions(
         fft_type=fft_type,
         inplace=inplace,
@@ -47,6 +83,8 @@ def _get_fft_options(fft_type, inplace):
 
 
 class _Scaling(enum.IntEnum):
+    """Normalization mode applied on top of unnormalized nvmath transforms."""
+
     NONE = 0
     N = 1
     SQRT_N = 2
@@ -91,13 +129,14 @@ def _get_scaling_ltoir(dtype, arch):
         '--std=c++17',
         f'-DCUPY_FFT_CALLBACK_TYPE={_CALLBACK_TYPES[dtype]}',
     )
+    # _compile_module_with_cache is not thread-safe.
     with _compile_lock:
         return compiler._compile_module_with_cache(
             source, options, arch=arch, to_ltoir=True)
 
 
 def _get_result_dtype(input_dtype, fft_type):
-    """Return the FFT output dtype for a normalized input dtype."""
+    """Return the FFT output dtype for a cuFFT-native input dtype."""
     if fft_type == 'R2C':
         return numpy.dtype(f'c{input_dtype.itemsize * 2}')
     if fft_type == 'C2R':
@@ -106,13 +145,13 @@ def _get_result_dtype(input_dtype, fft_type):
 
 
 def _get_scaling_epilog(dtype, divisor):
-    """Return a callback and the immutable reciprocal scale factor in output
-    precision it multiplies by, for the current device.
+    """Return a scaling epilog callback and its reciprocal scale factor
+    (in output precision) for the current device and stream.
 
-    The callback only holds a raw pointer to the scalar, so the caller must
-    keep the scalar alive for as long as the callback is in use.
-
-    ``divisor`` is not validated, since all callers guarantee a valid value.
+    .. note::
+        The callback only holds a raw pointer to the scalar, so the caller
+        must keep the scalar alive while the callback is in use. The divisor
+        is assumed valid and is not checked here.
     """
     from cupy.cuda import compiler
 
@@ -123,6 +162,14 @@ def _get_scaling_epilog(dtype, divisor):
 
 
 class CachedFFT(nvmath_fft.FFT):
+    """Wraps nvmath.fft.FFT so it can be stored in CuPy's PlanCache.
+
+    nvmath.fft.FFT must be freed explicitly via free() rather than relying on
+    garbage collection, and releases its workspace after each launch. This
+    subclass hooks into PlanCache cleanup and reports zero workspace bytes so
+    eviction is controlled by the cache's plan-count limit.
+    """
+
     # How PlanCache.show_info() labels these entries, alongside the Plan1d
     # and PlanNd labels it uses for CuPy's own plans.
     _cupy_fft_cache_name = 'nvmath FFT'
@@ -145,7 +192,9 @@ class CachedFFT(nvmath_fft.FFT):
 def _normalize_axes(ndim, axes):
     """Return axes as non-negative ints, or None to fall back to native.
 
-    Only None and tuples or lists of integers are supported.
+    Only None and tuples or lists of distinct integers in [-ndim, ndim) are
+    accepted. Returning None lets native CuPy raise its usual errors for bad
+    arguments and handle repeated axes (which nvmath does not support).
     """
     if axes is None:
         return tuple(range(ndim))
@@ -172,6 +221,7 @@ def _normalize_axes_cached(ndim, *axes):
 
 @cache
 def _cuda_execution(device_id):
+    # ExecutionCUDA is immutable; cache per device to avoid per-call overhead.
     return nvmath_fft.ExecutionCUDA(device_id=device_id)
 
 
@@ -224,10 +274,21 @@ def _create_key_from_metadata_uncached(
         axes, fft_type, execution_device_id, overwrite):
     """Build an nvmath metadata key and any copy permutation needed.
 
-    Returns ``(key, dtype, permutation, axes, options, copied)``.
+    Three paths are possible:
+    1. Direct: same dtype, same device, positive strides on non-unit axes,
+       and accepted by nvmath (copied=False, permutation=None).
+    2. Layout-rejected copy: nvmath raises UnsupportedLayoutError with the
+       (permutation, axes) needed for a C-contiguous copy.
+    3. Mandatory copy: dtype promotion, cross-device operand, or a
+       non-positive stride requires a copy anyway, so we pick a cuFFT-friendly
+       permutation up front and do the transpose and cast in one copy.
+
+    Returns (key, dtype, permutation, axes, options, copied).
     """
     execution = _cuda_execution(execution_device_id)
     input_dtype = numpy.dtype(_fft._output_dtype(operand_dtype, fft_type))
+    # nvmath does not support zero or negative strides (e.g. broadcast or
+    # reversed views); length-1 axes never step so their stride is ignored.
     nonpositive_stride = any(
         dim > 1 and stride <= 0
         for dim, stride in zip(operand_shape, operand_strides))
@@ -254,7 +315,8 @@ def _create_key_from_metadata_uncached(
         # The operand must be copied anyway. Put batch axes (0) first,
         # FFT axes (1) last, and keep axes[-1] last (2) for R2C/C2R so the
         # copy is contiguous for cuFFT in one pass. Sort each group by
-        # descending stride so copies stay cheap and share plans.
+        # descending stride so copies stay cheap and equivalent layouts share
+        # plans.
         ndim = len(operand_shape)
         last = None if fft_type == 'C2C' else axes[-1]
         permutation = tuple(sorted(
@@ -270,7 +332,7 @@ def _create_key_from_metadata_uncached(
     shape = (operand_shape if permutation is None
              else tuple(operand_shape[axis] for axis in permutation))
     # The copy is private, so C2C, the only type nvmath runs in place, can
-    # overwrite it.
+    # overwrite it to avoid an extra output allocation.
     options = _get_fft_options(fft_type, inplace=fft_type == 'C2C')
     # Omitted strides describe a C-contiguous layout.
     key = nvmath_fft.FFT.create_key_from_metadata(
@@ -292,13 +354,14 @@ def _execute_in_chunks(operand, axes, norm, fft_direction):
     """Run a C2C FFT over more than 3 axes as batched FFTs of up to 3 axes.
 
     The norm applies per chunk, since chunk divisors multiply to the total.
-    Axes are taken innermost first. The first chunk writes a private result,
-    which later chunks transform in place.
+    Axes are taken innermost first. Chunk 0 is non-empty and out-of-place, so
+    it always writes a private result that later chunks transform in place.
     """
     # Run the most contiguous axes first; break stride ties by axis index.
     axes = sorted(axes, key=lambda axis: (abs(operand.strides[axis]), axis))
     out = operand
     for start in range(0, len(axes), 3):
+        # C2C axes commute; canonical ascending order improves plan reuse.
         chunk_axes = tuple(sorted(axes[start:start + 3]))
         # Chunk 0 allocates a private buffer; later chunks run in place on it.
         result = _try_use_nvmath(
@@ -355,11 +418,15 @@ def _try_use_nvmath(
         # cuFFT callbacks are supported only by CuPy's native plans.
         return None
 
+    # Avoid importing cupy.cuda.cufft on the nvmath hot path: an active plan
+    # context manager is only possible if cufft is already loaded.
     cufft = sys.modules.get('cupy.cuda.cufft')
     if cufft is not None and cufft.get_current_plan() is not None:
         return None
 
     # --- 2. Normalize and validate the transform axes ---
+    # Save raw axes before normalization: _compat_caster distinguishes
+    # explicit 1-axis calls (e.g. irfft) from axes=None on a 1-D array.
     original_axes = axes
     axes = _normalize_axes(operand.ndim, axes)
     if axes is None:
@@ -399,6 +466,8 @@ def _try_use_nvmath(
         raise ValueError(
             f'Unsupported FFT direction: {fft_direction!r}') from None
 
+    # Compute divisor from the original shape/axes before section 4 may rebind
+    # axes to post-permutation indices.
     scaling = _Scaling.from_norm(norm, fft_direction)
     divisor = scaling.get_normalization_divisor(fft_type, operand.shape, axes)
 
@@ -476,11 +545,18 @@ def _try_use_nvmath(
                 f'native cuFFT plans instead: {e!r}')
             return None
     else:
+        # A cache hit guarantees the operand is compatible with this plan, so
+        # unchecked reset is safe. Pass axes explicitly because equivalent
+        # layouts with different ranks or transposed axes (e.g. a.T) can share
+        # one key.
         plan.reset_operand_unchecked(operand, axes=axes, stream=stream)
 
     # --- 6. Execute, update the cache, and restore layout and dtype ---
     try:
         try:
+            # Release workspace right after launch to keep cached plans' memory
+            # footprint low and allow caching more plans (CachedFFT.work_area
+            # reports None accordingly).
             out = plan.execute(
                 direction=direction,
                 stream=stream,

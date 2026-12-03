@@ -17,6 +17,10 @@ _is_cuda_python_build = driver._is_cuda_python()
 _try_use_nvmath = None
 
 
+# Import the nvmath backend lazily on the first eligible call so importing
+# cupy (or running with config.use_nvmath=False) avoids importing nvmath.
+# Dispatch sits in the public cupy.fft functions below rather than in
+# _fft/_fftn so cupyx.scipy.fft* and explicit plan= callers stay native.
 def _get_nvmath_dispatcher():
     global _try_use_nvmath
     if _try_use_nvmath is None:

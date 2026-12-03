@@ -1,5 +1,5 @@
-// NVRTC predefines CUDA vector types and size_t; no toolkit headers are needed.
-// Emit only one store-callback signature in each LTO IR compilation.
+// NVRTC predefines CUDA vector types (float2, double2); no toolkit headers
+// are needed. Each LTO-IR compilation emits a single store-callback symbol.
 #ifndef CUPY_FFT_CALLBACK_TYPE
 #error "CUPY_FFT_CALLBACK_TYPE must select one supported output dtype"
 #endif
@@ -28,9 +28,12 @@ using CallbackReal = double;
 #error "Unsupported callback output dtype"
 #endif
 
+// cuFFT JIT store callbacks (cufftJITCallbackStore*) take unsigned long long
+// offsets (unlike legacy cufftCallbackStore*, which used size_t).
 using CallbackOffset = unsigned long long;
 
-// Preserve C++ linkage: nvmath uses cuFFT's default mangled callback symbol.
+// Preserve C++ linkage (no extern "C"): nvmath links against cuFFT's default
+// C++-mangled callback symbol.
 __device__ void CUPY_FFT_CALLBACK_NAME(
     void* data_out, CallbackOffset offset, CallbackOutput value,
     void* user_info, void* unused)

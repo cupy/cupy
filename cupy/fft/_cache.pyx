@@ -61,7 +61,11 @@ cdef inline Py_ssize_t _get_plan_memsize(plan, int curr_dev=-1) except -1:
     return memsize
 
 
-# Plans that need more than reference-counted destruction opt in here.
+# Explicit cleanup hook for cached plans that cannot rely on garbage
+# collection (e.g. nvmath.fft.FFT, which must call free()).
+# Plans opt in by defining _cupy_fft_cache_cleanup() (called whenever
+# PlanCache drops the entry) and may set _cupy_fft_cache_name for
+# PlanCache.show_info().
 cdef inline bint _plan_has_explicit_cleanup(plan) except -1:
     return hasattr(plan, '_cupy_fft_cache_cleanup')
 
@@ -126,6 +130,9 @@ cpdef _clear_LinkedList(_LinkedList ll):
 
     This serves for the purpose of destructor and is invoked by weakref's
     finalizer, as __del__ has no effect for cdef classes (cupy/cupy#3999).
+    Plans with a cleanup hook are freed as each node is removed. If a cleanup
+    fails, the first error is re-raised after all remaining nodes are freed
+    and the list is cleared.
     """
     cdef _Node curr
     cdef object first_error = None
@@ -149,6 +156,7 @@ cpdef _clear_LinkedList(_LinkedList ll):
 
     # make the memory released asap
     gc.collect()
+    # Re-raise after all plans and list links are cleared.
     if first_error is not None:
         raise first_error
 
@@ -270,13 +278,14 @@ cdef class PlanCache:
     cdef size_t hits
     cdef size_t misses
 
-    # whether the cache is enabled (True) or disabled (False)
+    # whether the cache is enabled (True) or disabled (False); exposed
+    # read-only so backends can skip cache-only work when disabled
     cdef readonly bint is_enabled
 
     # the ID of the device on which the cached plans are allocated
     cdef int dev
 
-    # key: all arguments used to construct Plan1d or PlanNd
+    # key: Plan1d/PlanNd arguments, or backend-specific keys (e.g. nvmath)
     # value: the node that holds the plan corresponding to the key
     cdef dict cache
 
@@ -526,7 +535,8 @@ cdef class PlanCache:
 
     cpdef set_memsize(self, Py_ssize_t memsize):
         self._validate_size_memsize(self.size, memsize)
-        # A zero memory limit must also evict zero-weight plans.
+        # memsize == 0 disables the cache, so pass size=0 to also evict
+        # zero-weight plans (e.g. plans with work_area is None).
         self._eject_until_fit(0 if memsize == 0 else self.size, memsize)
         self._set_size_memsize(self.size, memsize)
 
