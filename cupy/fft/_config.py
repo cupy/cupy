@@ -120,14 +120,7 @@ class _FFTConfig:
 
     @property
     def use_nvmath(self):
-        """Whether ``cupy.fft`` may execute transforms with nvmath-python.
-
-        Defaults to ``True``. When ``True``, supported transforms use
-        nvmath-python and unsupported cases fall back to CuPy's native cuFFT
-        path. When ``False``, all transforms take CuPy's native cuFFT path.
-        Has no effect on non-CUDA-Python builds (including ROCm) where
-        nvmath-python is not used.
-        """
+        """Whether ``cupy.fft`` may execute transforms with nvmath-python."""
         return self._use_nvmath.get()
 
     @use_nvmath.setter
