@@ -13,15 +13,6 @@ from cupy.fft._cache import get_plan_cache
 _reduce = functools.reduce
 _prod = cupy._core.internal.prod
 
-_R2C_OUTPUT_DTYPES = {
-    np.dtype(np.float32): np.dtype(np.complex64),
-    np.dtype(np.float64): np.dtype(np.complex128),
-}
-_C2R_OUTPUT_DTYPES = {
-    complex_dtype: real_dtype
-    for real_dtype, complex_dtype in _R2C_OUTPUT_DTYPES.items()
-}
-
 
 @cupy._util.memoize()
 def _output_dtype(dtype, value_type):
@@ -71,7 +62,7 @@ def _cook_shape(a, s, axes, value_type, order='C'):
 
 
 def _convert_fft_type(dtype, value_type):
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     if value_type == 'C2C' and dtype == np.complex64:
         return cufft.CUFFT_C2C
@@ -89,9 +80,18 @@ def _convert_fft_type(dtype, value_type):
         raise ValueError
 
 
+def _align_real_input(
+        a: cupy.ndarray, value_type: str, order: str = 'C') -> cupy.ndarray:
+    # cuFFT rejects a real input that is not aligned like its complex output
+    # elements, which an offset view or pointer can be.
+    if value_type == 'R2C' and a.data.ptr % (2 * a.itemsize):
+        return a.copy(order=order)
+    return a
+
+
 def _exec_fft(a, direction, value_type, norm, axis, overwrite_x,
               out_size=None, out=None, plan=None):
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     fft_type = _convert_fft_type(a.dtype, value_type)
 
@@ -111,6 +111,7 @@ def _exec_fft(a, direction, value_type, norm, axis, overwrite_x,
         # hipFFT's R2C would overwrite input
         # hipFFT's C2R needs a workaround (see below)
         a = a.copy()
+    a = _align_real_input(a, value_type)
 
     n = a.shape[-1]
     if n < 1:
@@ -166,7 +167,8 @@ def _exec_fft(a, direction, value_type, norm, axis, overwrite_x,
         if cached_plan is not None:
             plan = cached_plan
         elif mgr is None:
-            plan = cufft.Plan1d(out_size, fft_type, batch, devices=devices)
+            plan = cufft.Plan1d._create(
+                out_size, fft_type, batch, devices=devices)
             cache[keys] = plan
         else:  # has callback
             # TODO(leofang): support multi-GPU callback (devices is ignored)
@@ -338,7 +340,7 @@ def _get_cufft_plan_nd_args(
     Returns:
         tuple: The ``PlanNd`` constructor arguments.
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     ndim = len(shape)
 
@@ -489,7 +491,7 @@ def _get_cufft_plan_nd(
     if cached_plan is not None:
         plan = cached_plan
     elif mgr is None:
-        plan = cufft.PlanNd(*plan_args)
+        plan = cufft.PlanNd._create(*plan_args)
         if to_cache:
             cache[cache_key] = plan
     else:  # has callback
@@ -518,37 +520,9 @@ def _get_fftn_out_size(in_shape, s, last_axis, value_type):
     return out_size
 
 
-def _get_fftn_output_shape_and_dtype(a, value_type, last_axis, out_size):
-    shape = list(a.shape)
-    if value_type == 'C2C':
-        dtype = a.dtype
-    elif value_type == 'R2C':
-        shape[last_axis] = out_size
-        dtype = _R2C_OUTPUT_DTYPES[a.dtype]
-    elif value_type == 'C2R':
-        shape[last_axis] = out_size
-        dtype = _C2R_OUTPUT_DTYPES[a.dtype]
-    else:
-        raise ValueError('unsupported FFT value type: {}'.format(value_type))
-    return tuple(shape), dtype
-
-
-def _check_fftn_output_array(
-        a, out, value_type, last_axis, out_size):
-    expected_shape, expected_dtype = _get_fftn_output_shape_and_dtype(
-        a, value_type, last_axis, out_size)
-    if out.shape != expected_shape:
-        raise ValueError('output shape mismatch')
-    if out.dtype != expected_dtype:
-        raise ValueError('output dtype mismatch')
-    if not ((out.flags.f_contiguous == a.flags.f_contiguous) and
-            (out.flags.c_contiguous == a.flags.c_contiguous)):
-        raise ValueError('output contiguity mismatch')
-
-
 def _exec_fftn(a, direction, value_type, norm, axes, overwrite_x,
                plan=None, out=None, out_size=None):
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     fft_type = _convert_fft_type(a.dtype, value_type)
 
@@ -567,6 +541,7 @@ def _exec_fftn(a, direction, value_type, norm, axes, overwrite_x,
         # hipFFT's R2C would overwrite input
         # hipFFT's C2R PlanNd is actually not in use so it's fine here
         a = a.copy()
+    a = _align_real_input(a, value_type, order)
 
     # plan search precedence:
     # 1. plan passed in as an argument
@@ -586,7 +561,7 @@ def _exec_fftn(a, direction, value_type, norm, axes, overwrite_x,
             raise ValueError('expected plan to have type cufft.PlanNd')
         expected_plan_key = _get_cufft_plan_nd_args(
             a.shape, fft_type, axes=axes, order=order, out_size=out_size)
-        if expected_plan_key != plan.plan_key:
+        if expected_plan_key != plan._plan_key:
             raise ValueError(
                 'The cuFFT plan and a.shape do not match the requested FFT '
                 'backend layout.')
@@ -595,12 +570,11 @@ def _exec_fftn(a, direction, value_type, norm, axes, overwrite_x,
     if overwrite_x and value_type == 'C2C':
         out = a
     elif out is None:
-        shape, dtype = _get_fftn_output_shape_and_dtype(
-            a, value_type, axes[-1], out_size)
+        shape, dtype = cufft._get_output_shape_and_dtype(
+            a, fft_type, axes[-1], out_size)
         out = cupy.empty(shape, dtype, order=order)
     else:
-        _check_fftn_output_array(
-            a, out, value_type, axes[-1], out_size)
+        cufft._check_output_array(a, out, fft_type, axes[-1], out_size)
 
     if out.size != 0:
         plan.fft(a, out, direction)
@@ -670,7 +644,7 @@ def _fftn(a, s, axes, norm, direction, value_type='C2C', order='A', plan=None,
 
 
 def _default_fft_func(a, s=None, axes=None, plan=None, value_type='C2C'):
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     curr_plan = cufft.get_current_plan()
     if curr_plan is not None:
@@ -735,7 +709,7 @@ def fft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.fft`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
     return _fft(a, (n,), (axis,), norm, cufft.CUFFT_FORWARD)
 
 
@@ -759,7 +733,7 @@ def ifft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.ifft`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
     return _fft(a, (n,), (axis,), norm, cufft.CUFFT_INVERSE)
 
 
@@ -783,7 +757,7 @@ def fft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.fft2`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes)
     return func(a, s, axes, norm, cufft.CUFFT_FORWARD)
@@ -809,7 +783,7 @@ def ifft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.ifft2`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes)
     return func(a, s, axes, norm, cufft.CUFFT_INVERSE)
@@ -835,7 +809,7 @@ def fftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.fftn`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes)
     return func(a, s, axes, norm, cufft.CUFFT_FORWARD)
@@ -861,7 +835,7 @@ def ifftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.ifftn`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes)
     return func(a, s, axes, norm, cufft.CUFFT_INVERSE)
@@ -888,7 +862,7 @@ def rfft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.rfft`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     return _fft(a, (n,), (axis,), norm, cufft.CUFFT_FORWARD, 'R2C')
 
@@ -916,7 +890,7 @@ def irfft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.irfft`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     caster = _compat_caster(a, (axis,))
     return caster(_fft(a, (n,), (axis,), norm, cufft.CUFFT_INVERSE, 'C2R'))
@@ -943,7 +917,7 @@ def rfft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.rfft2`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes, value_type='R2C')
     return func(a, s, axes, norm, cufft.CUFFT_FORWARD, 'R2C')
@@ -972,7 +946,7 @@ def irfft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.irfft2`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     caster = _compat_caster(a, axes)
     func = _default_fft_func(a, s, axes, value_type='C2R')
@@ -1000,7 +974,7 @@ def rfftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.rfftn`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes, value_type='R2C')
     return func(a, s, axes, norm, cufft.CUFFT_FORWARD, 'R2C')
@@ -1038,7 +1012,7 @@ def irfftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.irfftn`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     caster = _compat_caster(a, axes)
     func = _default_fft_func(a, s, axes, value_type='C2R')
