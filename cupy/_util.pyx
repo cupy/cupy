@@ -201,6 +201,16 @@ def check_array(obj, *, arg_name):
                 arg_name, type(obj)))
 
 
+def _reduction_kwargs(initial, where):
+    # Only the given keywords, for array-likes whose methods predate them.
+    kwargs = {}
+    if initial is not None:
+        kwargs['initial'] = initial
+    if where is not True:
+        kwargs['where'] = where
+    return kwargs
+
+
 # This code is to signal when the interpreter is in shutdown mode
 # to prevent using globals that could be already deleted in
 # objects `__del__` method
