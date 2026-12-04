@@ -243,8 +243,16 @@ cdef class _ArgInfo:
         return ret
 
     def __hash__(self):
-        return hash((self.arg_kind, self.type, self.dtype, self.ndim,
-                     self.c_contiguous, self.index_32_bits, self.core_ndim))
+        cdef size_t h = <size_t>hash(self.dtype)
+        h = h * 1000003 ^ <size_t>hash(self.type)
+        h = h * 1000003 ^ (
+            <size_t>self.arg_kind + (<size_t>self.ndim << 8) +
+            (<size_t>self.core_ndim << 16) +
+            (<size_t>self.c_contiguous << 24) +
+            (<size_t>self.index_32_bits << 25))
+        if h == <size_t>-1:
+            h = <size_t>-2
+        return <Py_hash_t>h
 
     def __eq__(self, other):
         cdef _ArgInfo oth
