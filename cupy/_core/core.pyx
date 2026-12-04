@@ -763,7 +763,8 @@ cdef class _ndarray_base:
             # TODO(niboshi): Confirm update_x_contiguity flags
             newarray._set_shape_and_strides(self._shape, strides, True, True)
         else:
-            newarray = ndarray(self.shape, dtype=dtype, order=chr(order_char))
+            newarray = _ndarray_init(
+                ndarray, self._shape, dtype, None, order_char == b'C')
 
         if self.size == 0:
             # skip copy
