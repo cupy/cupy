@@ -526,68 +526,65 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
     if compute is None:
         return None
     with a.device:
-        try:
-            if a.size == 0 or a.shape[-1] <= 1:
-                return (cupy.zeros(a.shape, dtype=numpy.intp)
-                        if return_indices else a.copy())
-            multi_row = a.ndim > 1
-            if algorithm in radix_algorithms:
-                return _sort_radix_1d(
-                    compute, a, bool(descending), return_indices,
-                    overwrite_input=overwrite_input,
-                    native=algorithm == 'radix_native' or rotate_nans,
-                    rotate_nans=rotate_nans)
-            ltoir, layout, source = _get_specialization(
-                a.dtype, bool(descending), multi_row)
-            comparator = compute.op.RawOp(ltoir=ltoir, name='strict_cmp')
+        if a.size == 0 or a.shape[-1] <= 1:
+            return (cupy.zeros(a.shape, dtype=numpy.intp)
+                    if return_indices else a.copy())
+        multi_row = a.ndim > 1
+        if algorithm in radix_algorithms:
+            return _sort_radix_1d(
+                compute, a, bool(descending), return_indices,
+                overwrite_input=overwrite_input,
+                native=algorithm == 'radix_native' or rotate_nans,
+                rotate_nans=rotate_nans)
+        ltoir, layout, source = _get_specialization(
+            a.dtype, bool(descending), multi_row)
+        comparator = compute.op.RawOp(ltoir=ltoir, name='strict_cmp')
+        if multi_row:
+            index_type = compute.types.from_numpy_dtype(_INDEX_DTYPE)
+            width_state = numpy.intp(a.shape[-1]).tobytes()
+            row_op = compute.op.RawOp(
+                ltoir=ltoir, name='row_id', state=width_state,
+                state_alignment=_INDEX_DTYPE.alignment)
+            row_ids = compute.TransformIterator(
+                compute.CountingIterator(numpy.intp(0)), row_op,
+                value_type=index_type)
+            keys_in = compute.ZipIterator(row_ids, a.reshape(-1))
+            # Merge passes read output keys, so use packed storage with
+            # the zip's layout instead of an output iterator proxy.
+            assert keys_in.value_type.dtype.itemsize == layout.itemsize
+            keys_out = _KeyBuffer(a.size, layout)
+        else:
+            keys_in = a
+            result = keys_out = cupy.empty_like(a)
+            if a.dtype.kind == 'b':
+                # CUB may normalize bool keys while moving them. Treat
+                # storage as bytes so the original representations survive.
+                keys_in = keys_in.view(cupy.uint8)
+                keys_out = keys_out.view(cupy.uint8)
+        if return_indices:
+            result = cupy.empty(a.shape, dtype=numpy.intp)
+            values_in = compute.CountingIterator(numpy.intp(0))
             if multi_row:
-                index_type = compute.types.from_numpy_dtype(_INDEX_DTYPE)
-                width_state = numpy.intp(a.shape[-1]).tobytes()
-                row_op = compute.op.RawOp(
-                    ltoir=ltoir, name='row_id', state=width_state,
+                column_op = compute.op.RawOp(
+                    ltoir=ltoir, name='column_id', state=width_state,
                     state_alignment=_INDEX_DTYPE.alignment)
-                row_ids = compute.TransformIterator(
-                    compute.CountingIterator(numpy.intp(0)), row_op,
-                    value_type=index_type)
-                keys_in = compute.ZipIterator(row_ids, a.reshape(-1))
-                # Merge passes read output keys, so use packed storage with
-                # the zip's layout instead of an output iterator proxy.
-                assert keys_in.value_type.dtype.itemsize == layout.itemsize
-                keys_out = _KeyBuffer(a.size, layout)
-            else:
-                keys_in = a
-                result = keys_out = cupy.empty_like(a)
-                if a.dtype.kind == 'b':
-                    # CUB may normalize bool keys while moving them. Treat
-                    # storage as bytes so the original representations survive.
-                    keys_in = keys_in.view(cupy.uint8)
-                    keys_out = keys_out.view(cupy.uint8)
-            if return_indices:
-                result = cupy.empty(a.shape, dtype=numpy.intp)
-                values_in = compute.CountingIterator(numpy.intp(0))
-                if multi_row:
-                    column_op = compute.op.RawOp(
-                        ltoir=ltoir, name='column_id', state=width_state,
-                        state_alignment=_INDEX_DTYPE.alignment)
-                    values_in = compute.TransformIterator(
-                        values_in, column_op, value_type=index_type)
-                values_out = result.reshape(-1)
-            else:
-                if multi_row:
-                    result = cupy.empty_like(a)
-                values_in = values_out = None
-            operation = 'merge_argsort' if return_indices else 'merge_sort'
-            family = operation + ('_nd' if multi_row else '_1d')
-            key = (a.dtype if multi_row else keys_in.dtype, source)
-            _run_merge_sort(
-                compute, family, key, keys_in, keys_out, comparator, a.size,
-                values_in=values_in, values_out=values_out)
-            if multi_row and not return_indices:
-                # Carry values only in the keys during sorting, then extract
-                # once instead of moving a duplicate payload in every pass.
-                _copy_key_values(keys_out, result)
-        except memory.OutOfMemoryError:
-            return None
+                values_in = compute.TransformIterator(
+                    values_in, column_op, value_type=index_type)
+            values_out = result.reshape(-1)
+        else:
+            if multi_row:
+                result = cupy.empty_like(a)
+            values_in = values_out = None
+        operation = 'merge_argsort' if return_indices else 'merge_sort'
+        family = operation + ('_nd' if multi_row else '_1d')
+        key = (a.dtype if multi_row else keys_in.dtype, source)
+        _run_merge_sort(
+            compute, family, key, keys_in, keys_out, comparator, a.size,
+            values_in=values_in, values_out=values_out)
+        if multi_row and not return_indices:
+            # Carry values only in the keys during sorting, then extract
+            # once instead of moving a duplicate payload in every pass.
+            _copy_key_values(keys_out, result)
         return result
 
 
