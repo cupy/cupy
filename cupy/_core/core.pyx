@@ -2340,7 +2340,7 @@ cdef class _ndarray_base:
         cdef _ndarray_base v
         # Use `_no_init=True` to skip recomputation of contiguity. Now
         # calling `__array_finalize__` is responsibility of this method.`
-        v = ndarray.__new__(subtype, _obj=obj, _no_init=True)
+        v = _ndarray_base.__new__(subtype)
         v.data = self.data
         v.base = self.base if self.base is not None else self
         v.dtype = self.dtype
@@ -3369,7 +3369,7 @@ cdef _ndarray_base _ndarray_init(
         subtype, const shape_t& shape, dtype, obj, bint c_order=True):
     # Use `_no_init=True` for fast init. Now calling `__array_finalize__` is
     # responsibility of this function.
-    cdef _ndarray_base ret = ndarray.__new__(subtype, _obj=obj, _no_init=True)
+    cdef _ndarray_base ret = _ndarray_base.__new__(subtype)
     ret._init_fast(shape, dtype, c_order)
     if subtype is not ndarray:
         ret.__array_finalize__(obj)
