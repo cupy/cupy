@@ -129,6 +129,14 @@ cdef _ndarray_base _create_ndarray_from_shape_strides(
     subtype, const shape_t& shape, const strides_t& strides, dtype, obj)
 
 
+cdef inline bint _is_builtin_scalar(obj):
+    tp = type(obj)
+    return tp is float or tp is int or tp is bool or tp is complex
+
+
+cdef bint _is_plain_value(obj) noexcept
+
+
 cdef inline _ndarray_base _convert_from_cupy_like(
         obj, error):
     """Inline function to convert cupy array-likes to cupy ndarray.
@@ -143,6 +151,8 @@ cdef inline _ndarray_base _convert_from_cupy_like(
     """
     if isinstance(obj, _ndarray_base):
         return <_ndarray_base>obj
+    elif _is_plain_value(obj):
+        pass
     elif hasattr(obj, "__cuda_array_interface__"):
         return _convert_object_with_cuda_array_interface(obj)
     elif hasattr(obj, "__cupy_get_ndarray__"):

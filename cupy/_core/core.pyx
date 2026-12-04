@@ -74,6 +74,14 @@ cdef object _NO_SHAPE = object()
 cdef cached_object _MDSPAN_SUPPORTED_INDEX_TYPES
 
 
+cdef bint _is_plain_value(obj) noexcept:
+    return (_is_builtin_scalar(obj)
+            or isinstance(obj, cnp.generic)
+            or type(obj) is list
+            or type(obj) is tuple
+            or type(obj) is numpy.ndarray)
+
+
 # If rop of cupy.ndarray is called, cupy's op is the last chance.
 # If op of cupy.ndarray is called and the `other` is cupy.ndarray, too,
 # it is safe to call cupy's op.
@@ -96,6 +104,9 @@ cdef cached_object _MDSPAN_SUPPORTED_INDEX_TYPES
 #   `numpy.ndarray.__array_function__` does not disable `__array_priority__`.
 @cython.profile(False)
 cdef inline _should_use_rop(x, y):
+    if _is_builtin_scalar(y):
+        return getattr(x, '__array_priority__', 0) < 0
+
     # _HANDLED_TYPES is just a random private object as "singleton".
     y_ufunc = getattr(y, "__array_ufunc__", _HANDLED_TYPES)
     if y_ufunc is not _HANDLED_TYPES:
@@ -3154,10 +3165,12 @@ cdef tuple _compute_concat_info_impl(obj):
     if isinstance(obj, (numpy.ndarray, ndarray)):
         return obj.shape, type(obj), obj.dtype
 
-    if hasattr(obj, '__cupy_get_ndarray__'):
+    if not _is_plain_value(obj) and hasattr(obj, '__cupy_get_ndarray__'):
         return obj.shape, ndarray, obj.dtype
 
-    if (cai := getattr(obj, '__cuda_array_interface__', None)) is not None:
+    if (not _is_plain_value(obj)
+            and (cai := getattr(obj, '__cuda_array_interface__', None))
+            is not None):
         # Assume __cuda_array_interface__ is cheap enough to call twice
         return cai['shape'], ndarray, get_cai_dtype(cai)
 
