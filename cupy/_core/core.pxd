@@ -81,6 +81,7 @@ cdef class _ndarray_base:
     cdef _update_c_contiguity(self)
     cdef _update_f_contiguity(self)
     cdef _update_contiguity(self)
+    cdef _init_impl(self, shape, dtype, memptr, strides, order)
     cpdef _set_shape_and_strides(self, const shape_t& shape,
                                  const strides_t& strides,
                                  bint update_c_contiguity,

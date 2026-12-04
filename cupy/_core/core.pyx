@@ -67,6 +67,7 @@ NUMPY_1x = numpy.__version__ < '2'
 cdef tuple _HANDLED_TYPES
 
 cdef object _null_context = contextlib.nullcontext()
+cdef object _NO_SHAPE = object()
 
 # Supported index types for mdspan - initialized at runtime to avoid
 # circular import.  Maps index type -> itemsize in bytes.
@@ -157,11 +158,14 @@ class ndarray(_ndarray_base):
     __module__ = 'cupy'
     __slots__ = []
 
-    def __new__(cls, *args, _obj=None, _no_init=False, **kwargs):
-        x = super().__new__(cls, *args, **kwargs)
+    def __new__(cls, shape=_NO_SHAPE, dtype=float, memptr=None,
+                strides=None, order='C', *, _obj=None, _no_init=False):
+        cdef _ndarray_base x = _ndarray_base.__new__(cls)
         if _no_init:
             return x
-        x._init(*args, **kwargs)
+        if shape is _NO_SHAPE:
+            x._init()
+        x._init_impl(shape, dtype, memptr, strides, order)
         if cls is not ndarray:
             x.__array_finalize__(_obj)
         return x
@@ -208,6 +212,9 @@ cdef class _ndarray_base:
 
     def _init(self, shape, dtype=float, memptr=None, strides=None,
               order='C'):
+        self._init_impl(shape, dtype, memptr, strides, order)
+
+    cdef _init_impl(self, shape, dtype, memptr, strides, order):
         cdef Py_ssize_t x, itemsize, alloc_size, left = 0, right = 0
         cdef tuple s = internal.get_size(shape)
         del shape
