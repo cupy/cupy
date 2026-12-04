@@ -29,6 +29,7 @@ CuPy's native path:
 - R2C/C2R over more than 3 axes, or length-1 C2R last axis
 - Invalid or repeated axes
 - Multi-GPU execution, cuFFT callback managers, or active explicit plans
+- CUDA stream capture (CUDA graphs)
 
 Unexpected nvmath rejections during keying or planning emit a RuntimeWarning
 and fall back.
@@ -390,12 +391,12 @@ def _try_use_nvmath(
     ``overwrite_operand`` lets C2C run in place on ``operand``; only private
     intermediates may set it.
 
-    Shape changes, misaligned real inputs, multi-GPU execution, callbacks and
-    explicit plans fall back silently. Anything nvmath rejects while building
-    or planning also falls back, but warns, since which operands, dtypes and
-    layouts nvmath accepts is nvmath's to decide and changes between versions.
-    Failures once the plan is live propagate instead: see the comments on those
-    blocks.
+    Shape changes, misaligned real inputs, multi-GPU execution, callbacks,
+    explicit plans and CUDA stream capture fall back silently. Anything nvmath
+    rejects while building or planning also falls back, but warns, since which
+    operands, dtypes and layouts nvmath accepts is nvmath's to decide and
+    changes between versions. Failures once the plan is live propagate instead:
+    see the comments on those blocks.
 
     Fused plans are keyed by their divisor, so plans are shared only when they
     scale identically. Callback preparation happens only on a plan miss;
@@ -422,6 +423,13 @@ def _try_use_nvmath(
     # context manager is only possible if cufft is already loaded.
     cufft = sys.modules.get('cupy.cuda.cufft')
     if cufft is not None and cufft.get_current_plan() is not None:
+        return None
+
+    stream = cupy.cuda.get_current_stream()
+    if stream.is_capturing():
+        # nvmath-python does not support CUDA stream capture: eager workspace
+        # release and capture-recorded compute events break graph replay and
+        # plan cleanup.
         return None
 
     # --- 2. Normalize and validate the transform axes ---
@@ -497,7 +505,6 @@ def _try_use_nvmath(
     # so fusion only pays off when the plan is cached and reused.
     fused = (divisor != 1 and cache.is_enabled and _supports_lto_callbacks())
 
-    stream = cupy.cuda.get_current_stream()
     # NOTE: Keep stateful plans stream-local to avoid concurrent plan/workspace
     # reuse, which is unsafe in CuPy's stream-agnostic cache (cupy/cupy#8079).
     # Metadata and the divisor identify this built-in callback without

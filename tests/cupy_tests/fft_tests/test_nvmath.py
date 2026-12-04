@@ -126,6 +126,24 @@ def test_c2r_length_one_last_axis_falls_back_silently(adapter, shape, axes):
             fft_type='C2R', fft_direction='inverse') is None
 
 
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
+def test_stream_capture_falls_back_silently(adapter):
+    a = cupy.empty((4, 16), dtype=cupy.complex64)
+    stream = cupy.cuda.Stream(non_blocking=True)
+    with stream:
+        stream.begin_capture(
+            mode=cupy.cuda.runtime.streamCaptureModeThreadLocal)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error')
+                assert adapter._try_use_nvmath(
+                    a, None, (-1,), None,
+                    fft_type='C2C', fft_direction='forward') is None
+        finally:
+            stream.end_capture()
+
+
 @pytest.mark.parametrize('shape,axes,kind,scaling,expected', [
     ((4, 8, 16), (1, 2), 'C2C', 'N', 128),
     ((4, 8, 16), (0, 2), 'R2C', 'N', 64),
