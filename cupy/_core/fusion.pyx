@@ -165,9 +165,12 @@ class _FusionOp(object):
         return code
 
 
+_WEAK_KIND_TO_TYPE = {'i': int, 'u': int, 'f': float, 'c': complex}
+
+
 def _weak_scalar_type(value):
     typ = type(value)
-    return typ if typ in (bool, int, float, complex) else False
+    return typ if typ in (int, float, complex) else False
 
 
 def _call_python_operator(ufunc, *args):
@@ -175,9 +178,9 @@ def _call_python_operator(ufunc, *args):
     # A Python scalar expression stays weak when it later meets an array.
     # Calling the ufunc explicitly still produces a typed result.
     if result.ndim == -1 and all(
-            a.is_weak if isinstance(a, _FusionVarScalar)
+            a.is_weak if type(a) is _FusionVarScalar
             else _weak_scalar_type(a) for a in args):
-        result.is_weak = type(result.dtype.type(0).item())
+        result.is_weak = _WEAK_KIND_TO_TYPE.get(result.dtype.kind, False)
     return result
 
 

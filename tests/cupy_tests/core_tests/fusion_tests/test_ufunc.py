@@ -388,3 +388,48 @@ def test_chained_python_scalar_operations():
     expected = x + (-0.7 + 0.7 * 0.7)
     assert result.dtype == expected.dtype
     testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('scalar', [0.7, 300, 1 + 1e-4j])
+def test_python_scalar_product_with_float64_array(scalar):
+    # Explicit regression cases from gh-10515
+    x = cupy.zeros(3, dtype='float64')
+
+    @cupy.fuse()
+    def product_add(x, scalar):
+        return x + scalar * scalar
+
+    result = product_add(x, scalar)
+    expected = x + scalar * scalar
+    assert result.dtype == expected.dtype
+    testing.assert_allclose(result, expected, rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize('s1,s2', [(1, 2), (2, 1)])
+def test_comparison_scalar_not_marked_weak(s1, s2):
+    x = cupy.array([-2, 0, 3], dtype='int8')
+
+    @cupy.fuse()
+    def clip_with_cmp(x, a, b):
+        return cupy.clip(x, a < b, 1)
+
+    result = clip_with_cmp(x, s1, s2)
+    expected = cupy.clip(x, s1 < s2, 1)
+    assert result.dtype == cupy.int8
+    assert result.dtype == expected.dtype
+    testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('flag', [False, True])
+def test_bool_scalar_not_marked_weak(flag):
+    x = cupy.array([-2, 0, 3], dtype='int8')
+
+    @cupy.fuse()
+    def clip_with_bool(x, lo):
+        return cupy.clip(x, lo, 1)
+
+    result = clip_with_bool(x, flag)
+    expected = cupy.clip(x, flag, 1)
+    assert result.dtype == cupy.int8
+    assert result.dtype == expected.dtype
+    testing.assert_array_equal(result, expected)
