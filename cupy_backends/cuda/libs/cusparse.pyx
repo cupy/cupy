@@ -226,6 +226,11 @@ IF CUPY_USE_CUDA_PYTHON:
         cusparseDenseToSparse_bufferSize,
         cusparseDenseToSparse_analysis,
         cusparseDenseToSparse_convert,
+        cusparseSpGEAM_createDescr,
+        cusparseSpGEAM_destroyDescr,
+        cusparseSpGEAM_bufferSize,
+        cusparseSpGEAM_nnz,
+        cusparseSpGEAM as cusparseSpGEAM_fn,
     )
 ELSE:
     cdef extern from '../../cupy_complex.h':
@@ -1078,25 +1083,26 @@ IF not CUPY_USE_CUDA_PYTHON:
 # cuSPARSE 12.8.1+ (CUDA 13.3+).
 # Loaded via SoftLink so older builds can still import and fall back.
 
-cdef extern from *:
-    # Stub SpGEAM when absent: HIP || CUDA-Python (no header) || old cuSPARSE
-    """
-    #if (defined(CUPY_USE_HIP) \
-         || !defined(CUSPARSE_VERSION) || CUSPARSE_VERSION < 12801)
-    struct cusparseSpGEAMDescr;
-    typedef struct cusparseSpGEAMDescr* cusparseSpGEAMDescr_t;
-    typedef int cusparseSpGEAMAlg_t;
-    #endif
-    """
-    ctypedef void* SpGEAMDescr 'cusparseSpGEAMDescr_t'
-    ctypedef int SpGEAMAlg 'cusparseSpGEAMAlg_t'
+IF not CUPY_USE_CUDA_PYTHON:
+    cdef extern from *:
+        # Stub SpGEAM when absent: HIP || old cuSPARSE
+        """
+        #if (defined(CUPY_USE_HIP) \
+             || !defined(CUSPARSE_VERSION) || CUSPARSE_VERSION < 12801)
+        struct cusparseSpGEAMDescr;
+        typedef struct cusparseSpGEAMDescr* cusparseSpGEAMDescr_t;
+        typedef int cusparseSpGEAMAlg_t;
+        #endif
+        """
+        ctypedef void* SpGEAMDescr 'cusparseSpGEAMDescr_t'
+        ctypedef int SpGEAMAlg 'cusparseSpGEAMAlg_t'
 
-cdef f_type cusparseSpGEAM_createDescr = <f_type>_lib.get('SpGEAM_createDescr')
-cdef f_type cusparseSpGEAM_destroyDescr = (
-    <f_type>_lib.get('SpGEAM_destroyDescr'))
-cdef f_type cusparseSpGEAM_bufferSize = <f_type>_lib.get('SpGEAM_bufferSize')
-cdef f_type cusparseSpGEAM_nnz = <f_type>_lib.get('SpGEAM_nnz')
-cdef f_type cusparseSpGEAM_fn = <f_type>_lib.get('SpGEAM')
+    cdef f_type cusparseSpGEAM_createDescr = <f_type>_lib.get('SpGEAM_createDescr')  # NOQA
+    cdef f_type cusparseSpGEAM_destroyDescr = (
+        <f_type>_lib.get('SpGEAM_destroyDescr'))
+    cdef f_type cusparseSpGEAM_bufferSize = <f_type>_lib.get('SpGEAM_bufferSize')  # NOQA
+    cdef f_type cusparseSpGEAM_nnz = <f_type>_lib.get('SpGEAM_nnz')
+    cdef f_type cusparseSpGEAM_fn = <f_type>_lib.get('SpGEAM')
 
 cdef dict HIP_STATUS = {
     0: b'HIPSPARSE_STATUS_SUCCESS',
