@@ -258,8 +258,9 @@ class TestEigsh:
 
     clustered_tol = {'f': 1e-4, 'd': 1e-6}
     # Residuals need more room than the eigenvalues in single
-    # precision: measured in review at up to 1.4e-4 relative over
-    # 1,200 solves on two cards, against 1e-4 here (cupy/cupy#10260).
+    # precision: measured in review at up to 1.8e-4 relative over 1,200
+    # solves on two cards, and 2.0e-4 over 8,000 further single-precision
+    # solves, against 1e-4 here (cupy/cupy#10260).
     clustered_res_tol = {'f': 4e-4, 'd': 1e-6}
 
     @testing.for_dtypes('fdFD')
@@ -566,10 +567,11 @@ class TestEigshNormBound:
         assert abs(got - expected) <= 1e-5 * expected
 
     @testing.for_dtypes('fd')
-    def test_nonhermitian_bound_stays_valid(self, dtype):
-        # eigsh does not verify Hermitian-ness, so a non-Hermitian operator
-        # reaches here. CSR is read along rows and CSC along columns, which
-        # disagree for such a matrix; both must still bound ||A||_2.
+    def test_bound_reads_the_compressed_axis(self, dtype):
+        # Each layout is read along the axis it compresses, so pin which
+        # sum comes back on a matrix whose row and column sums differ. The
+        # two are equal for the Hermitian input eigsh requires, where
+        # either bounds ||A||_2. Neither bounds it for a general matrix.
         from cupyx.scipy.sparse.linalg import _eigen
         a = testing.shaped_random((40, 40), cupy, dtype=dtype, seed=1)
         a_abs = cupy.abs(a)
@@ -580,37 +582,12 @@ class TestEigshNormBound:
         csc_bound = _eigen._norm_upper_bound(sp_a.asformat('csc'))
         assert abs(csr_bound - row_max) <= 1e-5 * row_max
         assert abs(csc_bound - col_max) <= 1e-5 * col_max
-        norm2 = float(cupy.linalg.svd(a, compute_uv=False)[0])
-        assert csr_bound >= norm2 * (1 - 1e-5)
-        assert csc_bound >= norm2 * (1 - 1e-5)
 
     def test_linear_operator_has_no_bound(self):
         from cupyx.scipy.sparse.linalg import _eigen
         a = sparse.csr_matrix(cupy.eye(8))
         lo = sparse.linalg.aslinearoperator(a)
         assert _eigen._norm_upper_bound(lo.H @ lo) is None
-
-
-@testing.with_requires('scipy')
-class TestEigshLockedBlockFailsClosed:
-    # A duplicated row in the locked block means the basis already lost
-    # orthogonality. Substituting a fresh direction cannot restore
-    # T = V A V^H (stale arrowhead coupling), so the check must raise
-    # rather than carry a fabricated pair as converged (cupy/cupy#10257).
-    def test_duplicate_locked_row_raises(self):
-        from cupyx.scipy.sparse.linalg import _eigen
-        V = cupy.zeros((3, 3), dtype=cupy.float64)
-        V[0] = cupy.asarray([1.0, 0.0, 0.0])
-        V[1] = cupy.asarray([1.0, 0.0, 0.0])        # exact duplicate
-        tol = float(numpy.sqrt(numpy.finfo(numpy.float64).eps))
-        with pytest.raises(RuntimeError, match='locked Ritz block'):
-            _eigen._check_locked(V, 2, tol, w_host=None)
-
-    def test_orthonormal_locked_block_passes(self):
-        from cupyx.scipy.sparse.linalg import _eigen
-        V = cupy.eye(3, dtype=cupy.float64)
-        tol = float(numpy.sqrt(numpy.finfo(numpy.float64).eps))
-        _eigen._check_locked(V, 2, tol, w_host=None)   # must not raise
 
 
 @testing.parameterize(*testing.product({

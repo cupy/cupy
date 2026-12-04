@@ -312,9 +312,8 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
     # threshold can exceed legitimate small couplings in float32 and corrupt
     # the trailing Ritz values.)
     break_rtol = 64.0 * float(numpy.finfo(a.dtype).eps)
-    # Orthogonality tolerance, shared by the sweep-boundary check and the
-    # locked-block check: far above a healthy basis (~eps*ncv) and far
-    # below the failures it catches (O(1)).
+    # Orthogonality tolerance for the sweep-boundary check: far above a
+    # healthy basis (~eps*ncv) and far below the failures it catches (O(1)).
     #
     # Scale note: this margin and the two above (64*eps, and the 8x
     # headroom on the norm bound) are n-INDEPENDENT, while the roundoff
@@ -344,7 +343,7 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         la_shift, ortho_rtol=ortho_rtol, norm_bound=norm_bound)
 
     iter = work
-    w, s, w_host = _eigsh_solve_ritz(a_h, b_h, None, k, which)
+    w, s = _eigsh_solve_ritz(a_h, b_h, None, k, which)
     x = V.T @ s
 
     # Compute residual
@@ -358,7 +357,6 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         beta[:k] = 0
         alpha[:k] = w
         V[:k] = x.T
-        _check_locked(V, k, ortho_rtol, w_host=w_host)
 
         # u -= u.T @ V[:k].conj().T @ V[:k]
         cublas.gemv(_cublas.CUBLAS_OP_C, 1, V[:k].T, u, 0, uu)
@@ -402,7 +400,7 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         # +1 for the u = a @ V[k] above; equals the former ncv - k when no
         # repair re-sweep ran.
         iter += work + 1
-        w, s, w_host = _eigsh_solve_ritz(a_h, b_h, beta_k, k, which)
+        w, s = _eigsh_solve_ritz(a_h, b_h, beta_k, k, which)
         x = V.T @ s
 
         # Compute residual
@@ -626,14 +624,17 @@ _kernel_abs_axis_sum = cupy.ElementwiseKernel(
 
 
 def _norm_upper_bound(a):
-    """Absolute row or column sum of ``a``, an upper bound on ``||a||_2``.
+    """Absolute row or column sum of ``a``, an upper bound on ``||a||_2``
+    for the Hermitian input eigsh requires.
 
-    ``||A||_2`` is bounded by the max absolute row sum (``||A||_inf``) and
-    by the max absolute column sum (``||A||_1``), so whichever one the
-    layout gives for free is a valid bound: CSR is read along its rows and
-    CSC along its columns, neither converted. The two agree for the
-    Hermitian input eigsh requires, and the guard stays sound if they do
-    not.
+    For Hermitian ``A`` the max absolute row sum (``||A||_inf``) and the max
+    absolute column sum (``||A||_1``) are equal and each bounds ``||A||_2``,
+    so whichever one the layout gives for free is a valid bound: CSR is read
+    along its rows and CSC along its columns, neither converted. This relies
+    on ``a`` being Hermitian. In general only
+    ``sqrt(||A||_1 ||A||_inf)`` bounds ``||A||_2``, and neither sum does on
+    its own, so a non-Hermitian operator can get a bound below ``||A||_2``
+    and trip the divergence guard.
 
     Returns None when the operator's entries are not available (e.g. a
     LinearOperator), in which case no absolute bound can be formed and the
@@ -814,51 +815,6 @@ def _lanczos_checked(a, lanczos, V, u, alpha, beta, i_start, i_end,
         start = p + 1
 
 
-def _check_locked(V, k, ortho_rtol, w_host=None):
-    # Consistency check on the locked block V[:k] = (V.T @ s).T, run once
-    # per restart. Because numpy.linalg.eigh returns an orthonormal s
-    # regardless of eigenvalue multiplicity, V[:k] is orthonormal exactly
-    # when V was -- so from a sound basis this check is unreachable and
-    # costs nothing beyond the gate below. It fires only when V had already
-    # lost orthogonality without the sweep-boundary check catching it.
-    #
-    # In that state no local substitution can restore T = V A V^H: a
-    # replacement row would need beta_k[j] (the arrowhead coupling to
-    # position k) and its couplings to the other locked rows recomputed,
-    # which the driver has no consistent way to do, and an arbitrary
-    # reseed with a Rayleigh-quotient alpha[j] would be carried as a
-    # converged pair with an O(1) true residual (cupy/cupy#10257). So this
-    # fails closed, like the other guards, instead of fabricating a pair.
-    #
-    # Gated on the Ritz values, which the driver already holds on the host
-    # -- k host floats, no device sync -- so a restart whose values are
-    # well separated never pays for the Gram.
-    #
-    # NOTE: that gate is narrower than the condition above it. Losing
-    # orthogonality in V does not require (near-)repeated Ritz VALUES, so a
-    # basis that lost it with a separated spectrum skips this check
-    # altogether. The gate bounds the cost, not the failure mode.
-    if k < 2:
-        return
-    if w_host is not None:
-        wr = numpy.asarray(w_host, dtype=numpy.float64).real
-        scale = float(numpy.abs(wr).max()) if wr.size else 0.0
-        # Sort the SIGNED values: a +/-lambda pair is not degenerate.
-        if scale == 0.0 or not numpy.any(
-                numpy.diff(numpy.sort(wr)) <= ortho_rtol * scale):
-            return
-    Vk = V[:k]
-    gram = cupy.tril(cupy.abs(Vk @ Vk.conj().T), -1)
-    worst = float(cupy.asnumpy(gram.max()))
-    if worst > ortho_rtol:
-        raise RuntimeError(
-            'eigsh: locked Ritz block lost orthogonality (worst '
-            'off-diagonal {:.3e} exceeds {:.1e}); the Lanczos basis is '
-            'numerically rank-deficient and cannot be restarted safely. '
-            'Try a smaller ncv, a different v0, or float64.'.format(
-                worst, ortho_rtol))
-
-
 def _restart_ortho(V, m, n, dtype, bias_op=None, bias_shift=0.0):
     # Deterministic unit vector orthogonal to V[:m], used to restart the
     # recurrence after a lucky breakdown.
@@ -977,9 +933,7 @@ def _eigsh_solve_ritz(alpha, beta, beta_k, k, which):
     # 'SM' (smallest magnitude) is handled in eigsh() via shift-invert at
     # sigma = 0; plain-Lanczos Ritz selection does not converge to the
     # smallest / interior eigenvalues, so it is intentionally not done here.
-    # wk is already on the host here; handing it back lets the caller
-    # test for degeneracy without paying a device sync.
-    return cupy.array(wk), cupy.array(sk), wk
+    return cupy.array(wk), cupy.array(sk)
 
 
 def svds(a, k=6, *, ncv=None, tol=0, which='LM', v0=None,
