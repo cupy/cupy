@@ -52,7 +52,7 @@ _LEXSORT_STATE_DTYPE = numpy.dtype([
 
 
 class _KeyBuffer:
-    """Structured device storage, since CuPy does not support struct dtypes."""
+    """Aligned device storage exposing a packed key layout to cuda.compute."""
 
     def __init__(self, size, dtype):
         self.dtype = dtype
@@ -221,8 +221,13 @@ def _run_merge_sort(compute, family, key, keys_in, keys_out, comparator,
     sorter = cached_algorithm(
         family, key, None,
         lambda: compute.make_merge_sort(**build_arguments))
+    # Reuse the bound comparator when it has no runtime state. Lexsort must
+    # supply the current input pointer and shape on every call.
+    op = comparator
+    if not comparator.get_state():
+        op = getattr(compute.op, 'UNCHANGED', comparator)
     execution_arguments = dict(
-        build_arguments, num_items=num_items,
+        build_arguments, op=op, num_items=num_items,
         stream=cupy.cuda.get_current_stream())
     tmp_size = sorter(temp_storage=None, **execution_arguments)
     workspace = SimpleNamespace(
@@ -666,8 +671,55 @@ def _get_lexsort_specialization(dtype):
     return core.compile_to_ltoir(source, prepend_cupy_headers=True), source
 
 
-def cuda_compute_lexsort(keys):
-    """Return stable indices for C-contiguous (k, n) keys, or None."""
+def _lexsort_blocked(compute, keys, block_size):
+    """Stable passes from least- to most-significant key blocks."""
+    num_keys, row_width = keys.shape
+    num_blocks = (num_keys + block_size - 1) // block_size
+    begins = numpy.arange(num_blocks, dtype=numpy.intp) * block_size
+    # Prepare every state together; key-major addressing has record stride 1.
+    states = numpy.zeros(num_blocks, dtype=_LEXSORT_STATE_DTYPE)
+    states['keys'] = keys.data.ptr + begins.astype(numpy.uintp) * (
+        row_width * keys.itemsize)
+    states['num_keys'] = numpy.minimum(block_size, num_keys - begins)
+    states['row_width'] = row_width
+    ltoir, source = _get_lexsort_specialization(keys.dtype)
+    key = (keys.dtype, source)
+    indices_in = compute.CountingIterator(numpy.intp(0))
+    indices_out = cupy.empty(row_width, dtype=numpy.intp)
+    alternate = cupy.empty_like(indices_out)
+    for index, state in enumerate(states):
+        comparator = compute.op.RawOp(
+            ltoir=ltoir, name='lex_strict_cmp', state=state.tobytes(),
+            state_alignment=_LEXSORT_STATE_DTYPE.alignment)
+        # Array inputs need a different build from the first counting input.
+        family = 'merge_lexsort' if index == 0 else 'merge_lexsort_blocked'
+        _run_merge_sort(compute, family, key, indices_in, indices_out,
+                        comparator, row_width)
+        indices_in = indices_out
+        indices_out, alternate = alternate, indices_out
+    return indices_in
+
+
+def cuda_compute_lexsort(keys, *, algorithm='auto'):
+    """Return stable indices for C-contiguous (k, n) keys, or None.
+
+    This is an internal accelerator entry point. 'auto' and 'merge' use one
+    full-key merge sort. 'blocked_N', for a positive integer N, uses stable
+    merge-sort passes over at most N keys, starting with the least-significant
+    keys. For example, 'blocked_8' uses eight keys per pass. Keys stay in their
+    original key-major layout. The default does not select blocking.
+    """
+    block_size = None
+    if algorithm not in ('auto', 'merge'):
+        if isinstance(algorithm, str) and algorithm.startswith('blocked_'):
+            try:
+                block_size = int(algorithm[len('blocked_'):])
+            except ValueError:
+                pass
+        if block_size is None or block_size <= 0:
+            raise ValueError(
+                "algorithm must be 'auto', 'merge', or 'blocked_N' "
+                'with a positive integer N')
     if (not isinstance(keys, cupy.ndarray) or keys.ndim != 2
             or not keys.flags.c_contiguous
             or keys.dtype.name not in _SUPPORTED_DTYPES):
@@ -680,6 +732,8 @@ def cuda_compute_lexsort(keys):
             num_keys, row_width = keys.shape
             if row_width <= 1 or num_keys == 0:
                 return cupy.arange(row_width, dtype=numpy.intp)
+            if block_size is not None and block_size < num_keys:
+                return _lexsort_blocked(compute, keys, block_size)
             ltoir, source = _get_lexsort_specialization(keys.dtype)
             state = numpy.zeros((), dtype=_LEXSORT_STATE_DTYPE)
             state['keys'] = keys.data.ptr

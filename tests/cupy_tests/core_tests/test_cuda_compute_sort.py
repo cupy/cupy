@@ -117,11 +117,12 @@ def test_bool_storage(algorithm, shape, descending, return_indices):
     numpy.testing.assert_array_equal(actual, expected)
 
 
-def test_bool_storage_lexsort():
-    raw = numpy.resize(numpy.arange(256, dtype=numpy.uint8), (3, 10007))
+@pytest.mark.parametrize('algorithm', ['auto', 'blocked_1', 'blocked_8'])
+def test_bool_storage_lexsort(algorithm):
+    raw = numpy.resize(numpy.arange(256, dtype=numpy.uint8), (19, 10007))
     numpy.random.default_rng(54).shuffle(raw, axis=-1)
     a = cupy.asarray(raw).view(cupy.bool_)
-    result = compute_sort.cuda_compute_lexsort(a)
+    result = compute_sort.cuda_compute_lexsort(a, algorithm=algorithm)
     numpy.testing.assert_array_equal(
         cupy.asnumpy(result), numpy.lexsort(raw != 0))
     numpy.testing.assert_array_equal(cupy.asnumpy(a.view(cupy.uint8)), raw)
@@ -808,9 +809,13 @@ def test_argsort(dtype):
 
 
 @pytest.mark.parametrize('dtype', sorted(compute_sort._SUPPORTED_DTYPES))
-def test_lexsort(dtype):
+@pytest.mark.parametrize('num_keys', [3, 19])
+@pytest.mark.parametrize('algorithm', [
+    'auto', 'merge', 'blocked_1', 'blocked_4', 'blocked_8', 'blocked_16',
+])
+def test_lexsort(dtype, num_keys, algorithm):
     rng = numpy.random.default_rng(43)
-    host = rng.integers(0, 5, size=(3, 7513)).astype(dtype)
+    host = rng.integers(0, 5, size=(num_keys, 7513)).astype(dtype)
     if host.dtype.kind == 'b':
         host = (host == 0)
     elif host.dtype.kind in 'fc' or host.dtype.name == 'bfloat16':
@@ -818,11 +823,72 @@ def test_lexsort(dtype):
         if host.dtype.kind == 'c':
             host[:, 4:8] = [complex(numpy.nan, 1), complex(1, numpy.nan),
                             complex(numpy.nan, numpy.nan), complex(1, -1)]
+    # Full-record ties cross merge tiles even with many key components.
+    host[:, ::113] = host[:, :1]
     a = cupy.asarray(host)
-    result = compute_sort.cuda_compute_lexsort(a)
+    result = compute_sort.cuda_compute_lexsort(a, algorithm=algorithm)
     assert result.dtype == numpy.dtype(numpy.intp)
     numpy.testing.assert_array_equal(cupy.asnumpy(result), numpy.lexsort(host))
     numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
+
+
+@pytest.mark.parametrize('algorithm', [
+    None, 'invalid', 'blocked', 'blocked_0',
+    'blocked_-1', 'blocked_x', 'blocked_1.5'])
+def test_lexsort_invalid_algorithm(algorithm):
+    with pytest.raises(ValueError, match='algorithm must be'):
+        compute_sort.cuda_compute_lexsort(
+            cupy.zeros((3, 5)), algorithm=algorithm)
+
+
+@pytest.mark.parametrize('explicit_auto', [False, True])
+def test_lexsort_auto_is_unblocked(explicit_auto):
+    host = numpy.random.default_rng(59).integers(0, 4, (20, 10007))
+    a = cupy.asarray(host)
+    kwargs = {'algorithm': 'auto'} if explicit_auto else {}
+    with mock.patch.object(compute_sort, '_run_merge_sort',
+                           wraps=compute_sort._run_merge_sort) as merge:
+        result = compute_sort.cuda_compute_lexsort(a, **kwargs)
+    merge.assert_called_once()
+    numpy.testing.assert_array_equal(cupy.asnumpy(result), numpy.lexsort(host))
+
+
+@pytest.mark.parametrize('fail_pass', [1, 2, 3])
+def test_lexsort_blocked_oom(fail_pass):
+    host = numpy.random.default_rng(60).integers(0, 4, (20, 10007))
+    a = cupy.asarray(host)
+    original = compute_sort._run_merge_sort
+    calls = 0
+
+    def run(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == fail_pass:
+            raise cupy.cuda.memory.OutOfMemoryError(1024, 0)
+        return original(*args, **kwargs)
+
+    with mock.patch.object(compute_sort, '_run_merge_sort', side_effect=run):
+        assert compute_sort.cuda_compute_lexsort(
+            a, algorithm='blocked_8') is None
+    assert calls == fail_pass
+    numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
+
+
+@pytest.mark.parametrize('num_keys', [8, 9, 16, 17])
+@pytest.mark.parametrize('all_equal', [False, True])
+def test_lexsort_block_boundaries(num_keys, all_equal):
+    rng = numpy.random.default_rng(61)
+    for size in [37, 10007]:
+        host = (numpy.zeros((num_keys, size), dtype=numpy.int32) if all_equal
+                else rng.integers(0, 4, (num_keys, size), dtype=numpy.int32))
+        # Refresh both the input pointer and row width between calls.
+        with cupy.cuda.Stream(non_blocking=True):
+            a = cupy.asarray(host)
+            result = compute_sort.cuda_compute_lexsort(
+                a, algorithm='blocked_8')
+            numpy.testing.assert_array_equal(
+                cupy.asnumpy(result), numpy.lexsort(host))
+            numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
 
 
 def test_indirect_sort_empty_and_singleton():
@@ -834,9 +900,10 @@ def test_indirect_sort_empty_and_singleton():
             numpy.argsort(cupy.asnumpy(a), kind='stable'))
     for shape in [(2, 0), (2, 1), (0, 5)]:
         a = cupy.zeros(shape)
-        result = compute_sort.cuda_compute_lexsort(a)
-        numpy.testing.assert_array_equal(
-            cupy.asnumpy(result), numpy.arange(shape[-1]))
+        for algorithm in ['auto', 'blocked_8']:
+            result = compute_sort.cuda_compute_lexsort(a, algorithm=algorithm)
+            numpy.testing.assert_array_equal(
+                cupy.asnumpy(result), numpy.arange(shape[-1]))
 
 
 @pytest.mark.thread_unsafe(reason='Changes routine accelerators and backends.')
