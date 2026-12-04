@@ -20,6 +20,7 @@ from cupy._core cimport core
 from cupy._core cimport _routines_math as _math
 from cupy._core cimport _routines_manipulation as _manipulation
 from cupy._core.core cimport _convert_from_cupy_like, _ndarray_base
+from cupy._core.core cimport _view_default
 from cupy._core cimport internal
 
 
@@ -252,7 +253,7 @@ cdef _ndarray_base _squeeze_leading_unit_dims(_ndarray_base src):
     if i == 0:
         return src
 
-    src = src.view()
+    src = _view_default(src)
     # del src._shape[:i]
     # del src._strides[:i]
     src._shape.erase(src._shape.begin(), src._shape.begin()+i)
@@ -454,7 +455,7 @@ cdef tuple _view_getitem(_ndarray_base a, list slice_list):
             array_like_flags.push_back(True)
 
     ndim_v = axis_v
-    v = a.view()
+    v = _view_default(a)
     if a.size != 0:
         v.data = a.data + offset
     v._set_shape_and_strides(shape, strides, True, True)
@@ -1158,7 +1159,7 @@ cdef _ndarray_base _diagonal(
 
     a = a[..., :diag_size, offset:offset + diag_size]
 
-    ret = a.view()
+    ret = _view_default(a)
     # TODO(niboshi): Confirm update_x_contiguity flags
     ret._set_shape_and_strides(
         a.shape[:-2] + (diag_size,),
@@ -1242,7 +1243,7 @@ cdef _ndarray_base _getitem_fields(_ndarray_base a, slices):
             "please open an issue if you need this support.")
 
     # Subclasses are finalized before modifying the dtype here
-    v = a.view()
+    v = _view_default(a)
     v.data = a.data + offset
     v.dtype = new_dtype
     v._update_contiguity()  # if it was contiguous it most likely is not now

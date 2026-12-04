@@ -3366,6 +3366,12 @@ cpdef _ndarray_base _convert_object_with_cuda_array_interface(a):
     return ndarray(shape, dtype, memptr, strides)
 
 
+cdef _ndarray_base _view_default(_ndarray_base a):
+    if type(a) is ndarray:
+        return a._view(ndarray, a._shape, a._strides, False, False, a)
+    return a.view()
+
+
 cdef _ndarray_base _ndarray_init(
         subtype, const shape_t& shape, dtype, obj, bint c_order=True):
     # Use `_no_init=True` for fast init. Now calling `__array_finalize__` is

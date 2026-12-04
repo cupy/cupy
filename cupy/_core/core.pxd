@@ -119,6 +119,7 @@ cpdef _ndarray_base array(
     bint blocking=*)
 cpdef _ndarray_base _convert_object_with_cuda_array_interface(a)
 
+cdef _ndarray_base _view_default(_ndarray_base a)
 cdef _ndarray_base _ndarray_init(
     subtype, const shape_t& shape, dtype, obj, bint c_order=*)
 cpdef _ndarray_base empty_like(
