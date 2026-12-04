@@ -117,6 +117,23 @@ def test_bool_storage(algorithm, shape, descending, return_indices):
     numpy.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize('dtype', [
+    'bool', 'int64', 'uint64', 'float32', 'float64', 'complex64', 'complex128',
+])
+@pytest.mark.parametrize('descending', [False, True])
+def test_comparison_without_half_wrappers(dtype, descending):
+    # Compile without CuPy's standard preamble: unrelated comparators must
+    # work while float16 and bfloat16 are only forward declarations.
+    source = compute_sort._comparison_source(dtype, descending)
+    source += r'''
+    extern "C" __device__ bool compare_without_half_wrappers(T a, T b) {
+        return value_strict_cmp(a, b);
+    }
+    '''
+    assert cupy._core.core.compile_to_ltoir(
+        source, prepend_cupy_headers=False)
+
+
 @pytest.mark.parametrize('algorithm', ['auto', 'blocked_1', 'blocked_8'])
 def test_bool_storage_lexsort(algorithm):
     raw = numpy.resize(numpy.arange(256, dtype=numpy.uint8), (19, 10007))

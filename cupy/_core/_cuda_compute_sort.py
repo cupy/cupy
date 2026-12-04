@@ -77,11 +77,10 @@ def _key_dtype(dtype):
 
 
 def _comparison_source(dtype_name, descending):
-    # The float16 comparison overload below needs CuPy's wrapper definition
-    # even when T is another type. Share scalar names with the other kernels.
+    # Let get_typename include wrapper definitions only for the selected dtype.
     type_decls = {
-        '#include <cupy/float16.cuh>',
         '#include <cuda/std/cstdint>',
+        '#include <cuda/std/type_traits>',
     }
     cpp_type = _SORT_TYPES.get(dtype_name)
     if cpp_type is None:
@@ -90,6 +89,9 @@ def _comparison_source(dtype_name, descending):
     source_prolog = (format_type_decls(type_decls) +
                      f'constexpr bool descending = {direction};\n')
     source_body = r'''
+    class float16;
+    class bfloat16;
+
     // CuPy complex storage is two adjacent real components. Keep the native
     // component alignment (rather than CUDA float2/double2 vector alignment).
     template<class R> struct Complex { R real, imag; };
@@ -102,28 +104,25 @@ def _comparison_source(dtype_name, descending):
     __device__ bool numeric_strict_cmp(T a, T b) {
         return descending ? b < a : a < b;
     }
-    template<class T>
-    __device__ bool value_strict_cmp(T a, T b) {
-        return numeric_strict_cmp(a, b);
-    }
-    __device__ bool value_strict_cmp(Bool a, Bool b) {
-        return numeric_strict_cmp(
-            static_cast<bool>(a.value), static_cast<bool>(b.value));
-    }
-
     template<class R>
     __device__ bool real_strict_cmp(R a, R b) {
         const bool an = a != a, bn = b != b;
         return an ? false : (bn || numeric_strict_cmp(a, b));
     }
-    __device__ bool value_strict_cmp(float a, float b) {
-        return real_strict_cmp(a, b);
+    template<class T>
+    __device__ bool value_strict_cmp(T a, T b) {
+        if constexpr (cuda::std::is_same_v<T, float16> ||
+                      cuda::std::is_same_v<T, bfloat16>) {
+            return real_strict_cmp(float(a), float(b));
+        } else if constexpr (cuda::std::is_floating_point_v<T>) {
+            return real_strict_cmp(a, b);
+        } else {
+            return numeric_strict_cmp(a, b);
+        }
     }
-    __device__ bool value_strict_cmp(double a, double b) {
-        return real_strict_cmp(a, b);
-    }
-    __device__ bool value_strict_cmp(float16 a, float16 b) {
-        return real_strict_cmp(float(a), float(b));
+    __device__ bool value_strict_cmp(Bool a, Bool b) {
+        return numeric_strict_cmp(
+            static_cast<bool>(a.value), static_cast<bool>(b.value));
     }
 
     template<class R>
@@ -140,12 +139,6 @@ def _comparison_source(dtype_name, descending):
         return !ain && numeric_strict_cmp(a.imag, b.imag);
     }
     '''
-    if dtype_name == 'bfloat16':
-        source_body += r'''
-        __device__ bool value_strict_cmp(bfloat16 a, bfloat16 b) {
-            return real_strict_cmp(float(a), float(b));
-        }
-        '''
     source_epilog = (
         f'using T = {cpp_type};\n'
         f'static_assert(sizeof(intptr_t) == {_INDEX_DTYPE.itemsize});\n'
