@@ -404,7 +404,8 @@ def _try_use_nvmath(
     native.
     """
     # --- 1. Fall back early for native-only options ---
-    if not isinstance(operand, cupy.ndarray):
+    if type(operand) is not cupy.ndarray:
+        # nvmath-python only supports native cupy.ndarray, not subclasses.
         return None
     if operand.size == 0:
         # Empty arrays are handled on CuPy's native path.
