@@ -60,11 +60,11 @@ class _KeyBuffer:
         self.shape = (size,)
         self.ndim = 1
         alignment = dtype.alignment
-        storage_size = size * dtype.itemsize + alignment - 1
-        self._storage = cupy.empty(storage_size, dtype=cupy.uint8)
-        _data = self._storage.data
-        offset = (-_data.ptr) % alignment
-        self.data = _data + offset
+        nbytes = size * dtype.itemsize
+        self._storage = memory.alloc(nbytes + alignment - 1)
+        offset = self._storage.ptr % alignment
+        self.data = (self._storage if offset == 0
+                     else self._storage + (alignment - offset))
         self.__cuda_array_interface__ = {
             "shape": self.shape, "strides": None, "typestr": dtype.str,
             "descr": dtype.descr, "data": (self.data.ptr, False),

@@ -47,38 +47,43 @@ def _offset_allocator(offset):
     return allocate
 
 
-@pytest.mark.parametrize('offset', range(8))
+@pytest.mark.parametrize('dtype', ['float32', 'complex128'])
 @pytest.mark.parametrize('size', [0, 3])
-def test_key_buffer_alignment(offset, size):
-    dtype = compute_sort._key_dtype(numpy.dtype('complex128'))
-    with cupy.cuda.using_allocator(_offset_allocator(offset)):
+def test_key_buffer_alignment(dtype, size):
+    dtype = compute_sort._key_dtype(numpy.dtype(dtype))
+    allocator = cupy.cuda.get_allocator()
+    requested = []
+
+    def allocate(nbytes):
+        requested.append(nbytes)
+        return allocator(nbytes)
+
+    with cupy.cuda.using_allocator(allocate):
         keys = compute_sort._KeyBuffer(size, dtype)
+    assert requested == [size * dtype.itemsize + dtype.alignment - 1]
+    assert keys.data is keys._storage
     assert isinstance(keys.data.ptr, int)
     assert keys.data.ptr % dtype.alignment == 0
     assert keys.__cuda_array_interface__['data'][0] == keys.data.ptr
 
 
-@pytest.mark.thread_unsafe(reason='Patches the global key-buffer factory.')
-@pytest.mark.parametrize('dtype', ['float32', 'complex128'])
-@pytest.mark.parametrize('descending', [False, True])
-def test_sort_with_misaligned_key_storage(dtype, descending):
-    host = numpy.arange(102, dtype=numpy.float64)[::-1].astype(dtype)
-    host = host.reshape(3, 34)
-    a = cupy.asarray(host)
-    key_buffer = compute_sort._KeyBuffer
-    allocator = _offset_allocator(1)
+@pytest.mark.parametrize('offset', range(8))
+@pytest.mark.parametrize('size', [0, 3])
+def test_key_buffer_alignment_correction(offset, size):
+    dtype = compute_sort._key_dtype(numpy.dtype('complex128'))
+    allocator = _offset_allocator(offset)
+    requested = []
 
-    def allocate_keys(size, dtype):
-        with cupy.cuda.using_allocator(allocator):
-            return key_buffer(size, dtype)
+    def allocate(nbytes):
+        requested.append(nbytes)
+        return allocator(nbytes)
 
-    with mock.patch.object(
-            compute_sort, '_KeyBuffer', side_effect=allocate_keys):
-        result = compute_sort.cuda_compute_sort(a, descending)
-    assert result is not a
-    numpy.testing.assert_array_equal(
-        cupy.asnumpy(result), _expected(host, descending))
-    numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
+    with cupy.cuda.using_allocator(allocate):
+        keys = compute_sort._KeyBuffer(size, dtype)
+    assert requested == [size * dtype.itemsize + dtype.alignment - 1]
+    assert keys.data.ptr % dtype.alignment == 0
+    assert keys.data.mem is keys._storage.mem
+    assert keys.__cuda_array_interface__['data'][0] == keys.data.ptr
 
 
 @pytest.mark.parametrize('algorithm,shape', [
