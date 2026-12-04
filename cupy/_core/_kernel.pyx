@@ -1280,7 +1280,8 @@ cdef class ElementwiseKernel:
             raise ValueError('block_size must be greater than zero')
 
         for arg in args:
-            if hasattr(arg, '__cupy_override_elementwise_kernel__'):
+            if (not isinstance(arg, _ndarray_base) and
+                    hasattr(arg, '__cupy_override_elementwise_kernel__')):
                 return arg.__cupy_override_elementwise_kernel__(
                     self, *args, **kwargs)
 
@@ -1717,7 +1718,8 @@ cdef class ufunc:
 
         """
         for arg in args:
-            if hasattr(arg, '__cupy_override_elementwise_kernel__'):
+            if (not isinstance(arg, _ndarray_base) and
+                    hasattr(arg, '__cupy_override_elementwise_kernel__')):
                 return arg.__cupy_override_elementwise_kernel__(
                     self, *args, **kwargs)
 
