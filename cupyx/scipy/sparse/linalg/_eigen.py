@@ -314,9 +314,8 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
     # threshold can exceed legitimate small couplings in float32 and corrupt
     # the trailing Ritz values.)
     break_rtol = 64.0 * float(numpy.finfo(a.dtype).eps)
-    # Orthogonality tolerance, shared by the sweep-boundary check and the
-    # locked-block check: far above a healthy basis (~eps*ncv) and far
-    # below the failures it catches (O(1)).
+    # Orthogonality tolerance for the sweep-boundary check: far above a
+    # healthy basis (~eps*ncv) and far below the failures it catches (O(1)).
     #
     # Scale note: this margin and the two above (64*eps, and the 8x
     # headroom on the norm bound) are n-INDEPENDENT, while the roundoff
@@ -341,15 +340,12 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
     la_shift = (which == 'LA')
 
     # Lanczos iteration
-    anorm, bias_shift, work = _lanczos_checked(a, lanczos, V, u, alpha, beta,
-                                               0, ncv, break_rtol, bias_op,
-                                               la_shift,
-                                               ortho_rtol=ortho_rtol,
-                                               norm_bound=norm_bound)
+    anorm, bias_shift, work, a_h, b_h = _lanczos_checked(
+        a, lanczos, V, u, alpha, beta, 0, ncv, break_rtol, bias_op,
+        la_shift, ortho_rtol=ortho_rtol, norm_bound=norm_bound)
 
     iter = work
-    w, s, w_host, converged = _eigsh_solve_ritz(
-        alpha, beta, None, k, which, tol)
+    w, s, converged = _eigsh_solve_ritz(a_h, b_h, None, k, which, tol)
     x = V.T @ s
 
     uu = cupy.empty((k,), dtype=a.dtype)
@@ -360,8 +356,6 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         beta[:k] = 0
         alpha[:k] = w
         V[:k] = x.T
-        _repair_locked(a, V, alpha, k, n, ortho_rtol, bias_op,
-                       bias_shift, w_host=w_host)
 
         # u -= u.T @ V[:k].conj().T @ V[:k]
         cublas.gemv(_cublas.CUBLAS_OP_C, 1, V[:k].T, u, 0, uu)
@@ -398,18 +392,14 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         V[k+1] = cupy.where(beta[k] > 0, u / beta[k], u * 0)
 
         # Lanczos iteration
-        anorm, bias_shift, work = _lanczos_checked(a, lanczos, V, u, alpha,
-                                                   beta, k + 1, ncv,
-                                                   break_rtol, bias_op,
-                                                   la_shift,
-                                                   ortho_rtol=ortho_rtol,
-                                                   norm_bound=norm_bound)
+        anorm, bias_shift, work, a_h, b_h = _lanczos_checked(
+            a, lanczos, V, u, alpha, beta, k + 1, ncv, break_rtol, bias_op,
+            la_shift, ortho_rtol=ortho_rtol, norm_bound=norm_bound)
 
         # +1 for the u = a @ V[k] above; equals the former ncv - k when no
         # repair re-sweep ran.
         iter += work + 1
-        w, s, w_host, converged = _eigsh_solve_ritz(
-            alpha, beta, beta_k, k, which, tol)
+        w, s, converged = _eigsh_solve_ritz(a_h, b_h, beta_k, k, which, tol)
         x = V.T @ s
 
     if return_eigenvectors:
@@ -591,25 +581,76 @@ _kernel_normalize = cupy.ElementwiseKernel(
 _DIVERGE_RTOL = 8.0
 
 
+# Magnitude of one entry. cupy's own absolute ufunc uses fabsf/fabs for the
+# real types and abs() only for complex (cupy/_core/_routines_math.pyx); a
+# bare abs() on a float can resolve to the integer overload and truncate.
+_ABS_PREAMBLE = '''
+__device__ inline float _eigsh_mag(float x) { return fabsf(x); }
+__device__ inline double _eigsh_mag(double x) { return fabs(x); }
+__device__ inline float _eigsh_mag(complex<float> x) { return abs(x); }
+__device__ inline double _eigsh_mag(complex<double> x) { return abs(x); }
+'''
+
+
+# Absolute row sums of a dense matrix. cupy.abs(a).sum(axis=1) allocates |A|
+# first, an n^2 temporary (488 MB at n = 8000, float64).
+_kernel_abs_sum = cupy.ReductionKernel(
+    'T x', 'S y', '_eigsh_mag(x)', 'a + b', 'y = a', '0',
+    'cupy_eigsh_abs_sum', preamble=_ABS_PREAMBLE
+)
+
+
+# Absolute sums along the compressed axis of a CSR/CSC matrix, reading data
+# and indptr in place. abs(b) @ ones copies the whole matrix (data, indices
+# and indptr) through __abs__, and b._with_data(abs(b.data)) still copies
+# data; both scale with nnz, this is O(1) extra.
+_kernel_abs_axis_sum = cupy.ElementwiseKernel(
+    # i indexes out, the only non-raw parameter: one thread per slice.
+    'raw T data, raw I indptr', 'S out',
+    """
+    S s = 0;
+    for (I j = indptr[i]; j < indptr[i + 1]; ++j) {
+        s += _eigsh_mag(data[j]);
+    }
+    out = s;
+    """,
+    'cupy_eigsh_abs_axis_sum', preamble=_ABS_PREAMBLE
+)
+
+
 def _norm_upper_bound(a):
-    """Max absolute row sum of ``a``, an upper bound on ``||a||_2``.
+    """Absolute row or column sum of ``a``, an upper bound on ``||a||_2``
+    for the Hermitian input eigsh requires.
+
+    For Hermitian ``A`` the max absolute row sum (``||A||_inf``) and the max
+    absolute column sum (``||A||_1``) are equal and each bounds ``||A||_2``,
+    so whichever one the layout gives for free is a valid bound: CSR is read
+    along its rows and CSC along its columns, neither converted. This relies
+    on ``a`` being Hermitian. In general only
+    ``sqrt(||A||_1 ||A||_inf)`` bounds ``||A||_2``, and neither sum does on
+    its own, so a non-Hermitian operator can get a bound below ``||A||_2``
+    and trip the divergence guard.
 
     Returns None when the operator's entries are not available (e.g. a
     LinearOperator), in which case no absolute bound can be formed and the
-    caller falls back to checking only for non-finite estimates.
+    caller falls back to checking only for non-finite estimates. Returning
+    None for an operator whose entries ARE available disables the guard on
+    that input type, which is how cupy/cupy#10257 went unnoticed.
     """
-    try:
-        if isinstance(a, cupy.ndarray):
-            return float(cupy.abs(a).sum(axis=1).max())
-        if _csr._is_csr(a) or getattr(a, 'format', None) in (
-                'csr', 'csc', 'coo'):
-            # |A| @ 1 gives the absolute row sums; A is Hermitian here, so
-            # a CSC/COO layout yields the same bound.
-            b = a.tocsr()
-            ones = cupy.ones(b.shape[1], dtype=b.dtype)
-            return float(cupy.abs(cupy.abs(b) @ ones).max())
-    except Exception:      # pragma: no cover - bound is optional
-        return None
+    if isinstance(a, cupy.ndarray):
+        # eigsh rejects every dtype outside 'fdFD' before this runs, so
+        # .lower() is the matching real type (F -> f, D -> d).
+        out = cupy.empty(a.shape[0], dtype=a.dtype.char.lower())
+        _kernel_abs_sum(a, out, axis=1)
+        return float(out.max())
+    fmt = 'csr' if _csr._is_csr(a) else getattr(a, 'format', None)
+    if fmt in ('csr', 'csc', 'coo'):
+        # COO has no compressed axis to read, so it alone converts.
+        b = a if fmt in ('csr', 'csc') else a.tocsr()
+        n = b.shape[1] if fmt == 'csc' else b.shape[0]
+        out = cupy.empty(n, dtype=b.dtype.char.lower())
+        _kernel_abs_axis_sum(b.data, b.indptr, out)
+        return float(out.max())
     return None
 
 
@@ -637,7 +678,8 @@ def _lanczos_checked(a, lanczos, V, u, alpha, beta, i_start, i_end,
     returned rather than assumed.
 
     Returns (||A|| estimate for the driver's guard on V[k], LA reseed shift,
-    matvecs performed including re-sweeps).
+    matvecs performed including re-sweeps, host copies of alpha and beta
+    for the Ritz solve).
     """
     n = V.shape[1]
     if ortho_rtol is None:
@@ -653,8 +695,9 @@ def _lanczos_checked(a, lanczos, V, u, alpha, beta, i_start, i_end,
         work += i_end - start
         lanczos(a, V, u, alpha, beta, start, i_end)
         alpha_np = cupy.asnumpy(alpha)
+        beta_np = cupy.asnumpy(beta)
         alpha_h = numpy.abs(alpha_np)
-        beta_h = numpy.abs(cupy.asnumpy(beta))
+        beta_h = numpy.abs(beta_np)
         # Gershgorin-style row-sum estimate of ||T|| ~ ||A||, built by
         # walking the rows IN ORDER and stopping at the first breakdown:
         # rows past an exhausted subspace hold roundoff junk whose magnitude
@@ -673,7 +716,7 @@ def _lanczos_checked(a, lanczos, V, u, alpha, beta, i_start, i_end,
             anorm = float(alpha_h[0] + beta_h[0])
             shift = (anorm if (la_shift and float(alpha_np[0].real) <= 0.0)
                      else 0.0)
-            return anorm, shift, work
+            return anorm, shift, work, alpha_np, beta_np
         # float64 accumulation: alpha/beta past an exhausted subspace can be
         # huge in float32 (the junk this walk exists to exclude) and the
         # row sums would overflow to inf before we ever get to ignore them.
@@ -758,60 +801,13 @@ def _lanczos_checked(a, lanczos, V, u, alpha, beta, i_start, i_end,
                            and float(alpha_np[:end + 1].real.max()) <= 0.0)
                  else 0.0)
         if p is None:
-            return anorm, shift, work
+            # Hand back the host copies: the Ritz solve needs the same two
+            # arrays and would otherwise transfer them a second time.
+            return anorm, shift, work, alpha_np, beta_np
         beta[p] = 0
         V[p + 1] = _restart_ortho(V, p + 1, n, V.dtype, bias_op, shift)
         repaired.add(p)
         start = p + 1
-
-
-def _repair_locked(a, V, alpha, k, n, ortho_rtol, bias_op, bias_shift,
-                   w_host=None):
-    # The locked block V[:k] = (V.T @ s).T inherits orthonormality from V
-    # and from the Ritz basis s -- but only when BOTH are sound. On an
-    # eigenvalue of multiplicity > 1 the Ritz basis is degenerate by
-    # construction and several columns of s can name the same physical
-    # direction, so V[:k] can hold duplicate rows (measured: worst
-    # off-diagonal 4.0e-01 immediately after locking, where orthonormality
-    # demands ~1e-16). The sweep-boundary check cannot see this, because it
-    # only repairs positions at or after i_start - 1; a duplicate locked
-    # here would survive to poison every later reseed. So verify the block
-    # where it is created: one Gram of (k+1) x n per restart, far cheaper
-    # than the ncv x n check per sweep.
-    #
-    # A duplicated Ritz vector carries no information the block does not
-    # already have, so replacing it with a fresh orthogonal direction loses
-    # nothing. beta[:k] is zero here, i.e. T is block-decoupled, so each
-    # locked row is its own 1x1 block and alpha[j] must be updated to the
-    # new direction's Rayleigh quotient to keep T consistent.
-    #
-    # Gated on the Ritz values, which the driver already holds on the host:
-    # duplicate Ritz VECTORS can only arise from a degenerate Ritz basis,
-    # i.e. from (near-)repeated Ritz VALUES. That test is free -- k host
-    # floats -- whereas running the Gram unconditionally costs a device
-    # sync per restart, measured at +9-13% end to end on healthy problems.
-    if k < 2:
-        return
-    if w_host is not None:
-        wr = numpy.asarray(w_host, dtype=numpy.float64).real
-        scale = float(numpy.abs(wr).max()) if wr.size else 0.0
-        # Sort the SIGNED values: a +/-lambda pair is not degenerate, and
-        # sorting magnitudes would make an indefinite spectrum (common
-        # under 'LM') fire this gate for nothing.
-        if scale == 0.0 or not numpy.any(
-                numpy.diff(numpy.sort(wr)) <= ortho_rtol * scale):
-            return
-    # Only the locked rows: the driver overwrites V[k] a few lines below,
-    # and its overlap with the locked block is |s[k, j]|, normally far
-    # above the tolerance -- including it would reseed a row that is about
-    # to be discarded, at the cost of a matvec and a sync.
-    Vk = V[:k]
-    gram = cupy.tril(cupy.abs(Vk @ Vk.conj().T), -1)
-    worst = cupy.asnumpy(gram.max(axis=1))
-    for j in numpy.flatnonzero(worst > ortho_rtol):
-        j = int(j)
-        V[j] = _restart_ortho(V, j, n, V.dtype, bias_op, bias_shift)
-        alpha[j] = cupy.inner(V[j].conj(), a @ V[j])
 
 
 def _restart_ortho(V, m, n, dtype, bias_op=None, bias_shift=0.0):
@@ -904,8 +900,8 @@ def _eigsh_solve_ritz(alpha, beta, beta_k, k, which, tol):
     # Note: This is done on the CPU, because there is an issue in
     # cupy.linalg.eigh with CUDA 9.2, which can return NaNs. It will has little
     # impact on performance, since the matrix size processed here is not large.
-    alpha = cupy.asnumpy(alpha)
-    beta = cupy.asnumpy(beta)
+    # alpha and beta arrive as the host copies _lanczos_checked already made,
+    # so the sweep boundary costs one device->host transfer of each, not two.
     t = numpy.diag(alpha)
     t = t + numpy.diag(beta[:-1], k=1)
     t = t + numpy.diag(beta[:-1], k=-1)
@@ -932,14 +928,12 @@ def _eigsh_solve_ritz(alpha, beta, beta_k, k, which, tol):
     # 'SM' (smallest magnitude) is handled in eigsh() via shift-invert at
     # sigma = 0; plain-Lanczos Ritz selection does not converge to the
     # smallest / interior eigenvalues, so it is intentionally not done here.
-    # wk is already on the host here; handing it back lets the caller
-    # test for degeneracy without paying a device sync.
     # The Lanczos residual bound for each Ritz pair is |beta[-1] * sk[-1]|.
     # ARPACK's eps23 uses LAPACK xLAMCH('E'), the gap below 1 on IEEE floats.
     floor = numpy.finfo(wk.dtype).epsneg ** (2.0 / 3.0)
     bounds = numpy.abs(beta[-1] * sk[-1, :])
     converged = numpy.all(bounds <= tol * numpy.maximum(floor, numpy.abs(wk)))
-    return cupy.array(wk), cupy.array(sk), wk, converged
+    return cupy.array(wk), cupy.array(sk), converged
 
 
 def svds(a, k=6, *, ncv=None, tol=0, which='LM', v0=None,
@@ -979,6 +973,13 @@ def svds(a, k=6, *, ncv=None, tol=0, which='LM', v0=None,
             and ``vt`` where ``u`` is left singular vectors, ``s`` is singular
             values and ``vt`` is right singular vectors. Otherwise, it returns
             only ``s``.
+
+    Raises:
+        RuntimeError: Propagated from :func:`eigsh` when the Lanczos basis
+            loses numerical orthogonality beyond repair on ``a.H @ a``;
+            see the ``Raises`` section of :func:`eigsh` for the causes and
+            remedies. Rank-deficient inputs in single precision are the
+            usual trigger.
 
     .. seealso:: :func:`scipy.sparse.linalg.svds`
 
