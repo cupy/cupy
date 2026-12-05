@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import itertools
 
+import numpy
 import pytest
 
+import cupy
 from cupy import testing
 from cupy_tests.core_tests.fusion_tests import fusion_utils
 
@@ -329,3 +331,105 @@ class TestFusionScalar:
             return 1.0 - (array * array) / (scalar * scalar)
 
         return func
+
+
+@pytest.mark.parametrize('array_type,scalar', [
+    ('float32', 0.7), ('int32', 300), ('complex64', 1.00000001 + 2j),
+])
+def test_python_scalar_product_preserves_array_dtype(array_type, scalar):
+    x = cupy.zeros(3, dtype=array_type)
+
+    @cupy.fuse()
+    def product_add(x, scalar):
+        return x + scalar * scalar
+
+    result = product_add(x, scalar)
+    expected = x + scalar * scalar
+    assert result.dtype == expected.dtype
+    testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    'scalar', [0.7, numpy.float32(0.7), numpy.float64(0.7)])
+def test_python_scalar_and_typed_scalar(scalar):
+    x = cupy.zeros(3, dtype='float32')
+
+    @cupy.fuse()
+    def scale_add(x, scalar):
+        return x + 2.0 * scalar
+
+    result = scale_add(x, scalar)
+    expected = x + 2.0 * scalar
+    assert result.dtype == expected.dtype
+    testing.assert_array_equal(result, expected)
+
+
+def test_explicit_scalar_ufunc_keeps_result_dtype():
+    x = cupy.zeros(3, dtype='float32')
+
+    @cupy.fuse()
+    def explicit_ufunc(x, scalar):
+        return x + cupy.multiply(scalar, scalar)
+
+    result = explicit_ufunc(x, 0.7)
+    expected = x + cupy.multiply(0.7, 0.7)
+    assert result.dtype == expected.dtype
+    testing.assert_array_equal(result, expected)
+
+
+def test_chained_python_scalar_operations():
+    x = cupy.zeros(3, dtype='float32')
+
+    @cupy.fuse()
+    def add_expression(x, s):
+        return x + (-s + s * s)
+
+    result = add_expression(x, 0.7)
+    expected = x + (-0.7 + 0.7 * 0.7)
+    assert result.dtype == expected.dtype
+    testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('scalar', [0.7, 300, 1 + 1e-4j])
+def test_python_scalar_product_with_float64_array(scalar):
+    # Explicit regression cases from gh-10515
+    x = cupy.zeros(3, dtype='float64')
+
+    @cupy.fuse()
+    def product_add(x, scalar):
+        return x + scalar * scalar
+
+    result = product_add(x, scalar)
+    expected = x + scalar * scalar
+    assert result.dtype == expected.dtype
+    testing.assert_allclose(result, expected, rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize('s1,s2', [(1, 2), (2, 1)])
+def test_comparison_scalar_not_marked_weak(s1, s2):
+    x = cupy.array([-2, 0, 3], dtype='int8')
+
+    @cupy.fuse()
+    def clip_with_cmp(x, a, b):
+        return cupy.clip(x, a < b, 1)
+
+    result = clip_with_cmp(x, s1, s2)
+    expected = cupy.clip(x, s1 < s2, 1)
+    assert result.dtype == cupy.int8
+    assert result.dtype == expected.dtype
+    testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('flag', [False, True])
+def test_bool_scalar_not_marked_weak(flag):
+    x = cupy.array([-2, 0, 3], dtype='int8')
+
+    @cupy.fuse()
+    def clip_with_bool(x, lo):
+        return cupy.clip(x, lo, 1)
+
+    result = clip_with_bool(x, flag)
+    expected = cupy.clip(x, flag, 1)
+    assert result.dtype == cupy.int8
+    assert result.dtype == expected.dtype
+    testing.assert_array_equal(result, expected)
