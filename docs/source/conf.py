@@ -194,6 +194,13 @@ html_theme_options = {
     ],
 }
 
+if on_rtd and rtd_version == 'latest':
+    html_theme_options['announcement'] = (
+        'This is the documentation for the latest development version. '
+        'See the <a href="https://docs.cupy.dev/en/stable/">stable documentation</a> '
+        'for released versions.'
+    )
+
 # Add any paths that contain custom themes here, relative to this directory.
 #html_theme_path = []
 
