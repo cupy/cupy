@@ -201,6 +201,8 @@ from numpy import float64 as float_  # NOQA
 from numpy import float16  # NOQA
 from numpy import float32  # NOQA
 from numpy import float64  # NOQA
+from cupy._core._dtype import dsfloat64  # NOQA
+from cupy._core._dtype import dscomplex128  # NOQA
 
 # Not supported by CuPy:
 # from numpy import float96

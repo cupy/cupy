@@ -25,7 +25,7 @@ maintainers = [{ name = "Qingfeng Xia", email = "qingfeng.xia@hotmail.com" }]
 license = "MIT"
 license-files = ["LICENSE", "NOTICE", "docs/source/license.rst"]
 classifiers = [
-  "Development Status :: 5 - Production/Stable",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Science/Research",
   "Intended Audience :: Developers",
   "Programming Language :: Python",
@@ -41,7 +41,7 @@ classifiers = [
   "Topic :: Software Development",
   "Topic :: Scientific/Engineering",
   "Operating System :: POSIX",
-  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
 ]
 requires-python = ">=3.10"
 # `dependencies` / `optional-dependencies` are filled in by setup.py

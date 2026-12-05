@@ -196,3 +196,37 @@ try:
     _register_custom_kernels()
 except Exception:  # noqa: BLE001 - never break import
     pass
+
+
+# ---------------------------------------------------------------------------
+# optional dsfloat64 custom aclnn ops
+# The .so is not linked at build time.  Routes stay disabled unless the user
+# explicitly opts in and the library can be loaded, so source builds without
+# libascend_dsfloat64_ops.so keep working.
+# ---------------------------------------------------------------------------
+def _register_dsfloat64_ops() -> None:
+    if not os.environ.get('CUPY_ASCEND_DSFLOAT64_OPS'):
+        return
+    so_path = os.environ.get('CUPY_ASCEND_DSFLOAT64_OPS_SO', '')
+    if not so_path or not os.path.isfile(so_path):
+        import warnings
+        warnings.warn(
+            'dsfloat64 custom ops requested but CUPY_ASCEND_DSFLOAT64_OPS_SO '
+            'is unset or points to a missing file; dsfloat routes disabled',
+            RuntimeWarning)
+        return
+    import ctypes
+    import warnings
+    try:
+        ctypes.CDLL(
+            so_path, mode=ctypes.RTLD_LAZY | ctypes.RTLD_GLOBAL)
+        from cupy.backends.ascend.api import acl_utils
+        acl_utils.py_set_dsfloat64_ops_available(True)
+    except Exception as e:  # noqa: BLE001 - never break import
+        warnings.warn(f'dsfloat64 custom ops disabled: {e}', RuntimeWarning)
+
+
+try:
+    _register_dsfloat64_ops()
+except Exception:  # noqa: BLE001 - never break import
+    pass

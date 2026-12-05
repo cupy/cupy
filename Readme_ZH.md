@@ -83,10 +83,39 @@ export CUPY_ASCEND_FLOAT64_MODE=off     # 绝不静默丢精度
   请用 `cpu` 模式（精确，且按进程切换即可）；或者把 `float64` 数据留在 NumPy
   （CPU），只把 `float32` 热点路径放上 NPU。
 
+### dsfloat64 / dscomplex128
+
+`dsfloat64` 是 2×float32 分量展开 dtype，`dscomplex128` 是它的复数形式
+（4×float32 lane）。两者**没有单字母 typecode**，只能使用全名：
+
+```python
+import cupy
+
+x = cupy.asarray(cpu_double_array, dtype=cupy.dsfloat64)
+# 或：cpu_double_array.astype('dsfloat64').to_xpu()
+```
+
+精度约 14 位十进制（高于 `float32`、低于 `float64`），但动态范围仍是
+`float32` 的范围。这两个 dtype 是显式 dtype：当前版本**不会**把 `float64`
+数组自动转成 `dsfloat64`。其他文档中提到的 `auto` 模式指 AICPU 路径；其算子
+覆盖不完整，不支持的算子会直接报错，不等价于 dsfloat64 自动降档。
+
+dtype 定义始终可用。dsfloat 自定义算子是可选能力，默认关闭，因此没有
+`libascend_dsfloat64_ops.so` 的构建不受影响。需要时在运行时加载：
+
+```sh
+export CUPY_ASCEND_DSFLOAT64_OPS=1
+export CUPY_ASCEND_DSFLOAT64_OPS_SO=/path/to/libascend_dsfloat64_ops.so
+```
+
+so 缺失且使用 dsfloat 算子时，CuPy 抛出 `NotImplementedError`，不会静默退回
+`float32`。
+
 ## 支持矩阵
 
 **仅支持 Linux。** 只要 C++ 运行时足够新（`libstdc++`、glibc >= 2.27），任意 2022年之后Linux
-发行版都应可用；测试在 aarch64 Linux 上进行。
+发行版都应可用；测试在 aarch64 Linux 上进行。Windows **不支持**，因为 CANN
+（Ascend 运行时/编译器工具链）无法在 Windows 上运行。
 
 测试主要为910B卡, 950暂无资源,但是可以编译
 
@@ -211,6 +240,11 @@ assert np.allclose(cp.asnumpy(cp.asarray(x).sum()), x.sum(), rtol=1e-5); print('
 算子注册对账 → **L4** 真机数值运算。无 NPU 的机器只能到 **L3**，**L4 必须上 910B**。
 
 ## 项目现状
+
+> **成熟度：Beta（尚未达到生产可用）。** numpy-ascend 已可用于实际负载，并与 CuPy
+> API 高度兼容，但仍处于 beta 阶段：API 可能在版本间变化，并非所有算子/场景都已充分
+> 验证，部分边界情况（见“限制”）仍可能出现问题。目前**尚不属于**生产质量
+> （production quality）。
 
 ### API 覆盖率
 

@@ -47,6 +47,12 @@ cdef bint is_acl_ufunc_registered(str opname) except *
 # (py_enable_float64_to_float32) applies to the reduction channel as well.
 cdef bint ascend_float64_promote_enabled()
 
+# dsfloat64/dscomplex128 dtype-keyed routing. Cimported by the ufunc entry so
+# unsupported dtype/operator combinations fail before ufunc loop resolution.
+cdef bint has_dsfloat_io(object ins, object outs) except *
+cdef str dsfloat_route_opname(str opname, object ins, object outs) except *
+cdef bint dsfloat_ops_available() except *
+
 # Promote/demote tables, single source of truth (A.1). Cimported by
 # `cupy/_core/_ascend/_reduction.pyx`; return values are shared module state
 # and must be treated as read-only (copy before mutating, e.g. the reduction

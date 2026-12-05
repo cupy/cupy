@@ -101,10 +101,45 @@ export CUPY_ASCEND_FLOAT64_MODE=off     # never silently lose precision
   process; or keep `float64` data in NumPy and move only the `float32`-hot
   path to the NPU.
 
+### dsfloat64 / dscomplex128
+
+`dsfloat64` is a 2×float32 expanded-precision dtype, and `dscomplex128` is its
+complex form (4×float32 lanes). They have **no single-letter typecode**; use
+the full names only:
+
+```python
+import cupy
+
+x = cupy.asarray(cpu_double_array, dtype=cupy.dsfloat64)
+# or: cpu_double_array.astype('dsfloat64').to_xpu()
+```
+
+Precision is about 14 decimal digits (better than `float32`, lower than
+`float64`), but the dynamic range is still float32's range. These dtypes are
+explicit: this release does **not** automatically convert `float64` arrays to
+`dsfloat64`. The `auto` mode mentioned elsewhere means the AICPU path; its
+operator coverage is incomplete and unsupported cases fail loudly — it is not
+dsfloat64 auto-demotion.
+
+The dtype definitions are always available. Custom dsfloat operators are
+optional and disabled by default so builds without
+`libascend_dsfloat64_ops.so` are unaffected. To enable them, load the library
+at runtime:
+
+```sh
+export CUPY_ASCEND_DSFLOAT64_OPS=1
+export CUPY_ASCEND_DSFLOAT64_OPS_SO=/path/to/libascend_dsfloat64_ops.so
+```
+
+When the library is absent and a dsfloat operator is used, CuPy raises
+`NotImplementedError` instead of silently falling back to `float32`.
+
 ## Support Matrix
 
 **OS: Linux only.** Any Linux distribution since 2022 should work provided the C++
 runtime (`libstdc++`, glibc >= 2.27) is new enough; CI is done on aarch64 Linux.
+Windows is **not** supported, because CANN (the Ascend runtime/compiler toolkit)
+does not run on Windows.
 
 | CANN | x86_64 | aarch64 | Notes |
 |---|---|---|---|
@@ -244,6 +279,12 @@ Verification levels: **L1** Cython generates `.cpp` → **L2** links → **L3**
 A machine without an NPU can only reach **L3**; **L4 must run on a 910B**.
 
 ## Project Status
+
+> **Maturity: Beta (not production-ready).** numpy-ascend is usable for real
+> workloads and tracks the CuPy API closely, but it is **beta** software: the
+> API may change between releases, not every operator/scenario is fully
+> validated, and edge cases (see Limitations) can still surface. It is **not**
+> yet at production quality.
 
 ### API coverage
 

@@ -8,6 +8,8 @@ cdef bytes all_type_chars_b
 cdef bint check_supported_dtype(cnp.dtype dtype, bint error) except -1
 cpdef get_dtype(t)
 cpdef tuple get_dtype_with_itemsize(t, bint check_support)
+cpdef object resolve_dsdtype(str name)
+cpdef object get_dsdtype_name(dtype)
 cpdef int to_cuda_dtype(dtype, bint is_half_allowed=*) except -1
 
 cpdef void _raise_if_invalid_cast(

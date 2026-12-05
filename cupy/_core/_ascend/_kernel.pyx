@@ -15,7 +15,8 @@ from cupy.xpu cimport function
 from cupy.xpu cimport stream as stream_module
 from cupy._core cimport _carray
 from cupy._core cimport _scalar
-from cupy._core._dtype cimport get_dtype, _raise_if_invalid_cast
+from cupy._core._dtype cimport (
+    get_dtype, get_dsdtype_name, resolve_dsdtype, _raise_if_invalid_cast)
 from cupy._core._memory_range cimport may_share_bounds
 from cupy._core._scalar import get_typename as _get_typename
 from cupy._core cimport core
@@ -26,6 +27,8 @@ from cupy._core.core cimport _ndarray_base
 from cupy._core cimport internal
 from cupy.backends.backend.api cimport runtime
 from cupy.backends.ascend.api.acl_utils cimport launch_general_func
+from cupy.backends.ascend.api.acl_utils cimport (
+    dsfloat_ops_available, dsfloat_route_opname, has_dsfloat_io)
 from cupy._core._ascend import cpu_fallback as _cpu_f64
 # ASCEND: unsigned int and narrow int, bool cast
 _UINT_PROMOTE_CHARS = frozenset('BHILQbh?')
@@ -839,6 +842,11 @@ cdef class ufunc:
         cdef list broad_values
         cdef tuple core_in_dtypes, core_out_dtypes
         cdef shape_t shape
+        cdef str _dsroute
+        cdef str _dsdtype_name
+        cdef object _dsdtype_obj
+        cdef object _dsout
+        cdef object _dsarg
 
         out = kwargs.pop('out', None)
         where = kwargs.pop('_where', None)
@@ -956,6 +964,42 @@ cdef class ufunc:
         broad_values = in_args + where_args + given_out_args
         # _broadcast updates output shape
         internal._broadcast_core(broad_values, shape)
+
+        # dsfloat dtypes have no single-letter loop and must be routed before
+        # ufunc loop resolution.  Until the custom op so is loaded this fails
+        # loudly instead of silently demoting to float32.
+        if has_dsfloat_io(in_args, given_out_args):
+            _dsroute = dsfloat_route_opname(self.name, in_args, given_out_args)
+            if _dsroute is None:
+                raise NotImplementedError(
+                    f'{self.name}: no dsfloat64/dscomplex128 route registered')
+            if not dsfloat_ops_available():
+                raise NotImplementedError(
+                    f'{_dsroute}: custom dsfloat64 ops so is not loaded; set '
+                    'CUPY_ASCEND_DSFLOAT64_OPS=1 and '
+                    'CUPY_ASCEND_DSFLOAT64_OPS_SO to enable')
+            if self.nout != 1:
+                raise NotImplementedError(
+                    f'{self.name}: multi-output dsfloat ufuncs are not routed yet')
+            _dsdtype_name = None
+            for _dsarg in list(in_args) + list(given_out_args):
+                if isinstance(_dsarg, cupy.ndarray):
+                    _dsdtype_name = get_dsdtype_name(_dsarg.dtype)
+                    if _dsdtype_name is not None:
+                        break
+            _dsdtype_obj = resolve_dsdtype(_dsdtype_name)
+            if _dsdtype_obj is None:
+                raise NotImplementedError(
+                    f'{self.name}: cannot resolve dsfloat output dtype')
+            runtime._ensure_context()
+            if given_out_args:
+                _dsout = given_out_args[0]
+            else:
+                _dsout = cupy.empty(tuple(shape), dtype=_dsdtype_obj)
+            launch_general_func(
+                _dsroute, list(in_args), [_dsout], [], {},
+                _get_stream(None))
+            return _dsout
 
         op = self._ops.guess_routine(
             self.name, self._routine_cache, in_args, dtype,

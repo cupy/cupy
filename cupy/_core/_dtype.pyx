@@ -40,6 +40,47 @@ cdef dict _dtype_dict = {}
 cdef _dtype = numpy.dtype
 
 
+# -----------------------------------------------------------------------------
+# dsfloat64 / dscomplex128
+#
+# 这两个 dtype 没有单字母 typecode，也不扩展 NumPy 内置 typenum：底层用结构化
+# f32/void dtype 承载分量，靠 metadata 识别全名。派发层必须 name-first 路由，
+# 不能按 dtype.char 落入现有的 uint/float64 promote 表。
+# -----------------------------------------------------------------------------
+cdef dict _DSFLOAT_DTYPES = {}
+
+
+cdef void _init_dsfloat_dtypes():
+    _DSFLOAT_DTYPES['dsfloat64'] = _dtype(
+        [('hi', '<f4'), ('lo', '<f4')],
+        metadata={'dsdtype': 'dsfloat64', 'lanes': 2})
+    _DSFLOAT_DTYPES['dscomplex128'] = _dtype(
+        [('re_hi', '<f4'), ('re_lo', '<f4'),
+         ('im_hi', '<f4'), ('im_lo', '<f4')],
+        metadata={'dsdtype': 'dscomplex128', 'lanes': 4})
+
+
+_init_dsfloat_dtypes()
+
+dsfloat64 = _DSFLOAT_DTYPES['dsfloat64']
+dscomplex128 = _DSFLOAT_DTYPES['dscomplex128']
+
+
+cpdef object resolve_dsdtype(str name):
+    """Resolve a full dsfloat dtype name; return None for ordinary dtypes."""
+    if name is None:
+        return None
+    return _DSFLOAT_DTYPES.get(name)
+
+
+cpdef object get_dsdtype_name(dtype):
+    """Return 'dsfloat64'/'dscomplex128' for dsfloat dtypes, else None."""
+    cdef object meta = getattr(dtype, 'metadata', None)
+    if meta is None:
+        return None
+    return meta.get('dsdtype')
+
+
 cdef bint check_supported_dtype(cnp.dtype dtype, bint error) except -1:
     """ Returns true on success but otherwise raises an error. """
 
@@ -48,6 +89,9 @@ cdef bint check_supported_dtype(cnp.dtype dtype, bint error) except -1:
             return False
         raise ValueError(
             f'Unsupported dtype {dtype} with big-endian byte-order')
+
+    if get_dsdtype_name(dtype) is not None:
+        return True
 
     if dtype.type in all_type_chars_b:
         return True  # fast-path, these are always OK
@@ -94,6 +138,10 @@ cdef _init_dtype_dict():
     for i in {str(_dtype(i)) for i in all_type_chars}:
         dtype = _dtype(i)
         _dtype_dict[i] = (dtype, dtype.itemsize)
+    for name, dtype in _DSFLOAT_DTYPES.items():
+        item = (dtype, dtype.itemsize)
+        _dtype_dict[name] = item
+        _dtype_dict[dtype] = item
 
 
 _init_dtype_dict()

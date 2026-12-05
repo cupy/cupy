@@ -3,7 +3,15 @@
 > 检视对象：float64 → float32 降档机制（float32 / cpu 两模式）在
 > `_kernel.pyx`、`_reduction.pyx`、`acl_utils.pyx` promote 层的实现；
 > arange / creation / indexing / manipulation 上的段错误。
-> 环境约束：910B 无 float64 硬件吞吐，部分 aclnn op 不收 DOUBLE/COMPLEX128。
+> 环境约束：910B 无 float64 硬件吞吐，AICPU实现部分aclnn Ops, 部分 aclnn op 不收 DOUBLE, 尤其是COMPLEX128。
+> ASCEND950: 对于double在AICPU支持算子变多, 但依然是AICPU
+> Date: Sep 30, 2026
+> This doc will be outdated for dsfloat64 mode added
+
+## add dsfloat64 mode
+Dec 05 2026
+
+see docs/ascend/dsfloat64_integration.md
 
 ## 一、现状链路
 

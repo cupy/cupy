@@ -8,6 +8,7 @@ from cpython.mem cimport PyMem_Malloc, PyMem_Free
 from collections import namedtuple
 
 from cupy._core import _dtype
+from cupy._core._dtype cimport get_dsdtype_name
 from cupy._core.core import _ndarray_base
 from cupy._core._scalar cimport CScalar
 from libc.stdint cimport (
@@ -1329,12 +1330,27 @@ cdef aclError _scipy_fallback_host(str opname, sequence ins, sequence outs, intp
 
 
 cdef aclError launch_general_func_raw(str opname, sequence ins, sequence outs, list args, dict kwargs, intptr_t stream_ptr) except *:
+    cdef str _dsroute
     # NOTE: cupyx.scipy.sparse host-fallback
     if opname in _SCIPY_SPARSE_HOST_OPS:
         return _scipy_fallback_host(opname, ins, outs, stream_ptr)
 
     if opname.startswith("cupy_"):
         opname = ASCEND_OP_PREFIX + opname[5:]
+
+    # dsfloat dtype routes must be resolved before every char-based promote
+    # table; otherwise V8 dtypes can fall through to unrelated fallbacks.
+    if opname not in _DSFLOAT_ROUTED_TARGETS and has_dsfloat_io(ins, outs):
+        _dsroute = dsfloat_route_opname(opname, ins, outs)
+        if _dsroute is None:
+            raise NotImplementedError(
+                f'{opname}: no dsfloat64/dscomplex128 route registered')
+        if not dsfloat_ops_available():
+            raise NotImplementedError(
+                f'{_dsroute}: custom dsfloat64 ops so is not loaded; set '
+                'CUPY_ASCEND_DSFLOAT64_OPS=1 and '
+                'CUPY_ASCEND_DSFLOAT64_OPS_SO to enable')
+        return launch_general_func_raw(_dsroute, ins, outs, args, kwargs, stream_ptr)
 
     # CANN bitwise_not rejects bool (return all-True), route to logical op
     if (opname in ("ascend_bitwise_not", "ascend_invert") and ins
@@ -1493,6 +1509,63 @@ cdef vector[aclTensor*] _create_ops_vector(sequence ins, sequence outs) except *
 # spec: {'bin': str, 'entry': str, 'n_out': int, 'n_in': int, 'dtypes': tuple}
 # ---------------------------------------------------------------------------
 cdef dict _custom_kernel_specs = {}
+
+
+# ---------------------------------------------------------------------------
+# dsfloat64 / dscomplex128 dtype routing
+#
+# 表键是（归一化后的 ascend_<op>, dsfloat dtype 全名），值是独立注册的算子名。
+# 这里只保留“计划中的路由”；真实 wrapper 未注册前 availability 为 False，
+# 命中 dsfloat 操作数时响亮报错，不静默进入 uint/float64 promote 层。
+# ---------------------------------------------------------------------------
+cdef dict _DSDTYPE_OP_ROUTES = {
+    ('ascend_cos', 'dsfloat64'): 'ascend_cos_dsfloat64',
+    ('ascend_cos', 'dscomplex128'): 'ascend_cos_dscomplex128',
+}
+cdef object _DSFLOAT_ROUTED_TARGETS = frozenset(_DSDTYPE_OP_ROUTES.values())
+cdef bint _dsfloat64_ops_available = False
+
+
+cdef bint has_dsfloat_io(object ins, object outs) except *:
+    cdef object a
+    cdef object name
+    for a in list(ins) + list(outs):
+        if isinstance(a, _ndarray_base) and get_dsdtype_name(a.dtype) is not None:
+            return True
+    return False
+
+
+cdef str dsfloat_route_opname(str opname, object ins, object outs) except *:
+    cdef str bare = opname
+    cdef object a
+    cdef object name
+    if bare.startswith('cupy_'):
+        bare = ASCEND_OP_PREFIX + bare[5:]
+    for a in list(ins) + list(outs):
+        if isinstance(a, _ndarray_base):
+            name = get_dsdtype_name(a.dtype)
+            if name is not None:
+                return _DSDTYPE_OP_ROUTES.get((bare, name), None)
+    return None
+
+
+cdef bint dsfloat_ops_available() except *:
+    return _dsfloat64_ops_available
+
+
+def py_set_dsfloat64_ops_available(bint available=True):
+    """Enable planned dsfloat routes only after the custom op so is loaded."""
+    global _dsfloat64_ops_available
+    _dsfloat64_ops_available = available
+
+
+def py_dsfloat_ops_available():
+    return _dsfloat64_ops_available
+
+
+def py_list_dsfloat_routes() -> list:
+    return sorted(f'{op}:{dtype} -> {target}'
+                  for (op, dtype), target in _DSDTYPE_OP_ROUTES.items())
 
 
 def py_register_custom_kernel(str opname, str bin_path, str entry,
@@ -1736,6 +1809,20 @@ cdef aclError _launch_custom_ufunc(str opname, dict spec, sequence ins,
 
 
 cdef aclError launch_elementwise_func_raw(str opname, sequence ins, sequence outs, list args, dict kwargs, intptr_t stream_ptr) except *:
+    cdef str _dsroute
+    # dsfloat dtype routes must be resolved before the char-based promote
+    # table; the narrow-signature registry has no dsfloat loops.
+    if opname not in _DSFLOAT_ROUTED_TARGETS and has_dsfloat_io(ins, outs):
+        _dsroute = dsfloat_route_opname(opname, ins, outs)
+        if _dsroute is None:
+            raise NotImplementedError(
+                f'{opname}: no dsfloat64/dscomplex128 route registered')
+        if not dsfloat_ops_available():
+            raise NotImplementedError(
+                f'{_dsroute}: custom dsfloat64 ops so is not loaded; set '
+                'CUPY_ASCEND_DSFLOAT64_OPS=1 and '
+                'CUPY_ASCEND_DSFLOAT64_OPS_SO to enable')
+        return launch_general_func_raw(_dsroute, ins, outs, args, kwargs, stream_ptr)
     # 窄签名（elementwise）派发通道：UNARY/BINARY/SCALAR_BINARY/INPLACE/REVERSE
     # 等 typed 注册槽位。走这条通道的全部是 elementwise 形态的 ufunc（算术、
     # 逻辑、位运算、比较），调用链为 ElementwiseKernel.__call__ ->
