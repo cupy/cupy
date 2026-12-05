@@ -55,6 +55,16 @@ def test_major_version():
         assert 10 < major < 20
 
 
+def test_device_properties_uuid_luid_length():
+    # The values have a fixed size. They must not stop at a zero byte.
+    props = runtime.getDeviceProperties(0)
+    if 'uuid' in props:
+        assert isinstance(props['uuid'], bytes)
+        assert len(props['uuid']) == 16
+        assert isinstance(props['luid'], bytes)
+        assert len(props['luid']) == 8
+
+
 def test_pointer_get_memory_type():
     # Thin helper must stay in sync with pointerGetAttributes(...).type
     device_arr = cupy.empty(4, dtype=cupy.float32)
