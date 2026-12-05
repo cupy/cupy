@@ -7,8 +7,9 @@ cdef _ndarray_base _ndarray_real_setter(_ndarray_base self, value)
 cdef _ndarray_base _ndarray_imag_getter(_ndarray_base self)
 cdef _ndarray_base _ndarray_imag_setter(_ndarray_base self, value)
 cdef _ndarray_base _ndarray_prod(
-    _ndarray_base self, axis, dtype, out, keepdims)
-cdef _ndarray_base _ndarray_sum(_ndarray_base self, axis, dtype, out, keepdims)
+    _ndarray_base self, axis, dtype, out, keepdims, initial=*, where=*)
+cdef _ndarray_base _ndarray_sum(
+    _ndarray_base self, axis, dtype, out, keepdims, initial=*, where=*)
 cdef _ndarray_base _ndarray_cumsum(_ndarray_base self, axis, dtype, out)
 cdef _ndarray_base _ndarray_cumprod(_ndarray_base self, axis, dtype, out)
 cdef _ndarray_base _ndarray_clip(_ndarray_base self, a_min, a_max, out)

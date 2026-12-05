@@ -7,6 +7,7 @@ import pytest
 
 import cupy
 import cupy._core._accelerator as _acc
+import cupy.cuda.cutensor
 from cupy._core import _cub_reduction
 from cupy import testing
 
@@ -476,3 +477,462 @@ class TestCubReduction:
     def test_cub_max_empty_axis(self, xp, dtype, shape, order):
         a = testing.shaped_random(shape, xp, dtype, order=order)
         return a.max(axis=())
+
+
+_single_precision_rtol = {
+    numpy.float32: 1e-6, numpy.complex64: 1e-6, 'default': 1e-7}
+
+
+_where_initial_accelerators = [
+    ([], []),
+    (['cub'], []),
+    ([], ['cub']),
+    (['cutensor'], []),
+    (['cuda_compute'], []),
+    ([], ['cuda_compute']),
+]
+
+
+@pytest.fixture(params=_where_initial_accelerators,
+                ids=lambda p: f'routine={p[0]}-reduction={p[1]}')
+def accelerators(request):
+    routine, reduction = request.param
+    if 'cutensor' in routine and not cupy.cuda.cutensor.available:
+        pytest.skip('cuTENSOR is not available')
+    if 'cuda_compute' in routine + reduction:
+        from cupy._core import _cuda_compute_common
+        if _cuda_compute_common._get_cuda_compute() is None:
+            pytest.skip('cuda.compute is not available')
+    old_routine = _acc.get_routine_accelerators()
+    old_reduction = _acc.get_reduction_accelerators()
+    _acc.set_routine_accelerators(routine)
+    _acc.set_reduction_accelerators(reduction)
+    yield
+    _acc.set_routine_accelerators(old_routine)
+    _acc.set_reduction_accelerators(old_reduction)
+
+
+@pytest.mark.usefixtures('accelerators')
+@pytest.mark.thread_unsafe(reason='Accelerator mutation.')
+class TestReductionWhereInitial:
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @pytest.mark.parametrize('axis', [None, 0, 1, -1, (0, 2), (1, 2)])
+    @pytest.mark.parametrize('keepdims', [False, True])
+    @testing.for_all_dtypes(no_float16=True)
+    @testing.numpy_cupy_allclose(
+        contiguous_check=False, rtol=_single_precision_rtol)
+    def test_where_and_initial(self, xp, dtype, func, axis, keepdims):
+        a = testing.shaped_random((3, 4, 5), xp, dtype, scale=3, seed=0)
+        where = testing.shaped_random((3, 4, 5), xp, xp.bool_, seed=1)
+        return getattr(xp, func)(
+            a, axis=axis, keepdims=keepdims, where=where, initial=1)
+
+    @pytest.mark.parametrize('func', ['sum', 'prod'])
+    @pytest.mark.parametrize('axis', [None, 0, (0, 2)])
+    @testing.for_all_dtypes(no_float16=True)
+    @testing.numpy_cupy_allclose(
+        contiguous_check=False, rtol=_single_precision_rtol)
+    def test_where_with_identity(self, xp, dtype, func, axis):
+        a = testing.shaped_random((3, 4, 5), xp, dtype, scale=3, seed=2)
+        where = testing.shaped_random((3, 4, 5), xp, xp.bool_, seed=3)
+        return getattr(xp, func)(a, axis=axis, where=where)
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @pytest.mark.parametrize('axis', [None, 0, (1, 2)])
+    @testing.for_all_dtypes(no_float16=True)
+    @testing.numpy_cupy_allclose(
+        contiguous_check=False, rtol=_single_precision_rtol)
+    def test_initial(self, xp, dtype, func, axis):
+        a = testing.shaped_random((3, 4, 5), xp, dtype, scale=3, seed=4)
+        return getattr(xp, func)(a, axis=axis, initial=2)
+
+    @pytest.mark.parametrize('func', ['max', 'min'])
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_max_min_float16_and_bool(self, xp, dtype, func):
+        a = testing.shaped_random((4, 6), xp, dtype, scale=3, seed=5)
+        where = testing.shaped_random((4, 6), xp, xp.bool_, seed=6)
+        return getattr(xp, func)(a, axis=1, where=where, initial=True)
+
+    @pytest.mark.parametrize('func', ['max', 'min'])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_initial_on_empty(self, xp, func):
+        a = xp.empty((0, 3))
+        return getattr(xp, func)(a, axis=0, initial=-7)
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_where_on_empty(self, xp, func):
+        a = xp.empty((3, 0))
+        return getattr(xp, func)(
+            a, axis=1, where=xp.ones((3, 0), bool), initial=4)
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @pytest.mark.parametrize('where', [
+        True, False, None, numpy.True_, numpy.False_, 1, 0, 0.5,
+        numpy.float32(0), numpy.longdouble(1), numpy.timedelta64(0, 's')])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_scalar_where(self, xp, func, where):
+        a = testing.shaped_arange((3, 4), xp, xp.float64)
+        return getattr(xp, func)(a, axis=1, where=where, initial=3)
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @pytest.mark.parametrize('where', [True, False])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_0d_array_where(self, xp, func, where):
+        a = testing.shaped_arange((3, 4), xp, xp.float64)
+        return getattr(xp, func)(
+            a, axis=0, where=xp.array(where), initial=3)
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @pytest.mark.parametrize('where_shape', [(5,), (4, 1), (1, 4, 5), ()])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_where_broadcast(self, xp, func, where_shape):
+        a = testing.shaped_arange((3, 4, 5), xp, xp.float32)
+        where = testing.shaped_random(where_shape, xp, xp.bool_, seed=7)
+        return getattr(xp, func)(a, axis=(0, 2), where=where, initial=0)
+
+    @pytest.mark.parametrize('func', ['sum', 'max'])
+    @pytest.mark.parametrize('where_shape', [(3,), (2, 3, 4, 5), (4, 4, 5)])
+    def test_where_bad_shape(self, func, where_shape):
+        for xp in (numpy, cupy):
+            a = testing.shaped_arange((3, 4, 5), xp, xp.float32)
+            where = xp.ones(where_shape, bool)
+            with pytest.raises(ValueError):
+                getattr(xp, func)(a, axis=0, where=where, initial=0)
+
+    @pytest.mark.parametrize('func', ['sum', 'max', 'all'])
+    @testing.for_dtypes('bifdFD')
+    def test_where_not_bool(self, func, dtype):
+        for xp in (numpy, cupy):
+            a = testing.shaped_arange((3, 4), xp, xp.float32)
+            kwargs = {'initial': 0} if func == 'max' else {}
+            with pytest.raises(TypeError):
+                getattr(xp, func)(
+                    a, where=xp.ones((3, 4), dtype), **kwargs)
+
+    @pytest.mark.parametrize('func', ['sum', 'max'])
+    @pytest.mark.parametrize('where', [
+        numpy.ones((3, 4), bool), numpy.True_, 'x', object()])
+    def test_where_unsupported_type(self, func, where):
+        a = cupy.ones((3, 4))
+        if isinstance(where, numpy.bool_):
+            where = numpy.array(where)
+        with pytest.raises(TypeError, match='Unsupported type'):
+            getattr(cupy, func)(a, where=where)
+
+    @pytest.mark.parametrize('func', ['max', 'min'])
+    @pytest.mark.parametrize('where', [
+        'mask', False, numpy.True_, None])
+    def test_where_requires_initial(self, func, where):
+        for xp in (numpy, cupy):
+            a = testing.shaped_arange((3, 4), xp, xp.float32)
+            mask = a > 2 if isinstance(where, str) else where
+            with pytest.raises(ValueError, match="'initial'"):
+                getattr(xp, func)(a, axis=1, where=mask)
+
+    @pytest.mark.parametrize('func', ['max', 'min'])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_where_true_does_not_require_initial(self, xp, func):
+        a = testing.shaped_arange((3, 4), xp, xp.float32)
+        return getattr(xp, func)(a, axis=1, where=True)
+
+    @pytest.mark.parametrize('func, dtype, initial', [
+        ('sum', numpy.int8, 300),
+        ('sum', numpy.bool_, 5),
+        ('sum', numpy.int64, 0.5),
+        ('prod', numpy.int16, 1000),
+        ('max', numpy.int64, 0.5),
+        ('max', numpy.bool_, True),
+        ('min', numpy.complex128, 0j),
+        ('max', numpy.float64, numpy.nan),
+        ('min', numpy.float32, numpy.inf),
+    ])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_initial_casting(self, xp, func, dtype, initial):
+        a = testing.shaped_arange((2, 3), xp, dtype)
+        return getattr(xp, func)(a, initial=initial)
+
+    @pytest.mark.parametrize('func, dtype, initial, error', [
+        ('min', numpy.uint8, -1, OverflowError),
+        ('sum', numpy.float64, 1j, TypeError),
+        ('max', numpy.float64, 'x', ValueError),
+        ('max', numpy.int8, numpy.int64(300), OverflowError),
+        ('max', numpy.int8, numpy.float64(1e300), OverflowError),
+    ])
+    @pytest.mark.parametrize('shape', [(2, 3), (0, 3)])
+    def test_initial_invalid(self, func, dtype, initial, error, shape):
+        for xp in (numpy, cupy):
+            a = xp.zeros(shape, dtype)
+            with pytest.raises(error):
+                getattr(xp, func)(a, axis=1, initial=initial)
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_out(self, xp, func):
+        a = testing.shaped_arange((4, 5), xp, xp.float64)
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=8)
+        out = xp.full(4, -9.0)
+        ret = getattr(xp, func)(a, axis=1, out=out, where=where, initial=2)
+        assert ret is out
+        return out
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @testing.for_dtypes('if')
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_0d_array_initial(self, xp, func, dtype):
+        a = testing.shaped_arange((4, 5), xp, dtype)
+        return getattr(xp, func)(a, axis=1, initial=xp.array(7, dtype))
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @pytest.mark.parametrize('order', ['C', 'F'])
+    @testing.numpy_cupy_allclose(rtol=1e-6)
+    def test_out_view(self, xp, func, order):
+        if order == 'C':
+            shape, axis = (3, 4, 50000), 2
+        else:
+            shape, axis = (50000, 3, 4), 0
+        a = testing.shaped_random(
+            shape, xp, xp.float64, scale=1, order=order, seed=24)
+        a = xp.asarray(1 + (a - 0.5) * 1e-3, order=order)
+        where = testing.shaped_random(shape, xp, xp.bool_, seed=25)
+        buf = xp.zeros((3, 8))
+        out = buf[:, ::2]
+        ret = getattr(xp, func)(a, axis=axis, out=out, where=where, initial=1)
+        assert ret is out
+        assert out.strides == (buf.strides[0], 2 * buf.itemsize)
+        return buf
+
+    @pytest.mark.parametrize('func', ['sum', 'prod'])
+    @testing.for_dtypes('if')
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_dtype(self, xp, func, dtype):
+        a = testing.shaped_arange((4, 5), xp, xp.int8)
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=9)
+        return getattr(xp, func)(
+            a, axis=0, dtype=dtype, where=where, initial=3)
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_noncontiguous(self, xp, func):
+        a = testing.shaped_random((6, 8, 10), xp, xp.float64, seed=10)
+        a = a[::2, ::-1, 1::3].transpose(2, 0, 1)
+        where = testing.shaped_random((8, 6), xp, xp.bool_, seed=11).T[:3]
+        return getattr(xp, func)(a, axis=(0, 1), where=where, initial=0.5)
+
+    @pytest.mark.parametrize('func, initial', [
+        ('sum', 2), ('prod', 2), ('max', 0.5), ('min', 0.5)])
+    @pytest.mark.parametrize('order', ['C', 'F'])
+    @testing.numpy_cupy_allclose(contiguous_check=False, rtol=1e-6)
+    def test_large(self, xp, func, initial, order):
+        a = testing.shaped_random(
+            (3, 200000), xp, xp.float64, order=order, seed=12)
+        where = testing.shaped_random(
+            (3, 200000), xp, xp.bool_, order=order, seed=13)
+        if func == 'prod':
+            # Keep the product of 100000 elements finite and non-zero.
+            a = xp.asarray(1 + (a - 0.5) * 1e-3, order=order)
+        return getattr(xp, func)(a, axis=1, where=where, initial=initial)
+
+    @pytest.mark.parametrize('func, initial', [
+        ('sum', 1000), ('prod', 2), ('max', 7), ('min', -7)])
+    @pytest.mark.parametrize('axis', [None, 1])
+    @pytest.mark.parametrize('order', ['C', 'F'])
+    @testing.numpy_cupy_allclose(contiguous_check=False, rtol=1e-6)
+    def test_initial_large(self, xp, func, initial, axis, order):
+        a = testing.shaped_random(
+            (3, 200000), xp, xp.float64, order=order, seed=20)
+        if func == 'prod':
+            a = xp.ones_like(a, order=order)
+        return getattr(xp, func)(a, axis=axis, initial=initial)
+
+    @pytest.mark.parametrize('func', ['sum', 'max'])
+    @pytest.mark.parametrize('axis', [None, 1])
+    @pytest.mark.parametrize('order', ['C', 'F'])
+    @pytest.mark.parametrize('where_kind', ['broadcast', 'other_order'])
+    @testing.numpy_cupy_allclose(contiguous_check=False, rtol=1e-6)
+    def test_large_mask_layout(self, xp, func, axis, order, where_kind):
+        a = testing.shaped_random(
+            (3, 200000), xp, xp.float64, order=order, seed=21)
+        if where_kind == 'broadcast':
+            where = testing.shaped_random((200000,), xp, xp.bool_, seed=22)
+        else:
+            where = testing.shaped_random(
+                (3, 200000), xp, xp.bool_, order='F' if order == 'C' else 'C',
+                seed=23)
+        return getattr(xp, func)(a, axis=axis, where=where, initial=0)
+
+    @pytest.mark.parametrize('func', ['max', 'min'])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_nan_masked(self, xp, func):
+        a = testing.shaped_arange((3, 4), xp, xp.float64)
+        a[1, 2] = xp.nan
+        where = xp.ones((3, 4), bool)
+        where[1, 2] = False
+        return getattr(xp, func)(a, axis=1, where=where, initial=-1)
+
+    @pytest.mark.parametrize('func', ['max', 'min'])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_nan_unmasked(self, xp, func):
+        a = testing.shaped_arange((3, 4), xp, xp.float64)
+        a[1, 2] = xp.nan
+        where = testing.shaped_random((3, 4), xp, xp.bool_, seed=14)
+        where[1, 2] = True
+        return getattr(xp, func)(a, axis=1, where=where, initial=-1)
+
+    @pytest.mark.parametrize('func', ['all', 'any'])
+    @pytest.mark.parametrize('axis', [None, 0, 1])
+    @pytest.mark.parametrize('where', ['mask', True, False])
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_array_equal()
+    def test_all_any(self, xp, dtype, func, axis, where):
+        a = testing.shaped_random((4, 5), xp, dtype, scale=2, seed=15)
+        if where == 'mask':
+            where = testing.shaped_random((4, 5), xp, xp.bool_, seed=16)
+        return getattr(xp, func)(a, axis=axis, where=where)
+
+    @pytest.mark.parametrize('func, value', [('all', 1), ('any', 0)])
+    @pytest.mark.parametrize('axis', [None, 1])
+    @pytest.mark.parametrize('order', ['C', 'F'])
+    @testing.numpy_cupy_array_equal()
+    def test_all_any_large(self, xp, func, value, axis, order):
+        a = xp.full((3, 200000), value, xp.float32, order=order)
+        a[:, ::1000] = 1 - value
+        where = xp.ones(a.shape, bool)
+        where[:, ::1000] = False
+        where[1, 5000] = True
+        return getattr(xp, func)(a, axis=axis, where=where)
+
+    @pytest.mark.parametrize('func', ['all', 'any'])
+    @testing.numpy_cupy_array_equal()
+    def test_where_overlaps_out(self, xp, func):
+        buf = testing.shaped_random((3, 4), xp, xp.bool_, seed=17)
+        getattr(xp, func)(buf, axis=0, out=buf[0], where=buf)
+        return buf
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'max', 'min'])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_method(self, xp, func):
+        a = testing.shaped_arange((4, 5), xp, xp.float64)
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=18)
+        return getattr(a, func)(axis=0, where=where, initial=1)
+
+    @pytest.mark.parametrize('func', ['add', 'multiply'])
+    @testing.numpy_cupy_allclose(contiguous_check=False)
+    def test_ufunc_reduce(self, xp, func):
+        a = testing.shaped_arange((4, 5), xp, xp.float64)
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=19)
+        return getattr(xp, func).reduce(a, axis=1, where=where, initial=2)
+
+
+class TestReductionWhereInitialDispatch:
+
+    @pytest.mark.skipif(
+        not cupy.cuda.cub.available, reason='The CUB routine is not enabled')
+    @pytest.mark.thread_unsafe(
+        reason='AssertFunctionIsCalled and accelerator mutation.')
+    @pytest.mark.parametrize('kwargs', [
+        {'where': 'mask'},
+        {'initial': 1.0},
+        {'where': 'mask', 'initial': 1.0},
+    ])
+    def test_cub_block_reduction_is_used(self, kwargs):
+        old_routine = _acc.get_routine_accelerators()
+        old_reduction = _acc.get_reduction_accelerators()
+        _acc.set_routine_accelerators([])
+        _acc.set_reduction_accelerators(['cub'])
+        try:
+            a = testing.shaped_random(
+                (10, _cub_reduction._CUB_REDUCE_SIZE_THRESHOLD), cupy)
+            kw = dict(kwargs)
+            if kw.get('where') == 'mask':
+                kw['where'] = a > 0.5
+            func_name = ('cupy._core._cub_reduction.'
+                         '_SimpleCubReductionKernel_get_cached_function')
+            func = _cub_reduction._SimpleCubReductionKernel_get_cached_function
+            with testing.AssertFunctionIsCalled(
+                    func_name, wraps=func, times_called=2):
+                a.sum(**kw)
+            with testing.AssertFunctionIsCalled(
+                    func_name, wraps=func, times_called=1):
+                a.sum(axis=1, **kw)
+        finally:
+            _acc.set_routine_accelerators(old_routine)
+            _acc.set_reduction_accelerators(old_reduction)
+
+    def test_array_like_without_keywords(self):
+        class A:
+            def sum(self, axis, dtype, out, keepdims):
+                return 'sum'
+
+            def prod(self, axis, dtype, out, keepdims):
+                return 'prod'
+
+            def max(self, axis=None, out=None, keepdims=False):
+                return 'max'
+
+            def min(self, axis=None, out=None, keepdims=False):
+                return 'min'
+
+        a = A()
+        assert cupy.sum(a, axis=0) == 'sum'
+        assert cupy.prod(a, axis=0) == 'prod'
+        assert cupy.amax(a, axis=0) == 'max'
+        assert cupy.amin(a, axis=0) == 'min'
+        assert cupy.add.reduce(a) == 'sum'
+        assert cupy.multiply.reduce(a) == 'prod'
+
+    def test_subclass_with_old_signature(self):
+        class A(cupy.ndarray):
+            def sum(self, axis=None, dtype=None, out=None, keepdims=False):
+                return cupy.array(-1.0)
+
+            def min(self, axis=None, out=None, keepdims=False):
+                return cupy.array(-1)
+
+        assert cupy.ones((3, 3)).view(A).trace() == -1
+        reps = cupy.ones(3, numpy.intp).view(A)
+        with pytest.raises(ValueError, match='should not be negative'):
+            cupy.repeat(cupy.ones(3), reps)
+
+    @pytest.mark.parametrize('func', ['sum', 'prod', 'amax', 'amin'])
+    def test_numpy_array_input(self, func):
+        a = numpy.arange(6.0).reshape(2, 3)
+        numpy.testing.assert_array_equal(
+            getattr(cupy, func)(a, axis=0), getattr(numpy, func)(a, axis=0))
+        if func in ('sum', 'prod'):
+            empty = numpy.empty(0)
+            assert getattr(cupy, func)(empty) == getattr(numpy, func)(empty)
+
+    def test_override_receives_only_given_arguments(self):
+        calls = []
+
+        class A:
+            def __cupy_override_reduction_kernel__(self, *args, **kwargs):
+                calls.append((args[1:], kwargs))
+                return 0
+
+        from cupy._core import _routines_math
+        kernel = _routines_math.sum_auto_dtype
+        kernel(A(), 0)
+        kernel(A(), 0, initial=1)
+        kernel(A(), 0, where=False)
+        kernel(A(), 0, where=True, initial=None)
+        assert [kw for _, kw in calls] == [
+            {}, {'initial': 1}, {'where': False}, {}]
+
+    @pytest.mark.parametrize('func, kwargs', [
+        ('sum', {'initial': 1}),
+        ('prod', {'where': True, 'initial': 2}),
+        ('amax', {'where': False, 'initial': 0}),
+        ('amin', {'initial': 0}),
+        ('all', {'where': False}),
+        ('any', {'where': False}),
+    ])
+    def test_fusion_rejects(self, func, kwargs):
+        @cupy.fuse()
+        def f(x):
+            return getattr(cupy, func)(x, **kwargs)
+        with pytest.raises(NotImplementedError):
+            f(cupy.ones(3))

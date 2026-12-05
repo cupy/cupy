@@ -5,12 +5,14 @@ import warnings
 import numpy
 
 import cupy
+from cupy import _util
 from cupy._core import _routines_math as _math
 from cupy._core import _fusion_thread_local
 from cupy._core import internal
 
 
-def sum(a, axis=None, dtype=None, out=None, keepdims=False):
+def sum(a, axis=None, dtype=None, out=None, keepdims=False, initial=None,
+        where=True):
     """Returns the sum of an array along given axes.
 
     Args:
@@ -20,6 +22,8 @@ def sum(a, axis=None, dtype=None, out=None, keepdims=False):
         out (cupy.ndarray): Output array.
         keepdims (bool): If ``True``, the specified axes are remained as axes
             of length one.
+        initial (scalar): Starting value for the sum.
+        where (cupy.ndarray of bools): Elements to include in the sum.
 
     Returns:
         cupy.ndarray: The result array.
@@ -31,6 +35,10 @@ def sum(a, axis=None, dtype=None, out=None, keepdims=False):
         if keepdims:
             raise NotImplementedError(
                 'cupy.sum does not support `keepdims` in fusion yet.')
+        if initial is not None or where is not True:
+            raise NotImplementedError(
+                'cupy.sum does not support `initial` and `where` in fusion '
+                'yet.')
         if dtype is None:
             func = _math.sum_auto_dtype
         else:
@@ -39,10 +47,12 @@ def sum(a, axis=None, dtype=None, out=None, keepdims=False):
             func, a, axis=axis, dtype=dtype, out=out)
 
     # TODO(okuta): check type
-    return a.sum(axis, dtype, out, keepdims)
+    return a.sum(axis, dtype, out, keepdims,
+                 **_util._reduction_kwargs(initial, where))
 
 
-def prod(a, axis=None, dtype=None, out=None, keepdims=False):
+def prod(a, axis=None, dtype=None, out=None, keepdims=False, initial=None,
+         where=True):
     """Returns the product of an array along given axes.
 
     Args:
@@ -52,6 +62,8 @@ def prod(a, axis=None, dtype=None, out=None, keepdims=False):
         out (cupy.ndarray): Output array.
         keepdims (bool): If ``True``, the specified axes are remained as axes
             of length one.
+        initial (scalar): Starting value for the product.
+        where (cupy.ndarray of bools): Elements to include in the product.
 
     Returns:
         cupy.ndarray: The result array.
@@ -63,6 +75,10 @@ def prod(a, axis=None, dtype=None, out=None, keepdims=False):
         if keepdims:
             raise NotImplementedError(
                 'cupy.prod does not support `keepdims` in fusion yet.')
+        if initial is not None or where is not True:
+            raise NotImplementedError(
+                'cupy.prod does not support `initial` and `where` in fusion '
+                'yet.')
         if dtype is None:
             func = _math._prod_auto_dtype
         else:
@@ -71,7 +87,8 @@ def prod(a, axis=None, dtype=None, out=None, keepdims=False):
             func, a, axis=axis, dtype=dtype, out=out)
 
     # TODO(okuta): check type
-    return a.prod(axis, dtype, out, keepdims)
+    return a.prod(axis, dtype, out, keepdims,
+                  **_util._reduction_kwargs(initial, where))
 
 
 def nansum(a, axis=None, dtype=None, out=None, keepdims=False):
