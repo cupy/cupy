@@ -80,8 +80,7 @@ cdef intptr_t get_current_stream_ptr() except? -1:
     Returns:
         intptr_t: The current CUDA stream pointer.
     """
-    tls = _ThreadLocal.get()
-    return <intptr_t>tls.get_current_stream_ptr()
+    return backends_stream.get_current_stream_ptr()
 
 
 cpdef get_current_stream(int device_id=-1):
