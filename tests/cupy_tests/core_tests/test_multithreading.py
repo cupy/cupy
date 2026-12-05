@@ -108,6 +108,7 @@ def test_ufunc_kernel_cache():
 
 
 @pytest.mark.slow
+@pytest.mark.timeout(600)
 # NOTE: With clean=False, this test can OOM, since the cycles may not
 # be cleaned up sufficiently in the `gc.collect()` we do on OOM.
 @pytest.mark.parametrize("clean", [True, False])
