@@ -573,6 +573,134 @@ def test_stability(multi_row, descending, dtype):
         _expected(host, descending).view(numpy.uint8))
 
 
+def _row_batch_case(shape, dtype, descending):
+    dtype = numpy.dtype(dtype)
+    host = numpy.random.default_rng(71).integers(-3, 4, shape).astype(dtype)
+    if dtype.kind == 'b':
+        raw = numpy.resize(numpy.array([0, 2, 1, 255], numpy.uint8), shape)
+        host = raw.view(numpy.bool_)
+        logical = raw != 0
+        indices = numpy.argsort(
+            ~logical if descending else logical, axis=-1, kind='stable')
+        expected = numpy.take_along_axis(raw, indices, axis=-1)
+    else:
+        if dtype.kind in 'fc' or dtype.name == 'bfloat16':
+            component_dtype = host.real.dtype
+            patterns = {
+                2: [0, 0x8000, 0x3c00, 0x7e01, 0xfe02],
+                4: [0, 0x80000000, 0x3f800000, 0x7fc00001, 0xffc00002],
+                8: [0, 0x8000000000000000, 0x3ff0000000000000,
+                    0x7ff8000000000001, 0xfff8000000000002],
+            }[component_dtype.itemsize]
+            if dtype.name == 'bfloat16':
+                patterns = [0, 0x8000, 0x3f80, 0x7fc1, 0xffc2]
+            bits = numpy.array(
+                patterns, dtype=f'uint{component_dtype.itemsize * 8}')
+            components = numpy.resize(bits.view(component_dtype), shape)
+            if dtype.kind == 'c':
+                host.real = components
+                host.imag = numpy.roll(components, 2, axis=-1)
+            else:
+                host = components
+        expected = _expected(host, descending).view(numpy.uint8)
+    return host, expected
+
+
+@pytest.mark.thread_unsafe(reason='Mocks global sorting helpers.')
+@pytest.mark.parametrize('shape,batch_counts', [
+    ((5, 7), [14, 14, 7]),
+    ((2, 3, 7), [14, 14, 14]),
+    ((3, 19), [19, 19, 19]),
+    ((1, 19), [19]),
+])
+@pytest.mark.parametrize('dtype', sorted(compute_sort._SUPPORTED_DTYPES))
+@pytest.mark.parametrize('descending', [False, True])
+def test_sort_row_batches(shape, batch_counts, dtype, descending):
+    host, expected = _row_batch_case(shape, dtype, descending)
+    with cupy.cuda.Stream(non_blocking=True):
+        a = cupy.asarray(host)
+        with (
+            mock.patch.object(compute_sort, '_SORT_BATCH_SIZE', 16),
+            mock.patch.object(compute_sort, '_run_merge_sort',
+                              wraps=compute_sort._run_merge_sort) as merge,
+            mock.patch.object(compute_sort, '_sort_radix_1d',
+                              wraps=compute_sort._sort_radix_1d) as radix,
+        ):
+            result = compute_sort.cuda_compute_sort(a, descending)
+        assert result is not a
+        assert result.shape == a.shape
+        assert result.dtype == dtype
+        actual_counts = [call.args[6] for call in merge.call_args_list]
+        actual_counts += [call.args[1].size for call in radix.call_args_list]
+        assert sorted(actual_counts) == sorted(batch_counts)
+        assert all(call.args[4].size <= max(batch_counts)
+                   for call in merge.call_args_list)
+        numpy.testing.assert_array_equal(
+            cupy.asnumpy(result).view(numpy.uint8), expected)
+        numpy.testing.assert_array_equal(
+            cupy.asnumpy(a).view(numpy.uint8), host.view(numpy.uint8))
+
+
+@pytest.mark.thread_unsafe(reason='Mocks global sorting helpers.')
+@pytest.mark.parametrize('dtype', [
+    dtype for dtype in sorted(compute_sort._SUPPORTED_DTYPES)
+    if numpy.dtype(dtype).kind in 'iuf' or dtype == 'bfloat16'
+])
+@pytest.mark.parametrize('descending', [False, True])
+@pytest.mark.parametrize('algorithm', ['auto', 'merge'])
+def test_single_row_batch_dispatch(dtype, descending, algorithm):
+    # Long rows put equivalent signed zeros/NaN encodings in different tiles.
+    # No packed row keys should be allocated when every batch has one row.
+    host, expected = _row_batch_case((3, 10007), dtype, descending)
+    with cupy.cuda.Stream(non_blocking=True):
+        a = cupy.asarray(host)
+        with (
+            mock.patch.object(compute_sort, '_SORT_BATCH_SIZE', 10007),
+            mock.patch.object(compute_sort, '_KeyBuffer',
+                              side_effect=AssertionError('Row keys')),
+            mock.patch.object(compute_sort, '_run_merge_sort',
+                              wraps=compute_sort._run_merge_sort) as merge,
+            mock.patch.object(compute_sort, '_sort_radix_1d',
+                              wraps=compute_sort._sort_radix_1d) as radix,
+        ):
+            result = compute_sort.cuda_compute_sort(
+                a, descending, algorithm=algorithm)
+        use_radix = algorithm == 'auto' and numpy.dtype(dtype).kind in 'iu'
+        assert radix.call_count == (3 if use_radix else 0)
+        assert merge.call_count == (0 if use_radix else 3)
+        for call in merge.call_args_list:
+            assert call.args[1] == 'merge_sort_1d'
+            assert call.args[3].dtype.names is None
+        assert result.shape == a.shape
+        assert result.dtype == a.dtype
+        numpy.testing.assert_array_equal(
+            cupy.asnumpy(result).view(numpy.uint8), expected)
+        numpy.testing.assert_array_equal(
+            cupy.asnumpy(a).view(numpy.uint8), host.view(numpy.uint8))
+
+
+@pytest.mark.thread_unsafe(reason='Mocks the global merge-sort runner.')
+@pytest.mark.parametrize('shape,return_indices', [
+    ((35,), False), ((5, 7), True),
+])
+def test_sort_batch_limit_scope(shape, return_indices):
+    host = numpy.arange(35, dtype=numpy.int64)[::-1].copy().reshape(shape)
+    a = cupy.asarray(host)
+    sort = (compute_sort.cuda_compute_argsort if return_indices
+            else compute_sort.cuda_compute_sort)
+    with (
+        mock.patch.object(compute_sort, '_SORT_BATCH_SIZE', 16),
+        mock.patch.object(compute_sort, '_run_merge_sort',
+                          wraps=compute_sort._run_merge_sort) as merge,
+    ):
+        result = sort(a, algorithm='merge')
+    merge.assert_called_once()
+    assert merge.call_args.args[6] == 35
+    expected = (numpy.argsort(host, axis=-1, kind='stable') if return_indices
+                else numpy.sort(host, axis=-1, kind='stable'))
+    numpy.testing.assert_array_equal(cupy.asnumpy(result), expected)
+
+
 @pytest.mark.thread_unsafe(reason='Mocks the global merge-sort runner.')
 @pytest.mark.parametrize('misalign', ['none', 'input', 'output'])
 @pytest.mark.parametrize('algorithm', ['auto', 'merge'])
@@ -717,8 +845,8 @@ def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
         try:
             # Same ndim family and dtype: different row widths must reuse the
             # algorithm, since width is runtime state. 1-D has its own family.
-            shapes = [(17,), (29,), (17,), (2, 17), (1, 34),
-                      (3, 29), (2, 17)]
+            shapes = [(17,), (29,), (17,), (2, 7), (5, 7),
+                      (2, 17), (1, 34), (3, 29), (2, 17)]
             if operation == 'lexsort':
                 shapes = [(2, 17), (3, 17), (3, 29), (2, 17)]
             for shape in shapes:
@@ -750,7 +878,10 @@ def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
         if errors:
             raise errors[0]
 
-    with mock.patch('cupy.cuda.compiler._kernel_cache_backend', backend):
+    with (
+        mock.patch('cupy.cuda.compiler._kernel_cache_backend', backend),
+        mock.patch.object(compute_sort, '_SORT_BATCH_SIZE', 32),
+    ):
         with (
             mock.patch.object(
                 compute, 'make_merge_sort',
@@ -764,8 +895,12 @@ def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
         ):
             in_new_thread()
             uses_radix = operation != 'lexsort' and dtype != 'complex64'
-            assert build.call_count == (
-                1 if uses_radix or operation == 'lexsort' else 2)
+            uses_1d_merge = dtype == 'complex64' or (
+                operation == 'sort' and
+                (numpy.dtype(dtype).kind == 'f' or dtype == 'bfloat16'))
+            expected_merges = 1 if operation == 'lexsort' else (
+                1 + int(uses_1d_merge))
+            assert build.call_count == expected_merges
             assert radix_build.call_count == int(uses_radix)
             transform_build.assert_not_called()
             if uses_radix:
@@ -787,6 +922,8 @@ def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
             family_1d = (f'radix_{operation}' if uses_radix else family)
             assert len(list(tmp_path.glob(f'*.cc_{family_1d}_1d'))) == 1
             assert len(list(tmp_path.glob(f'*.cc_{family}_nd'))) == 1
+            if uses_radix and uses_1d_merge:
+                assert len(list(tmp_path.glob(f'*.cc_{family}_1d'))) == 1
         with (
             mock.patch.object(
                 compute, 'make_merge_sort',

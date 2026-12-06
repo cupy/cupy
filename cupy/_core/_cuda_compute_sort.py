@@ -11,6 +11,10 @@ the preservation of signed zeros and NaN payloads.
 
 Aligned 1D complex64 keys are transported as uint64, with their original
 NaN-aware complex ordering. This avoids byte-wise opaque-key code generation.
+Multidimensional value sorts batch complete rows, targeting at most 2**22
+elements per batch, with at least one row per batch, as in the Thrust path.
+Single-row integer and real floating-point batches use 1D sorting: auto
+integers use radix sort; floats and explicit merge requests use merge sort.
 
 The internal entry points also accept explicit algorithms for benchmarks.
 See cuda_compute_sort for the available algorithms and their ordering.
@@ -41,6 +45,7 @@ _SORT_TYPES = {
 }
 
 _INDEX_DTYPE = numpy.dtype(numpy.intp)
+_SORT_BATCH_SIZE = 1 << 22
 _FLOAT_INFINITY_BITS = {
     'bfloat16': 0x7f80,
     'float16': 0x7c00,
@@ -505,6 +510,25 @@ def _copy_key_values(keys_out, result):
         result.reshape(-1)[...] = values
 
 
+def _sort_row(a, result, descending, algorithm):
+    """Sort one row into its final output buffer, preserving the input."""
+    if algorithm == 'auto' and a.dtype.kind in 'iu':
+        # Give radix sort writable output storage instead of the source row.
+        core.elementwise_copy(a, result)
+        sorted_row = _sort(
+            result, descending, return_indices=False, overwrite_input=True)
+    else:
+        # The 1D floating-point auto path can distinguish equivalent zeros
+        # and NaN encodings. Keep the stable multidimensional merge order.
+        sorted_row = _sort(
+            a, descending, return_indices=False, algorithm='merge')
+    if sorted_row is None:
+        return None
+    if sorted_row is not result:
+        core.elementwise_copy(sorted_row, result)
+    return result
+
+
 def _sort(a, descending, *, return_indices, algorithm='auto',
           overwrite_input=False):
     """Shared last-axis implementation for sort and argsort."""
@@ -548,6 +572,22 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
             return (cupy.zeros(a.shape, dtype=numpy.intp)
                     if return_indices else a.copy())
         multi_row = a.ndim > 1
+        single_row_1d = dtype.kind in 'iuf' or dtype_name == 'bfloat16'
+        if multi_row and not return_indices:
+            width = a.shape[-1]
+            rows_per_batch = max(_SORT_BATCH_SIZE // width, 1)
+            if single_row_1d and (rows_per_batch == 1 or a.size == width):
+                # No composite row keys or row-ID operators are needed.
+                result = cupy.empty_like(a)
+                flat_input = a.reshape(-1)
+                flat_result = result.reshape(-1)
+                for start in range(0, a.size, width):
+                    stop = start + width
+                    if _sort_row(flat_input[start:stop],
+                                 flat_result[start:stop],
+                                 descending, algorithm) is None:
+                        return None
+                return result
         if algorithm in radix_algorithms:
             return _sort_radix_1d(
                 compute, a, bool(descending), return_indices,
@@ -574,11 +614,15 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
             row_ids = compute.TransformIterator(
                 compute.CountingIterator(numpy.intp(0)), row_op,
                 value_type=index_type)
-            keys_in = compute.ZipIterator(row_ids, a.reshape(-1))
+            batch_size = a.size
+            if not return_indices:
+                batch_size = min(a.size, rows_per_batch * width)
+            flat_input = a.reshape(-1)
+            keys_in = compute.ZipIterator(row_ids, flat_input[:batch_size])
             # Merge passes read output keys, so use packed storage with
             # the zip's layout instead of an output iterator proxy.
             assert keys_in.value_type.dtype.itemsize == layout.itemsize
-            keys_out = _KeyBuffer(a.size, layout)
+            keys_out = _KeyBuffer(batch_size, layout)
         else:
             keys_in = a
             if native_complex64:
@@ -606,13 +650,28 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
         operation = 'merge_argsort' if return_indices else 'merge_sort'
         family = operation + ('_nd' if multi_row else '_1d')
         key = (a.dtype if multi_row else keys_in.dtype, source)
-        _run_merge_sort(
-            compute, family, key, keys_in, keys_out, comparator, a.size,
-            values_in=values_in, values_out=values_out)
         if multi_row and not return_indices:
-            # Carry values only in the keys during sorting, then extract
-            # once instead of moving a duplicate payload in every pass.
-            _copy_key_values(keys_out, result)
+            # Reset row IDs for each independent batch. Reuse the packed-key
+            # buffer, including for a final batch with fewer complete rows.
+            # Extract directly into the final result, preserving the input.
+            flat_result = result.reshape(-1)
+            for start in range(0, a.size, batch_size):
+                stop = min(start + batch_size, a.size)
+                if single_row_1d and stop - start == width:
+                    if _sort_row(flat_input[start:stop],
+                                 flat_result[start:stop],
+                                 descending, algorithm) is None:
+                        return None
+                    continue
+                keys_in = compute.ZipIterator(row_ids, flat_input[start:stop])
+                _run_merge_sort(
+                    compute, family, key, keys_in, keys_out, comparator,
+                    stop - start)
+                _copy_key_values(keys_out, flat_result[start:stop])
+        else:
+            _run_merge_sort(
+                compute, family, key, keys_in, keys_out, comparator, a.size,
+                values_in=values_in, values_out=values_out)
         return result
 
 
@@ -630,6 +689,10 @@ def cuda_compute_sort(a, descending=False, *, algorithm='auto',
     for 1D real floating-point inputs (including bfloat16). For 1D booleans,
     sizes up to 32768 use merge sort; larger sizes use radix_transform. All
     other inputs use merge sort.
+    Multidimensional value sorts process complete rows in batches targeting
+    at most 2**22 elements; a row wider than that is processed on its own.
+    Single-row integer and real floating-point batches use 1D sorting:
+    auto integers use radix; floats and forced merge use stable merge sort.
     For benchmarks, 'merge' forces merge sort. 'radix_native' sorts 1D integer,
     boolean, and floating-point keys directly. It orders booleans by all eight
     storage bits and distinguishes floating-point NaN signs and payloads.
