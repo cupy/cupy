@@ -574,6 +574,59 @@ def test_stability(multi_row, descending, dtype):
 
 
 @pytest.mark.thread_unsafe(reason='Mocks the global merge-sort runner.')
+@pytest.mark.parametrize('misalign', ['none', 'input', 'output'])
+@pytest.mark.parametrize('algorithm', ['auto', 'merge'])
+@pytest.mark.parametrize('descending', [False, True])
+@pytest.mark.parametrize('return_indices', [False, True])
+def test_complex64_native_transport(
+        misalign, algorithm, descending, return_indices):
+    # Full-record ties cross merge tiles. Distinct NaN signs/payloads and
+    # signed zeros must survive both integer transport and the unaligned path.
+    components = [0, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000,
+                  0xff800000, 0x7fc00001, 0x7fc00002, 0xffc00003]
+    pairs = numpy.array([(r, i) for r in components for i in components],
+                        dtype=numpy.uint32)
+    host = numpy.tile(pairs, (124, 1)).view(numpy.complex64).ravel()[:10007]
+    numpy.random.default_rng(67).shuffle(host)
+    indices = numpy.argsort(-host if descending else host, kind='stable')
+    expected = indices if return_indices else host[indices]
+    sort = (compute_sort.cuda_compute_argsort if return_indices
+            else compute_sort.cuda_compute_sort)
+    allocator = cupy.cuda.get_allocator()
+    first_allocation = True
+
+    def allocate(size):
+        nonlocal first_allocation
+        if first_allocation and misalign == 'output':
+            first_allocation = False
+            return allocator(size + 4) + 4
+        return allocator(size)
+
+    with cupy.cuda.Stream(non_blocking=True):
+        if misalign == 'input':
+            a = cupy.empty(host.size * 2 + 1, dtype=cupy.float32)
+            a = a[1:].view(cupy.complex64)
+            a.set(host)
+        else:
+            a = cupy.asarray(host)
+        with cupy.cuda.using_allocator(allocate), mock.patch.object(
+                compute_sort, '_run_merge_sort',
+                wraps=compute_sort._run_merge_sort) as merge:
+            result = sort(a, descending, algorithm=algorithm)
+        assert result is not None
+        assert result.dtype == numpy.dtype(
+            numpy.intp if return_indices else numpy.complex64)
+        key_dtype = numpy.dtype(
+            'uint64' if misalign == 'none' else 'complex64')
+        assert merge.call_args.args[3].dtype == key_dtype
+        assert merge.call_args.args[4].dtype == key_dtype
+        numpy.testing.assert_array_equal(
+            cupy.asnumpy(result).view(numpy.uint8), expected.view(numpy.uint8))
+        numpy.testing.assert_array_equal(
+            cupy.asnumpy(a).view(numpy.uint8), host.view(numpy.uint8))
+
+
+@pytest.mark.thread_unsafe(reason='Mocks the global merge-sort runner.')
 @pytest.mark.parametrize('shape', [(0,), (3, 0), (0, 4), (1,), (2, 1)])
 def test_empty_and_singleton(shape):
     a = cupy.empty(shape, dtype=numpy.float32)
@@ -653,7 +706,7 @@ def test_allocation_failure_leaves_input_unchanged(
 
 @pytest.mark.thread_unsafe(reason='Patches global cache and factories.')
 @pytest.mark.parametrize('operation', ['sort', 'argsort', 'lexsort'])
-@pytest.mark.parametrize('dtype', ['int32', 'float32'] + (
+@pytest.mark.parametrize('dtype', ['int32', 'float32', 'complex64'] + (
     ['bfloat16'] if cupy._util.BF16 is not None else []))
 def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
     compute = _cuda_compute_common._get_cuda_compute()
@@ -710,8 +763,9 @@ def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
                 wraps=compute.make_unary_transform) as transform_build,
         ):
             in_new_thread()
-            uses_radix = operation != 'lexsort'
-            assert build.call_count == 1
+            uses_radix = operation != 'lexsort' and dtype != 'complex64'
+            assert build.call_count == (
+                1 if uses_radix or operation == 'lexsort' else 2)
             assert radix_build.call_count == int(uses_radix)
             transform_build.assert_not_called()
             if uses_radix:

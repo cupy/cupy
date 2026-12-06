@@ -9,6 +9,9 @@ stability: SortKeysCopy and StableSortKeysCopy share the same implementation.
 cuda.compute does not expose a separate stable merge-sort API, so tests guard
 the preservation of signed zeros and NaN payloads.
 
+Aligned 1D complex64 keys are transported as uint64, with their original
+NaN-aware complex ordering. This avoids byte-wise opaque-key code generation.
+
 The internal entry points also accept explicit algorithms for benchmarks.
 See cuda_compute_sort for the available algorithms and their ordering.
 """
@@ -159,7 +162,7 @@ def _layout_assertions(cpp_type, dtype):
 
 
 @_util.memoize(for_each_device=True)
-def _get_specialization(dtype, descending, multi_row):
+def _get_specialization(dtype, descending, multi_row, native_complex64=False):
     """Compile ops once per device; array sizes are runtime state only."""
     layout = _key_dtype(dtype) if multi_row else dtype
     source = _comparison_source(dtype.name, descending)
@@ -182,6 +185,21 @@ def _get_specialization(dtype, descending, multi_row):
                 *static_cast<intptr_t*>(result) =
                     *static_cast<const intptr_t*>(input) %
                     *static_cast<const intptr_t*>(state);
+            }
+        ''')
+    elif native_complex64:
+        # Only the transport type is integral. Decode the original component
+        # bits without arithmetic, retaining complex ordering and NaN payloads.
+        source += dedent(r'''
+            using Key = uint64_t;
+            static_assert(sizeof(Key) == sizeof(T));
+            __device__ T decode_complex64(Key bits) {
+                return T{__uint_as_float(static_cast<unsigned>(bits)),
+                         __uint_as_float(static_cast<unsigned>(bits >> 32))};
+            }
+            __device__ bool key_strict_cmp(const Key& a, const Key& b) {
+                return value_strict_cmp(
+                    decode_complex64(a), decode_complex64(b));
             }
         ''')
     else:
@@ -536,8 +554,16 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
                 overwrite_input=overwrite_input,
                 native=algorithm == 'radix_native' or rotate_nans,
                 rotate_nans=rotate_nans)
+        if not multi_row:
+            result = keys_out = cupy.empty_like(a)
+        # A complex64 array can legally start at a four-byte offset. Native
+        # uint64 loads/stores require both buffers to be eight-byte aligned,
+        # including when a custom allocator supplies the output buffer.
+        native_complex64 = (
+            not multi_row and dtype_name == 'complex64' and
+            (a.data.ptr | keys_out.data.ptr) % 8 == 0)
         ltoir, layout, source = _get_specialization(
-            a.dtype, bool(descending), multi_row)
+            a.dtype, bool(descending), multi_row, native_complex64)
         comparator = compute.op.RawOp(ltoir=ltoir, name='strict_cmp')
         if multi_row:
             index_type = compute.types.from_numpy_dtype(_INDEX_DTYPE)
@@ -555,8 +581,10 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
             keys_out = _KeyBuffer(a.size, layout)
         else:
             keys_in = a
-            result = keys_out = cupy.empty_like(a)
-            if a.dtype.kind == 'b':
+            if native_complex64:
+                keys_in = keys_in.view(cupy.uint64)
+                keys_out = keys_out.view(cupy.uint64)
+            elif a.dtype.kind == 'b':
                 # CUB may normalize bool keys while moving them. Treat
                 # storage as bytes so the original representations survive.
                 keys_in = keys_in.view(cupy.uint8)
