@@ -837,9 +837,16 @@ def test_allocation_failure_leaves_input_unchanged(
 
 
 @pytest.mark.thread_unsafe(reason='Patches global cache and factories.')
-@pytest.mark.parametrize('operation', ['sort', 'argsort', 'lexsort'])
-@pytest.mark.parametrize('dtype', ['int32', 'float32', 'complex64'] + (
-    ['bfloat16'] if cupy._util.BF16 is not None else []))
+# Cold builds are expensive. Cover distinct algorithm/state paths here;
+# numerical sort/argsort/lexsort tests retain the full dtype matrix.
+@pytest.mark.parametrize('dtype,operation', [
+    ('uint64', 'sort'),      # Radix keys and packed row keys.
+    ('float64', 'sort'),     # NaN rotation and single-row merge dispatch.
+    # Shares radix types with normalized float32 below.
+    ('uint32', 'argsort'),
+    ('complex64', 'argsort'),  # Native transport with a custom comparator.
+    ('int32', 'lexsort'),    # Runtime key pointer, key count, and row width.
+] + ([('bfloat16', 'argsort')] if cupy._util.BF16 is not None else []))
 def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
     compute = _cuda_compute_common._get_cuda_compute()
     backend = DiskKernelCacheBackend(str(tmp_path))
@@ -944,9 +951,10 @@ def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
 
 @pytest.mark.thread_unsafe(
     reason='Patches kernel cache and radix-sort factory.')
-@pytest.mark.parametrize('return_indices', [False, True])
-@pytest.mark.parametrize('dtype', ['bool', 'float32'] + (
-    ['bfloat16'] if cupy._util.BF16 is not None else []))
+@pytest.mark.parametrize('dtype,return_indices', [
+    ('bool', False),       # Normalized byte keys with byte payloads.
+    ('float32', True),     # Normalized keys with index payloads.
+] + ([('bfloat16', False)] if cupy._util.BF16 is not None else []))
 def test_normalized_radix_cache_round_trip(tmp_path, return_indices, dtype):
     compute = _cuda_compute_common._get_cuda_compute()
     backend = DiskKernelCacheBackend(str(tmp_path))
