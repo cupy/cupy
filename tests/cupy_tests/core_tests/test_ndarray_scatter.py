@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import ModuleType
+
 import pytest
 
 import numpy
@@ -8,20 +10,29 @@ import cupy
 from cupy import testing
 
 
-@pytest.mark.parametrize('op', [
+_SCATTER_OPS: tuple[str, ...] = (
     'update', 'add', 'subtract', 'maximum', 'minimum',
     'bitwise_and', 'bitwise_or', 'bitwise_xor',
-])
+)
+_Index = tuple[list[int] | slice, ...]
+
+
+def _scatter_empty(xp: ModuleType, op: str, shape: tuple[int, ...],
+                   index: _Index) -> numpy.ndarray | cupy.ndarray:
+    a = xp.zeros(shape, dtype=numpy.int32)
+    if op == 'update':
+        a[index] = 1
+    else:
+        getattr(xp, op).at(a, index, 1)
+    return a
+
+
+@pytest.mark.parametrize('op', _SCATTER_OPS)
 @pytest.mark.parametrize('shape,index', [
-    # A non-empty index into an axis with no valid position must raise,
-    # even when another, unrelated axis is also empty (gh-10245).
     ((0,), ([0],)),
     ((0, 3), ([0], slice(None))),
     ((3, 0), (slice(None), [0])),
     ((0, 0), ([0], [0])),
-    ((0, 0), ([0], slice(None))),
-    ((0, 3, 0), ([0], slice(None), slice(None))),
-    # An empty index is always a valid no-op, even into a non-empty axis.
     ((0,), ([],)),
     ((0, 3), ([], slice(None))),
     ((3, 0), (slice(None), [])),
@@ -30,13 +41,21 @@ from cupy import testing
     ((3, 0), ([1], slice(None))),
 ])
 @testing.numpy_cupy_allclose(accept_error=IndexError)
-def test_scatter_empty(xp, op, shape, index):
-    a = xp.zeros(shape, dtype=numpy.int32)
-    if op == 'update':
-        a[index] = 1
-    else:
-        getattr(xp, op).at(a, index, 1)
-    return a
+def test_scatter_empty(xp: ModuleType, op: str, shape: tuple[int, ...],
+                       index: _Index) -> numpy.ndarray | cupy.ndarray:
+    return _scatter_empty(xp=xp, op=op, shape=shape, index=index)
+
+
+@pytest.mark.parametrize('op', _SCATTER_OPS)
+@pytest.mark.parametrize('shape,index', [
+    ((0, 0), ([0], slice(None))),
+    ((0, 3, 0), ([0], slice(None), slice(None))),
+])
+def test_scatter_empty_result_out_of_bounds(
+        op: str, shape: tuple[int, ...], index: _Index) -> None:
+    # NumPy 2.0 only warns when another axis makes the result empty.
+    with pytest.raises(IndexError):
+        _scatter_empty(xp=cupy, op=op, shape=shape, index=index)
 
 
 @testing.parameterize(
