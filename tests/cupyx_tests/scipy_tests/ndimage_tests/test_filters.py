@@ -1138,6 +1138,15 @@ class TestGridConstant:
         expected = scipy.ndimage.correlate(padded, weights.get())[1:-1, 1:-1]
         testing.assert_array_equal(actual, expected)
 
+    @pytest.mark.parametrize('kernel', [rms_raw, rms_red],
+                             ids=['raw', 'reduction'])
+    @testing.numpy_cupy_array_equal(scipy_name='scp')
+    def test_generic_filter(self, xp, scp, kernel):
+        x = xp.arange(6, dtype=xp.float64).reshape(2, 3)
+        func = kernel if xp is cupy else rms_pyfunc
+        return scp.ndimage.generic_filter(
+            x, func, size=2, mode='grid-constant', cval=5)
+
     @testing.numpy_cupy_array_equal(scipy_name='scp')
     def test_generic_filter1d(self, xp, scp):
         x = xp.arange(6, dtype=xp.float64)

@@ -1353,7 +1353,7 @@ def generic_filter(input, function, size=None, footprint=None,
     _, footprint, _ = _filters_core._check_size_footprint_structure(
         num_axes, size, footprint, None, 2, True)
     filter_size = int(footprint.sum())
-    axes, footprint, origins, _, int_type = _filters_core._check_nd_args(
+    axes, footprint, origins, modes, int_type = _filters_core._check_nd_args(
         input, footprint, mode, origin, 'footprint', axes=axes)
     in_dtype = input.dtype
     sub = _filters_generic._get_sub_kernel(function)
@@ -1361,7 +1361,7 @@ def generic_filter(input, function, size=None, footprint=None,
         return cupy.zeros_like(input)
     output = _util._get_output(output, input)
     offsets = _filters_core._origins_to_offsets(origins, footprint.shape)
-    args = (filter_size, mode, footprint.shape,
+    args = (filter_size, modes, footprint.shape,
             offsets, float(cval), int_type)
     if isinstance(sub, cupy.RawKernel):
         kernel = _filters_generic._get_generic_filter_raw(sub, *args)
