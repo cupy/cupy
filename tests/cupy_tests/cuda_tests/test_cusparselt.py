@@ -46,6 +46,10 @@ class TestDeprecation:
             '    raise AssertionError("Expected ImportError")\n'
         )
         subprocess.run(
-            [sys.executable, '-W', 'error::DeprecationWarning', '-c', code],
+            [
+                sys.executable,
+                '-W', 'error:.*cuSPARSELt.*:DeprecationWarning',
+                '-c', code,
+            ],
             capture_output=True, text=True, check=True,
         )

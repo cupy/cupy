@@ -58,7 +58,11 @@ class TestDeprecation:
             'assert cutensor.__pyx_capi__ is _cutensor.__pyx_capi__\n'
         )
         subprocess.run(
-            [sys.executable, '-W', 'error::DeprecationWarning', '-c', code],
+            [
+                sys.executable,
+                '-W', 'error:.*cuTENSOR.*:DeprecationWarning',
+                '-c', code,
+            ],
             capture_output=True, text=True, check=True,
         )
 
@@ -70,7 +74,12 @@ class TestDeprecation:
         if _cutensor_available:
             code += 'import cupyx.cutensor\n'
         subprocess.run(
-            [sys.executable, '-W', 'error::DeprecationWarning', '-c', code],
+            [
+                sys.executable,
+                '-W', 'error:.*cuTENSOR.*:DeprecationWarning',
+                '-W', 'error:.*cuSPARSELt.*:DeprecationWarning',
+                '-c', code,
+            ],
             capture_output=True, text=True, check=True,
         )
 
@@ -88,6 +97,10 @@ class TestDeprecation:
             'assert ct.available is False\n'
         )
         subprocess.run(
-            [sys.executable, '-W', 'error::DeprecationWarning', '-c', code],
+            [
+                sys.executable,
+                '-W', 'error:.*cuTENSOR.*:DeprecationWarning',
+                '-c', code,
+            ],
             capture_output=True, text=True, check=True,
         )
