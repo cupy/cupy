@@ -25,7 +25,8 @@ def correlate(input, weights, output=None, mode='reflect', cval=0.0, origin=0,
             output.
         mode (str): The array borders are handled according to the given mode
             (``'reflect'``, ``'constant'``, ``'nearest'``, ``'mirror'``,
-            ``'wrap'``). Default is ``'reflect'``.
+            ``'wrap'``). ``'grid-constant'`` is a synonym for ``'constant'``.
+            Default is ``'reflect'``.
         cval (scalar): Value to fill past edges of input if mode is
             ``constant``. Default is ``0.0``.
         origin (scalar or tuple of scalar): The origin parameter controls the
@@ -67,7 +68,8 @@ def convolve(input, weights, output=None, mode='reflect', cval=0.0, origin=0,
             output.
         mode (str): The array borders are handled according to the given mode
             (``'reflect'``, ``'constant'``, ``'nearest'``, ``'mirror'``,
-            ``'wrap'``). Default is ``'reflect'``.
+            ``'wrap'``). ``'grid-constant'`` is a synonym for ``'constant'``.
+            Default is ``'reflect'``.
         cval (scalar): Value to fill past edges of input if mode is
             ``constant``. Default is ``0.0``.
         origin (scalar or tuple of scalar): The origin parameter controls the
@@ -109,7 +111,8 @@ def correlate1d(input, weights, axis=-1, output=None, mode="reflect", cval=0.0,
             output. Default is is same dtype as the input.
         mode (str): The array borders are handled according to the given mode
             (``'reflect'``, ``'constant'``, ``'nearest'``, ``'mirror'``,
-            ``'wrap'``). Default is ``'reflect'``.
+            ``'wrap'``). ``'grid-constant'`` is a synonym for ``'constant'``.
+            Default is ``'reflect'``.
         cval (scalar): Value to fill past edges of input if mode is
             ``'constant'``. Default is ``0.0``.
         origin (int): The origin parameter controls the placement of the
@@ -145,7 +148,8 @@ def convolve1d(input, weights, axis=-1, output=None, mode="reflect", cval=0.0,
             output. Default is is same dtype as the input.
         mode (str): The array borders are handled according to the given mode
             (``'reflect'``, ``'constant'``, ``'nearest'``, ``'mirror'``,
-            ``'wrap'``). Default is ``'reflect'``.
+            ``'wrap'``). ``'grid-constant'`` is a synonym for ``'constant'``.
+            Default is ``'reflect'``.
         cval (scalar): Value to fill past edges of input if mode is
             ``'constant'``. Default is ``0.0``.
         origin (int): The origin parameter controls the placement of the
@@ -1418,7 +1422,7 @@ def generic_filter1d(input, function, filter_size, axis=-1, output=None,
         raise RuntimeError('invalid filter size')
     axis = internal._normalize_axis_index(axis, input.ndim)
     origin = _util._check_origin(origin, filter_size)
-    _util._check_mode(mode)
+    mode = _util._check_mode(mode)
     output = _util._get_output(output, input)
     in_ctype = cupy._core._scalar.get_typename(input.dtype)
     out_ctype = cupy._core._scalar.get_typename(output.dtype)
