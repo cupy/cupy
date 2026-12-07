@@ -284,7 +284,7 @@ class _RuntimeInfo:
 
         # cuTENSOR
         try:
-            from cupy_backends.cuda.libs import cutensor
+            from cupy_backends.cuda.libs import _cutensor as cutensor
             self.cutensor_version = cutensor.get_version()
         except ImportError:
             pass
@@ -293,7 +293,7 @@ class _RuntimeInfo:
 
         # cuSparseLT
         try:
-            from cupy_backends.cuda.libs import cusparselt
+            from cupy_backends.cuda.libs import _cusparselt as cusparselt
             self.cusparselt_version = cusparselt.get_build_version()
         except ImportError:
             pass

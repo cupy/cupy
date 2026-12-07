@@ -1,7 +1,7 @@
 """
 cuTENSOR Wrapper
 
-Use `cupy_backends.cuda.libs.cutensor` directly in CuPy codebase.
+Use `cupy_backends.cuda.libs._cutensor` directly in CuPy codebase.
 """
 from __future__ import annotations
 

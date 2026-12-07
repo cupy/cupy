@@ -383,7 +383,8 @@ def reduced_binary_einsum(arr0, sub0, arr1, sub1, sub_others):
         if accelerator != _accelerator.ACCELERATOR_CUTENSOR:
             continue
         try:
-            import cupy_backends.cuda.libs.cutensor  # NOQA
+            # Use a `from` import so `libs.__getattr__` runs cuda-pathfinder.
+            from cupy_backends.cuda.libs import _cutensor  # NOQA
             from cupyx import cutensor
         except ImportError:
             continue

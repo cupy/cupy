@@ -157,6 +157,7 @@ Other API Changes
 * ``cupy.fft.config.enable_nd_planning`` has been deprecated and will be removed in a future release (planning will always be enabled).
 * Direct instantiation of ``cupy.cuda.cufft.Plan1d`` and ``cupy.cuda.cufft.PlanNd`` has been deprecated on CUDA as of CuPy v14.3. Use ``nvmath.fft.FFT`` instead. This deprecation does not apply to ROCm.
 * Multi-GPU FFT support (``cupy.fft.config.use_multi_gpus`` and ``cupy.fft.config.set_cufft_gpus``) has been deprecated as of CuPy v14.3. Use ``nvmath.distributed.fft.FFT`` instead.
+* The low-level cuTENSOR, cuTENSORMg, and cuSPARSELt bindings (``cupy_backends.cuda.libs.cutensor``, ``cupy.cuda.cutensor``, and ``cupy_backends.cuda.libs.cusparselt``) have been deprecated as of CuPy v14.3 and will be removed in a future release. Use ``nvmath.bindings.cutensor``, ``nvmath.bindings.cutensorMp`` (which replaces cuTENSORMg), and ``nvmath.bindings.cusparseLt`` from `nvmath-python <https://docs.nvidia.com/cuda/nvmath-python/>`_ instead.
 * Jitify support is deprecated and will be removed in a future release. Avoid passing ``jitify=True`` to or setting ``-DCUPY_USE_JITIFY`` (which is an undocumented CuPy internal macro) in :class:`~cupy.RawModule` or :class:`~cupy.RawKernel`. Most things should just work today.
 * The experimental namespace ``cupy.array_api`` is now removed.
 
