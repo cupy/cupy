@@ -680,7 +680,7 @@ def cuda_compute_sort(a, descending=False, *, algorithm='auto',
     """Sort a C-contiguous CuPy array along its last axis.
 
     Return the result array on success, or None for unsupported inputs or an
-    allocation failure, allowing the caller to select another backend. Uses
+    unavailable cuda.compute backend. Allocation failures propagate. Uses
     the current stream on a's device. The merge-sort path's stability relies
     on the current CUB implementation, as described in the module docstring.
     This is an internal accelerator entry point, not public dispatch.
@@ -784,6 +784,9 @@ def _lexsort_blocked(compute, keys, block_size):
 def cuda_compute_lexsort(keys, *, algorithm='auto'):
     """Return stable indices for C-contiguous (k, n) keys, or None.
 
+    Return None for unsupported inputs or an unavailable cuda.compute backend.
+    Allocation failures propagate.
+
     This is an internal accelerator entry point. 'auto' and 'merge' use one
     full-key merge sort. 'blocked_N', for a positive integer N, uses stable
     merge-sort passes over at most N keys, starting with the least-significant
@@ -809,27 +812,24 @@ def cuda_compute_lexsort(keys, *, algorithm='auto'):
     if compute is None:
         return None
     with keys.device:
-        try:
-            num_keys, row_width = keys.shape
-            if row_width <= 1 or num_keys == 0:
-                return cupy.arange(row_width, dtype=numpy.intp)
-            if block_size is not None and block_size < num_keys:
-                return _lexsort_blocked(compute, keys, block_size)
-            ltoir, source = _get_lexsort_specialization(keys.dtype)
-            state = numpy.zeros((), dtype=_LEXSORT_STATE_DTYPE)
-            state['keys'] = keys.data.ptr
-            state['num_keys'] = num_keys
-            state['row_width'] = row_width
-            comparator = compute.op.RawOp(
-                ltoir=ltoir, name='lex_strict_cmp',
-                state=state.tobytes(),
-                state_alignment=_LEXSORT_STATE_DTYPE.alignment)
-            indices_in = compute.CountingIterator(numpy.intp(0))
-            indices_out = cupy.empty(row_width, dtype=numpy.intp)
-            key = (keys.dtype, source)
-            _run_merge_sort(
-                compute, 'merge_lexsort', key, indices_in, indices_out,
-                comparator, row_width)
-        except memory.OutOfMemoryError:
-            return None
+        num_keys, row_width = keys.shape
+        if row_width <= 1 or num_keys == 0:
+            return cupy.arange(row_width, dtype=numpy.intp)
+        if block_size is not None and block_size < num_keys:
+            return _lexsort_blocked(compute, keys, block_size)
+        ltoir, source = _get_lexsort_specialization(keys.dtype)
+        state = numpy.zeros((), dtype=_LEXSORT_STATE_DTYPE)
+        state['keys'] = keys.data.ptr
+        state['num_keys'] = num_keys
+        state['row_width'] = row_width
+        comparator = compute.op.RawOp(
+            ltoir=ltoir, name='lex_strict_cmp',
+            state=state.tobytes(),
+            state_alignment=_LEXSORT_STATE_DTYPE.alignment)
+        indices_in = compute.CountingIterator(numpy.intp(0))
+        indices_out = cupy.empty(row_width, dtype=numpy.intp)
+        key = (keys.dtype, source)
+        _run_merge_sort(
+            compute, 'merge_lexsort', key, indices_in, indices_out,
+            comparator, row_width)
         return indices_out

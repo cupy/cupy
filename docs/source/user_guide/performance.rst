@@ -210,7 +210,7 @@ sparse matrix-vector multiplications (not applicable in CUDA 11), and :class:`~c
 cuTENSOR offers optimized performance for binary elementwise ufuncs, reduction and tensor contraction.
 If cuTENSOR is installed, setting ``CUPY_ACCELERATORS=cub,cutensor``, for example, would try CUB first and fall back to cuTENSOR if CUB does not provide the needed support. In the case that both backends are not applicable, it falls back to CuPy's default implementation.
 The ``cuda_compute`` backend uses `cuda.compute <https://nvidia.github.io/cccl/python/compute.html>`_ (from the `cuda-cccl <https://pypi.org/project/cuda-cccl/>`_ package) and currently accelerates reductions (ex: :func:`~cupy.sum`, :func:`~cupy.max` and :func:`~cupy.argmax`), inclusive scans (:func:`~cupy.cumsum` and :func:`~cupy.cumprod`), :func:`~cupy.bincount`, and sorting (:func:`~cupy.sort`, :func:`~cupy.argsort`, :func:`~cupy.lexsort`, :meth:`~cupy.ndarray.sort`, and :meth:`~cupy.ndarray.argsort`). Setting ``CUPY_ACCELERATORS=cuda_compute,cub`` tries ``cuda.compute`` for these while keeping CUB for everything else.
-Sorting falls back to Thrust when the ``cuda_compute`` backend is unavailable or cannot handle the input or allocate its workspace.
+Sorting falls back to Thrust when the ``cuda_compute`` backend is unavailable or cannot handle the input. Allocation failures propagate without retrying with Thrust.
 
 Note that while in general the accelerated reductions are faster, there could be exceptions
 depending on the data layout. In particular, the CUB reduction only supports reduction over

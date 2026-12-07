@@ -816,20 +816,24 @@ def test_allocation_failure_leaves_input_unchanged(
                 raise cupy.cuda.memory.OutOfMemoryError(size, 0)
             return allocator(size)
 
-        with cupy.cuda.using_allocator(allocate):
-            result = sort(a, algorithm=algorithm,
-                          overwrite_input=overwrite_input)
-        if failure_injected or not overwrite_input:
+        try:
+            with cupy.cuda.using_allocator(allocate):
+                result = sort(a, algorithm=algorithm,
+                              overwrite_input=overwrite_input)
+        except cupy.cuda.memory.OutOfMemoryError:
+            assert failure_injected
             numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
-        if not failure_injected:
-            assert failure_index > 0
-            assert result is not None
-            expected = (numpy.argsort(host, axis=-1, kind='stable')
-                        if return_indices else numpy.sort(host, axis=-1))
-            numpy.testing.assert_array_equal(cupy.asnumpy(result), expected)
-            break
-        assert result is None
-        failure_index += 1
+            failure_index += 1
+            continue
+        assert not failure_injected
+        if not overwrite_input:
+            numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
+        assert failure_index > 0
+        assert result is not None
+        expected = (numpy.argsort(host, axis=-1, kind='stable')
+                    if return_indices else numpy.sort(host, axis=-1))
+        numpy.testing.assert_array_equal(cupy.asnumpy(result), expected)
+        break
 
 
 @pytest.mark.thread_unsafe(reason='Patches global cache and factories.')
@@ -1081,8 +1085,8 @@ def test_lexsort_blocked_oom(fail_pass):
         return original(*args, **kwargs)
 
     with mock.patch.object(compute_sort, '_run_merge_sort', side_effect=run):
-        assert compute_sort.cuda_compute_lexsort(
-            a, algorithm='blocked_8') is None
+        with pytest.raises(cupy.cuda.memory.OutOfMemoryError):
+            compute_sort.cuda_compute_lexsort(a, algorithm='blocked_8')
     assert calls == fail_pass
     numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
 
@@ -1311,7 +1315,7 @@ class TestSortDispatch:
 
     @pytest.mark.parametrize('operation', ['sort', 'argsort', 'lexsort'])
     @pytest.mark.parametrize(
-        'reason', ['disabled', 'declined', 'missing', 'oom'])
+        'reason', ['disabled', 'declined', 'missing'])
     def test_thrust_fallback(self, reason, operation):
         if not thrust.available:
             pytest.skip('Thrust is unavailable')
@@ -1326,9 +1330,6 @@ class TestSortDispatch:
                 compute_sort, entry, return_value=None),
             'missing': mock.patch.object(
                 compute_sort, '_get_cuda_compute', return_value=None),
-            'oom': mock.patch.object(
-                compute_sort, builder,
-                side_effect=cupy.cuda.memory.OutOfMemoryError(1024, 0)),
         }
         a = cupy.asarray([[6, 4, 5], [3, 1, 2]], dtype=numpy.int32)
         host = cupy.asnumpy(a)
@@ -1353,3 +1354,23 @@ class TestSortDispatch:
             patched.assert_called_once()
         numpy.testing.assert_array_equal(
             cupy.asnumpy(result), expected)
+
+    @pytest.mark.parametrize('operation', ['sort', 'argsort', 'lexsort'])
+    def test_oom_propagates(self, operation):
+        host = numpy.array([[6, 4, 5], [3, 1, 2]], dtype=numpy.int32)
+        a = cupy.asarray(host)
+        with (
+            mock.patch.object(
+                compute_sort, '_run_merge_sort',
+                side_effect=cupy.cuda.memory.OutOfMemoryError(1024, 0)
+            ) as merge,
+            mock.patch.object(thrust, operation) as fallback,
+        ):
+            with pytest.raises(cupy.cuda.memory.OutOfMemoryError):
+                if operation == 'lexsort':
+                    cupy.lexsort(a)
+                else:
+                    getattr(a, operation)(axis=0)
+        merge.assert_called_once()
+        fallback.assert_not_called()
+        numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
