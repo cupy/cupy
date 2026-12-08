@@ -60,7 +60,7 @@ class TestDeprecation:
         subprocess.run(
             [
                 sys.executable,
-                '-W', 'error:.*cuTENSOR.*:DeprecationWarning',
+                '-W', 'error:cuTENSOR:DeprecationWarning',
                 '-c', code,
             ],
             capture_output=True, text=True, check=True,
@@ -76,8 +76,8 @@ class TestDeprecation:
         subprocess.run(
             [
                 sys.executable,
-                '-W', 'error:.*cuTENSOR.*:DeprecationWarning',
-                '-W', 'error:.*cuSPARSELt.*:DeprecationWarning',
+                '-W', 'error:cuTENSOR:DeprecationWarning',
+                '-W', 'error:cuSPARSELt:DeprecationWarning',
                 '-c', code,
             ],
             capture_output=True, text=True, check=True,
@@ -99,7 +99,7 @@ class TestDeprecation:
         subprocess.run(
             [
                 sys.executable,
-                '-W', 'error:.*cuTENSOR.*:DeprecationWarning',
+                '-W', 'error:cuTENSOR:DeprecationWarning',
                 '-c', code,
             ],
             capture_output=True, text=True, check=True,
