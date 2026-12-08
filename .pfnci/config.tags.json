@@ -332,7 +332,6 @@
         "free-threaded"
     ],
     "cupy.win.cuda13x-py315t": [
-        "@nightly",
         "full",
         "windows",
         "cuda13x",
