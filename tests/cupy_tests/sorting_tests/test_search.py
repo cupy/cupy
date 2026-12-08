@@ -26,7 +26,7 @@ class TestSearch:
     @testing.for_all_dtypes(no_complex=True)
     @testing.numpy_cupy_allclose(accept_error=ValueError)
     def test_argmax_nan(self, xp, dtype):
-        a = xp.array([float('nan'), -1, 1], dtype)
+        a = xp.array([3, float('nan'), 1, float('nan')], dtype)
         return a.argmax()
 
     @testing.for_all_dtypes(no_complex=True)
@@ -103,7 +103,7 @@ class TestSearch:
     @testing.for_float_dtypes()
     @testing.numpy_cupy_allclose()
     def test_argmin_nan(self, xp, dtype):
-        a = xp.array([float('nan'), -1, 1], dtype)
+        a = xp.array([3, float('nan'), 1, float('nan')], dtype)
         return a.argmin()
 
     @testing.for_all_dtypes(no_complex=True)
