@@ -541,6 +541,8 @@ class TestArgsort(unittest.TestCase):
 ])
 @pytest.mark.parametrize('descending', [False, True])
 @pytest.mark.parametrize('size', [9, 3001, 200001])
+@pytest.mark.xfail(cupy.cuda.runtime.is_hip,
+                   reason='NaN-last radix sort is only implemented for CUDA')
 def test_sort_signed_nans_bits(dtype, uint_dtype, descending, size):
     # NaNs of both signs with payloads, signed zeros, infinities and ties.
     # Compare raw bits against NumPy's stable sort: all NaNs last, in input
