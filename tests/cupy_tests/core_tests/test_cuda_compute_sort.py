@@ -1011,6 +1011,7 @@ def test_lexsort_invalid_algorithm(algorithm):
             cupy.zeros((3, 5)), algorithm=algorithm)
 
 
+@pytest.mark.thread_unsafe(reason='Mocks the global merge-sort runner.')
 @pytest.mark.parametrize('explicit_auto', [False, True])
 def test_lexsort_auto_is_unblocked(explicit_auto):
     host = numpy.random.default_rng(59).integers(0, 4, (20, 10007))
@@ -1023,6 +1024,7 @@ def test_lexsort_auto_is_unblocked(explicit_auto):
     numpy.testing.assert_array_equal(cupy.asnumpy(result), numpy.lexsort(host))
 
 
+@pytest.mark.thread_unsafe(reason='Mocks the global merge-sort runner.')
 @pytest.mark.parametrize('fail_pass', [1, 2, 3])
 def test_lexsort_blocked_oom(fail_pass):
     host = numpy.random.default_rng(60).integers(0, 4, (20, 10007))
