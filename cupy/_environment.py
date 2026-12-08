@@ -582,6 +582,7 @@ def _detect_duplicate_installation():
         'cupy-rocm-7-0',
         'cupy-rocm-7-1',
         'cupy-rocm-7-14',
+        'cupy-rocm-10-2',
 
         # EOL - latest Python supported: 3.13
         'cupy-cuda11x',

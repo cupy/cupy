@@ -51,9 +51,11 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - System
      - 
+     - linux
      - linux
      - linux
      - linux
@@ -131,15 +133,17 @@ CuPy CI Test Coverage
      - `cuda13x-py314t <t30_>`_ `🐳 <d30_>`_ `📜 <s30_>`_
      - `cuda13x-py315t <t31_>`_ `🐳 <d31_>`_ `📜 <s31_>`_
      - `rocm-7-14 <t32_>`_ `🐳 <d32_>`_ `📜 <s32_>`_
-     - `cuda-slow <t33_>`_ `🐳 <d33_>`_ `📜 <s33_>`_
-     - `cuda-example <t34_>`_ `🐳 <d34_>`_ `📜 <s34_>`_
-     - `cuda-head <t35_>`_ `🐳 <d35_>`_ `📜 <s35_>`_
-     - `cuda12x-cuda-python <t36_>`_ `🐳 <d36_>`_ `📜 <s36_>`_
-     - `cuda13x-cuda-python <t37_>`_ `🐳 <d37_>`_ `📜 <s37_>`_
-     - `array-api <t38_>`_ `🐳 <d38_>`_ `📜 <s38_>`_
-     - `benchmark.head <t39_>`_ `🐳 <d39_>`_ `📜 <s39_>`_
-     - `benchmark <t40_>`_ `🐳 <d40_>`_ `📜 <s40_>`_
+     - `rocm-10-2 <t33_>`_ `🐳 <d33_>`_ `📜 <s33_>`_
+     - `cuda-slow <t34_>`_ `🐳 <d34_>`_ `📜 <s34_>`_
+     - `cuda-example <t35_>`_ `🐳 <d35_>`_ `📜 <s35_>`_
+     - `cuda-head <t36_>`_ `🐳 <d36_>`_ `📜 <s36_>`_
+     - `cuda12x-cuda-python <t37_>`_ `🐳 <d37_>`_ `📜 <s37_>`_
+     - `cuda13x-cuda-python <t38_>`_ `🐳 <d38_>`_ `📜 <s38_>`_
+     - `array-api <t39_>`_ `🐳 <d39_>`_ `📜 <s39_>`_
+     - `benchmark.head <t40_>`_ `🐳 <d40_>`_ `📜 <s40_>`_
+     - `benchmark <t41_>`_ `🐳 <d41_>`_ `📜 <s41_>`_
    * - 
+     - 
      - 
      - 
      - 
@@ -185,7 +189,8 @@ CuPy CI Test Coverage
      - 
    * - system
      - linux
-     - 41
+     - 42
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -271,6 +276,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - os
      - ubuntu:22.04
      - 13
@@ -315,9 +321,10 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - ubuntu:24.04
-     - 28
+     - 29
      - 
      - 
      - 
@@ -351,6 +358,7 @@ CuPy CI Test Coverage
      - ✅
      - ✅
      - 
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -362,6 +370,7 @@ CuPy CI Test Coverage
    * - 
      - centos:7
      - 🚨
+     - 
      - 
      - 
      - 
@@ -447,6 +456,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - ws:2022
      - 🚨
@@ -491,9 +501,10 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - cuda
      - null
-     - 1
+     - 2
      - 
      - 
      - 
@@ -526,6 +537,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - ✅
      - ✅
      - 
      - 
@@ -540,6 +552,7 @@ CuPy CI Test Coverage
      - 2
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -623,6 +636,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 12.2
      - 2
@@ -632,6 +646,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -711,6 +726,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 12.4
      - 2
@@ -724,6 +740,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -799,6 +816,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 12.6
      - 2
@@ -816,6 +834,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -887,6 +906,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 12.9
      - 7
@@ -908,6 +928,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -973,6 +994,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - ✅
    * - 
@@ -1019,6 +1041,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 13.2
      - 2
@@ -1046,6 +1069,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -1107,6 +1131,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 13.4
      - 2
@@ -1138,6 +1163,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -1191,6 +1217,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - 
      - 
@@ -1230,6 +1257,7 @@ CuPy CI Test Coverage
      - ✅
      - ✅
      - ✅
+     - 
      - 
      - ✅
      - ✅
@@ -1283,9 +1311,11 @@ CuPy CI Test Coverage
      - 
      - 
      - 
-   * - nccl
-     - null
+     - 
+   * - 
+     - 10.2
      - 1
+     - 
      - 
      - 
      - 
@@ -1327,9 +1357,55 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+   * - nccl
+     - null
+     - 2
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - ✅
+     - ✅
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
+     - 
    * - 
      - 2.16
      - 🚨
+     - 
      - 
      - 
      - 
@@ -1415,6 +1491,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 2.18
      - 4
@@ -1424,6 +1501,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -1503,6 +1581,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 2.20
      - 2
@@ -1516,6 +1595,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -1591,6 +1671,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 2.22
      - 2
@@ -1635,9 +1716,11 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 2.25
      - 🚨
+     - 
      - 
      - 
      - 
@@ -1718,6 +1801,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - 
      - 
@@ -1726,6 +1810,7 @@ CuPy CI Test Coverage
    * - 
      - 2.27
      - 4
+     - 
      - 
      - 
      - 
@@ -1809,6 +1894,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - ✅
    * - 
@@ -1838,6 +1924,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -1899,6 +1986,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 2.31
      - 6
@@ -1939,13 +2027,14 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - 
      - 
      - 
    * - cutensor
      - null
-     - 5
+     - 6
      - 
      - 
      - 
@@ -1978,6 +2067,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - ✅
      - ✅
      - 
      - 
@@ -2023,6 +2113,7 @@ CuPy CI Test Coverage
      - ✅
      - ✅
      - 
+     - 
      - ✅
      - ✅
      - ✅
@@ -2033,7 +2124,7 @@ CuPy CI Test Coverage
      - ✅
    * - cusparselt
      - null
-     - 23
+     - 24
      - ✅
      - ✅
      - ✅
@@ -2066,6 +2157,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -2096,6 +2188,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -2161,6 +2254,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - ✅
    * - 
@@ -2198,6 +2292,7 @@ CuPy CI Test Coverage
      - ✅
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -2251,6 +2346,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 3.12
      - 13
@@ -2272,6 +2368,7 @@ CuPy CI Test Coverage
      - ✅
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -2339,6 +2436,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 3.14
      - 13
@@ -2370,6 +2468,7 @@ CuPy CI Test Coverage
      - ✅
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -2427,9 +2526,10 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 3.15
-     - 2
+     - 3
      - 
      - 
      - 
@@ -2463,6 +2563,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - ✅
      - 
      - 
      - 
@@ -2515,9 +2616,11 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - pre
      - 🚨
+     - 
      - 
      - 
      - 
@@ -2603,6 +2706,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 2.1
      - 4
@@ -2614,6 +2718,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -2691,6 +2796,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 2.3
      - 8
@@ -2727,6 +2833,7 @@ CuPy CI Test Coverage
      - 
      - 
      - ✅
+     - 
      - ✅
      - ✅
      - 
@@ -2775,13 +2882,14 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - 
      - ✅
      - ✅
    * - 
      - 2.5
-     - 7
+     - 8
      - 
      - 
      - 
@@ -2815,6 +2923,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - 
+     - ✅
      - 
      - 
      - 
@@ -2826,6 +2935,7 @@ CuPy CI Test Coverage
    * - 
      - pre
      - 2
+     - 
      - 
      - 
      - 
@@ -2911,6 +3021,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 1.14
      - 6
@@ -2928,6 +3039,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -2999,6 +3111,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 1.16
      - 17
@@ -3035,6 +3148,7 @@ CuPy CI Test Coverage
      - 
      - 
      - ✅
+     - 
      - ✅
      - ✅
      - 
@@ -3087,9 +3201,10 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 1.18
-     - 8
+     - 9
      - 
      - 
      - 
@@ -3123,6 +3238,7 @@ CuPy CI Test Coverage
      - ✅
      - ✅
      - 
+     - ✅
      - 
      - 
      - 
@@ -3134,6 +3250,7 @@ CuPy CI Test Coverage
    * - 
      - pre
      - 2
+     - 
      - 
      - 
      - 
@@ -3219,6 +3336,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 3
      - 15
@@ -3255,6 +3373,7 @@ CuPy CI Test Coverage
      - 
      - 
      - ✅
+     - 
      - ✅
      - ✅
      - 
@@ -3302,6 +3421,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - ✅
      - 
@@ -3309,7 +3429,7 @@ CuPy CI Test Coverage
      - ✅
    * - 
      - 5
-     - 5
+     - 6
      - 
      - 
      - 
@@ -3343,6 +3463,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - 
+     - ✅
      - 
      - 
      - 
@@ -3354,6 +3475,7 @@ CuPy CI Test Coverage
    * - 
      - pre
      - 2
+     - 
      - 
      - 
      - 
@@ -3439,9 +3561,10 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 0.5
-     - 23
+     - 24
      - ✅
      - 
      - ✅
@@ -3474,6 +3597,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - ✅
      - ✅
      - ✅
      - 
@@ -3518,6 +3642,7 @@ CuPy CI Test Coverage
      - ✅
      - ✅
      - ✅
+     - 
      - 
      - 
      - ✅
@@ -3565,6 +3690,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - 
      - 
@@ -3573,7 +3699,7 @@ CuPy CI Test Coverage
      - 
    * - mpi4py
      - null
-     - 27
+     - 28
      - ✅
      - 
      - ✅
@@ -3602,6 +3728,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - 
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -3659,9 +3786,11 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - cython
      - 3.2
-     - 41
+     - 42
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -3747,9 +3876,10 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - cuda-bindings
      - null
-     - 28
+     - 29
      - 
      - 
      - ✅
@@ -3779,6 +3909,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - 
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -3830,6 +3961,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - 
      - 
@@ -3838,6 +3970,7 @@ CuPy CI Test Coverage
    * - 
      - 13
      - 1
+     - 
      - 
      - 
      - 
@@ -3923,6 +4056,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 13.0
      - 4
@@ -3946,6 +4080,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - ✅
+     - 
      - 
      - 
      - 
@@ -4011,6 +4146,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 13.2
      - 1
@@ -4037,6 +4173,7 @@ CuPy CI Test Coverage
      - 
      - 
      - ✅
+     - 
      - 
      - 
      - 
@@ -4099,6 +4236,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - 13.4
      - 1
@@ -4129,6 +4267,7 @@ CuPy CI Test Coverage
      - 
      - 
      - ✅
+     - 
      - 
      - 
      - 
@@ -4187,9 +4326,10 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - cuda-core
      - null
-     - 28
+     - 29
      - 
      - 
      - ✅
@@ -4219,6 +4359,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - 
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -4234,6 +4375,7 @@ CuPy CI Test Coverage
    * - 
      - 1
      - 2
+     - 
      - 
      - 
      - 
@@ -4319,6 +4461,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - minimal-sysctk13
      - 9
@@ -4361,11 +4504,12 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - ✅
    * - nvmath-python
      - null
-     - 35
+     - 36
      - 
      - 
      - ✅
@@ -4386,6 +4530,7 @@ CuPy CI Test Coverage
      - ✅
      - 
      - 
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -4449,11 +4594,13 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - ✅
    * - cuda-cccl
      - null
-     - 39
+     - 40
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -4498,6 +4645,7 @@ CuPy CI Test Coverage
    * - 
      - cu12
      - 1
+     - 
      - 
      - 
      - 
@@ -4579,13 +4727,14 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - 
      - 
      - 
    * - env:CUPY_ACCELERATORS
      - null
-     - 1
+     - 2
      - 
      - 
      - 
@@ -4618,6 +4767,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - ✅
      - ✅
      - 
      - 
@@ -4630,6 +4780,7 @@ CuPy CI Test Coverage
    * - 
      - 
      - 1
+     - 
      - 
      - 
      - 
@@ -4715,9 +4866,11 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - cub,cutensor,nvmath
      - 2
+     - 
      - 
      - 
      - 
@@ -4795,6 +4948,7 @@ CuPy CI Test Coverage
      - ✅
      - ✅
      - 
+     - 
      - ✅
      - 
      - 
@@ -4842,6 +4996,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - ✅
      - 
@@ -4849,7 +5004,7 @@ CuPy CI Test Coverage
      - 
    * - test
      - unit
-     - 21
+     - 22
      - ✅
      - 
      - ✅
@@ -4880,6 +5035,7 @@ CuPy CI Test Coverage
      - 
      - ✅
      - 
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -4935,9 +5091,11 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
    * - 
      - unit-slow
      - 1
+     - 
      - 
      - 
      - 
@@ -4982,6 +5140,7 @@ CuPy CI Test Coverage
    * - 
      - example
      - 1
+     - 
      - 
      - 
      - 
@@ -5065,11 +5224,13 @@ CuPy CI Test Coverage
      - 
      - 
      - 
+     - 
      - ✅
      - ✅
    * - 
      - array-api
      - 1
+     - 
      - 
      - 
      - 
@@ -5211,27 +5372,30 @@ CuPy CI Test Coverage
 .. _t32: https://jenkins.preferred.jp/job/chainer/job/cupy_main/TEST=rocm-7-14,label=mnj-mi50/
 .. _d32: linux/tests/rocm-7-14.Dockerfile
 .. _s32: linux/tests/rocm-7-14.sh
-.. _t33: https://ci.preferred.jp/cupy.linux.cuda-slow/
-.. _d33: linux/tests/cuda-slow.Dockerfile
-.. _s33: linux/tests/cuda-slow.sh
-.. _t34: https://ci.preferred.jp/cupy.linux.cuda-example/
-.. _d34: linux/tests/cuda-example.Dockerfile
-.. _s34: linux/tests/cuda-example.sh
-.. _t35: https://ci.preferred.jp/cupy.linux.cuda-head/
-.. _d35: linux/tests/cuda-head.Dockerfile
-.. _s35: linux/tests/cuda-head.sh
-.. _t36: https://ci.preferred.jp/cupy.linux.cuda12x-cuda-python/
-.. _d36: linux/tests/cuda12x-cuda-python.Dockerfile
-.. _s36: linux/tests/cuda12x-cuda-python.sh
-.. _t37: https://ci.preferred.jp/cupy.linux.cuda13x-cuda-python/
-.. _d37: linux/tests/cuda13x-cuda-python.Dockerfile
-.. _s37: linux/tests/cuda13x-cuda-python.sh
-.. _t38: https://ci.preferred.jp/cupy.linux.array-api/
-.. _d38: linux/tests/array-api.Dockerfile
-.. _s38: linux/tests/array-api.sh
-.. _t39: https://ci.preferred.jp/cupy.linux.benchmark.head/
-.. _d39: linux/tests/benchmark.head.Dockerfile
-.. _s39: linux/tests/benchmark.head.sh
-.. _t40: https://ci.preferred.jp/cupy.linux.benchmark.pr/
-.. _d40: linux/tests/benchmark.Dockerfile
-.. _s40: linux/tests/benchmark.sh
+.. _t33: https://github.com/cupy/self-hosted-ci/actions
+.. _d33: linux/tests/rocm-10-2.Dockerfile
+.. _s33: linux/tests/rocm-10-2.sh
+.. _t34: https://ci.preferred.jp/cupy.linux.cuda-slow/
+.. _d34: linux/tests/cuda-slow.Dockerfile
+.. _s34: linux/tests/cuda-slow.sh
+.. _t35: https://ci.preferred.jp/cupy.linux.cuda-example/
+.. _d35: linux/tests/cuda-example.Dockerfile
+.. _s35: linux/tests/cuda-example.sh
+.. _t36: https://ci.preferred.jp/cupy.linux.cuda-head/
+.. _d36: linux/tests/cuda-head.Dockerfile
+.. _s36: linux/tests/cuda-head.sh
+.. _t37: https://ci.preferred.jp/cupy.linux.cuda12x-cuda-python/
+.. _d37: linux/tests/cuda12x-cuda-python.Dockerfile
+.. _s37: linux/tests/cuda12x-cuda-python.sh
+.. _t38: https://ci.preferred.jp/cupy.linux.cuda13x-cuda-python/
+.. _d38: linux/tests/cuda13x-cuda-python.Dockerfile
+.. _s38: linux/tests/cuda13x-cuda-python.sh
+.. _t39: https://ci.preferred.jp/cupy.linux.array-api/
+.. _d39: linux/tests/array-api.Dockerfile
+.. _s39: linux/tests/array-api.sh
+.. _t40: https://ci.preferred.jp/cupy.linux.benchmark.head/
+.. _d40: linux/tests/benchmark.head.Dockerfile
+.. _s40: linux/tests/benchmark.head.sh
+.. _t41: https://ci.preferred.jp/cupy.linux.benchmark.pr/
+.. _d41: linux/tests/benchmark.Dockerfile
+.. _s41: linux/tests/benchmark.sh
