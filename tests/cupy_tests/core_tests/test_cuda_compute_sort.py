@@ -18,8 +18,10 @@ _DTYPES = compute_sort._SUPPORTED_DTYPES
 if 'bfloat16' in _DTYPES:
     import ml_dtypes
 
-    # Older versions disagree with NumPy's NaN ordering in the references.
-    if numpy.lib.NumpyVersion(ml_dtypes.__version__) < '0.7.0':
+    # Older ml_dtypes versions disagree with NumPy's NaN ordering.
+    # NumPy 2.4.3 added NaN equality for custom numeric dtypes in assertions.
+    if (numpy.lib.NumpyVersion(ml_dtypes.__version__) < '0.7.0'
+            or numpy.lib.NumpyVersion(numpy.__version__) < '2.4.3'):
         _DTYPES = _DTYPES - {'bfloat16'}
 
 _TEST_BFLOAT16 = 'bfloat16' in _DTYPES
