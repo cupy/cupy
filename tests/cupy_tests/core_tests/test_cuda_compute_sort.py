@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 import numpy
@@ -38,6 +38,28 @@ def _expected(host, descending):
     return numpy.sort(host, axis=-1, kind='stable')
 
 
+def _check_sort(host, indices, descending, return_indices, *,
+                algorithm='auto', overwrite_input=False):
+    # Copy raw bytes to preserve noncanonical bools and NaN payloads.
+    a = cupy.asarray(host.view(numpy.uint8)).view(host.dtype)
+    sort = (compute_sort.cuda_compute_argsort if return_indices
+            else compute_sort.cuda_compute_sort)
+    result = sort(a, descending, algorithm=algorithm,
+                  overwrite_input=overwrite_input)
+    if return_indices:
+        assert result.dtype == numpy.dtype(numpy.intp)
+        numpy.testing.assert_array_equal(result.get(), indices)
+    else:
+        assert (result is a) == overwrite_input
+        assert result.dtype == host.dtype
+        expected = numpy.take_along_axis(host, indices, axis=-1)
+        numpy.testing.assert_array_equal(
+            result.view(cupy.uint8).get(), expected.view(numpy.uint8))
+    if not overwrite_input:
+        numpy.testing.assert_array_equal(
+            a.view(cupy.uint8).get(), host.view(numpy.uint8))
+
+
 def _offset_allocator(offset):
     allocator = cupy.cuda.get_allocator()
 
@@ -68,19 +90,9 @@ def test_bool_storage(algorithm, shape, descending, return_indices):
     logical = raw != 0
     indices = numpy.argsort(
         ~logical if descending else logical, axis=-1, kind='stable')
-    sort = (compute_sort.cuda_compute_argsort if return_indices
-            else compute_sort.cuda_compute_sort)
     with cupy.cuda.Stream(non_blocking=True):
-        a = cupy.asarray(raw).view(cupy.bool_)
-        result = sort(a, descending, algorithm=algorithm)
-        assert result.dtype == numpy.dtype(numpy.intp if return_indices
-                                           else numpy.bool_)
-        actual = cupy.asnumpy(result if return_indices
-                              else result.view(cupy.uint8))
-        numpy.testing.assert_array_equal(cupy.asnumpy(a.view(cupy.uint8)), raw)
-    expected = (indices if return_indices
-                else numpy.take_along_axis(raw, indices, axis=-1))
-    numpy.testing.assert_array_equal(actual, expected)
+        _check_sort(raw.view(numpy.bool_), indices, descending, return_indices,
+                    algorithm=algorithm)
 
 
 @pytest.mark.parametrize('dtype', [
@@ -124,23 +136,9 @@ def test_native_bool_radix(size, descending, return_indices, overwrite_input):
         raw = numpy.resize(numpy.arange(256, dtype=numpy.uint8), size)
         numpy.random.default_rng(55).shuffle(raw)
     indices = numpy.argsort(~raw if descending else raw, kind='stable')
-    sort = (compute_sort.cuda_compute_argsort if return_indices
-            else compute_sort.cuda_compute_sort)
     with cupy.cuda.Stream(non_blocking=True):
-        a = cupy.asarray(raw).view(cupy.bool_)
-        result = sort(a, descending, algorithm='radix_native',
-                      overwrite_input=overwrite_input)
-        assert result.dtype == numpy.dtype(numpy.intp if return_indices
-                                           else numpy.bool_)
-        actual = cupy.asnumpy(result if return_indices
-                              else result.view(cupy.uint8))
-        if not overwrite_input:
-            numpy.testing.assert_array_equal(
-                cupy.asnumpy(a.view(cupy.uint8)), raw)
-        elif not return_indices:
-            assert result is a
-    numpy.testing.assert_array_equal(
-        actual, indices if return_indices else raw[indices])
+        _check_sort(raw.view(numpy.bool_), indices, descending, return_indices,
+                    algorithm='radix_native', overwrite_input=overwrite_input)
 
 
 @pytest.mark.parametrize('dtype', [
@@ -156,17 +154,8 @@ def test_integer_1d(dtype, descending, return_indices):
         dtype=dtype)
     host = numpy.resize(values, 10007)
     numpy.random.default_rng(46).shuffle(host)
-    a = cupy.asarray(host)
-    if return_indices:
-        result = compute_sort.cuda_compute_argsort(a, descending)
-        expected = numpy.argsort(
-            ~host if descending else host, kind='stable')
-        assert result.dtype == numpy.dtype(numpy.intp)
-    else:
-        result = compute_sort.cuda_compute_sort(a, descending)
-        expected = _expected(host, descending)
-    numpy.testing.assert_array_equal(cupy.asnumpy(result), expected)
-    numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
+    indices = numpy.argsort(~host if descending else host, kind='stable')
+    _check_sort(host, indices, descending, return_indices)
 
 
 @pytest.mark.parametrize('dtype,algorithm', [
@@ -246,16 +235,8 @@ def test_native_float_radix(dtype, descending, return_indices):
     bits[:4] = [0, sign, sign - unsigned.type(1), sign + unsigned.type(1)]
     host = bits.view(dtype)
     indices = _native_float_radix_indices(host, descending)
-    a = cupy.asarray(host)
-    sort = (compute_sort.cuda_compute_argsort if return_indices
-            else compute_sort.cuda_compute_sort)
-    result = sort(a, descending, algorithm='radix_native')
-    actual = cupy.asnumpy(result)
-    if return_indices:
-        numpy.testing.assert_array_equal(actual, indices)
-    else:
-        numpy.testing.assert_array_equal(actual.view(unsigned), bits[indices])
-    numpy.testing.assert_array_equal(cupy.asnumpy(a).view(unsigned), bits)
+    _check_sort(host, indices, descending, return_indices,
+                algorithm='radix_native')
 
 
 @pytest.mark.parametrize('dtype', ['float16', 'float32', 'float64'] + (
@@ -336,9 +317,6 @@ def test_native_float_radix_copy_zero_shift(itemsize, misalign):
 
 
 def _check_float_1d(host, descending, return_indices, algorithm):
-    sort = (compute_sort.cuda_compute_argsort if return_indices
-            else compute_sort.cuda_compute_sort)
-    bits_dtype = numpy.dtype(f'u{host.dtype.itemsize}')
     if algorithm == 'auto':
         indices = _native_float_radix_indices(
             host, descending, rotate_nans=True)
@@ -347,20 +325,8 @@ def _check_float_1d(host, descending, return_indices, algorithm):
             indices = numpy.argsort(
                 -host if descending else host, kind='stable')
     with cupy.cuda.Stream(non_blocking=True):
-        a = cupy.asarray(host)
-        result = sort(a, descending, algorithm=algorithm)
-        actual = cupy.asnumpy(result)
-        original = cupy.asnumpy(a)
-    assert result is not a
-    if return_indices:
-        assert result.dtype == numpy.dtype(numpy.intp)
-        numpy.testing.assert_array_equal(actual, indices)
-    else:
-        assert result.dtype == host.dtype
-        numpy.testing.assert_array_equal(
-            actual.view(bits_dtype), host[indices].view(bits_dtype))
-    numpy.testing.assert_array_equal(
-        original.view(bits_dtype), host.view(bits_dtype))
+        _check_sort(host, indices, descending, return_indices,
+                    algorithm=algorithm)
 
 
 @pytest.mark.parametrize('dtype', ['float16', 'float32', 'float64'])
@@ -794,44 +760,37 @@ def test_allocation_failure_leaves_input_unchanged(
 def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
     compute = _cuda_compute_common._get_cuda_compute()
     backend = DiskKernelCacheBackend(str(tmp_path))
-    errors = []
 
     def run():
-        try:
-            # Same ndim family and dtype: different row widths must reuse the
-            # algorithm, since width is runtime state. 1-D has its own family.
-            shapes = [(17,), (29,), (17,), (2, 7), (5, 7),
-                      (2, 17), (1, 34), (3, 29), (2, 17)]
-            if operation == 'lexsort':
-                shapes = [(2, 17), (3, 17), (3, 29), (2, 17)]
-            for shape in shapes:
-                host = numpy.arange(numpy.prod(shape), dtype=dtype)
-                host = host[::-1].copy().reshape(shape)
-                # Reuse the algorithm across new allocations, streams, and
-                # runtime operator state.
-                with cupy.cuda.Stream(non_blocking=True):
-                    a = cupy.asarray(host)
-                    if operation == 'sort':
-                        result = compute_sort.cuda_compute_sort(a)
-                        expected = numpy.sort(host, axis=-1)
-                    elif operation == 'argsort':
-                        result = compute_sort.cuda_compute_argsort(a)
-                        expected = numpy.argsort(
-                            host, axis=-1, kind='stable')
-                    else:
-                        result = compute_sort.cuda_compute_lexsort(a)
-                        expected = numpy.lexsort(host)
-                    numpy.testing.assert_array_equal(
-                        cupy.asnumpy(result), expected)
-        except BaseException as error:
-            errors.append(error)
+        # Same ndim family and dtype: different row widths must reuse the
+        # algorithm, since width is runtime state. 1-D has its own family.
+        shapes = [(17,), (29,), (17,), (2, 7), (5, 7),
+                  (2, 17), (1, 34), (3, 29), (2, 17)]
+        if operation == 'lexsort':
+            shapes = [(2, 17), (3, 17), (3, 29), (2, 17)]
+        for shape in shapes:
+            host = numpy.arange(numpy.prod(shape), dtype=dtype)
+            host = host[::-1].copy().reshape(shape)
+            # Reuse the algorithm across new allocations, streams, and
+            # runtime operator state.
+            with cupy.cuda.Stream(non_blocking=True):
+                a = cupy.asarray(host)
+                if operation == 'sort':
+                    result = compute_sort.cuda_compute_sort(a)
+                    expected = numpy.sort(host, axis=-1)
+                elif operation == 'argsort':
+                    result = compute_sort.cuda_compute_argsort(a)
+                    expected = numpy.argsort(
+                        host, axis=-1, kind='stable')
+                else:
+                    result = compute_sort.cuda_compute_lexsort(a)
+                    expected = numpy.lexsort(host)
+                numpy.testing.assert_array_equal(
+                    cupy.asnumpy(result), expected)
 
     def in_new_thread():
-        thread = threading.Thread(target=run)
-        thread.start()
-        thread.join()
-        if errors:
-            raise errors[0]
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(run).result()
 
     with (
         mock.patch('cupy.cuda.compiler._kernel_cache_backend', backend),
@@ -905,32 +864,29 @@ def test_normalized_radix_cache_round_trip(tmp_path, return_indices, dtype):
     backend = DiskKernelCacheBackend(str(tmp_path))
     sort = (compute_sort.cuda_compute_argsort if return_indices
             else compute_sort.cuda_compute_sort)
-    errors = []
 
     def run():
-        try:
-            # Shape and direction change only runtime state for encoded keys;
-            # both directions sort those keys in ascending order.
-            for size, descending in [(17, False), (29, True), (17, True)]:
-                host = numpy.resize(numpy.array(
-                    [3., numpy.nan, -0., 0., -1.], dtype=dtype), size)
-                a = cupy.asarray(host)
-                result = sort(a, descending, algorithm='radix_transform')
-                order_values = host
-                if descending:
-                    order_values = ~host if dtype == 'bool' else -host
-                expected = (numpy.argsort(
-                    order_values, kind='stable')
-                    if return_indices else _expected(host, descending))
-                numpy.testing.assert_array_equal(
-                    cupy.asnumpy(result), expected)
-                numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
-        except BaseException as error:
-            errors.append(error)
+        # Shape and direction change only runtime state for encoded keys;
+        # both directions sort those keys in ascending order.
+        for size, descending in [(17, False), (29, True), (17, True)]:
+            host = numpy.resize(numpy.array(
+                [3., numpy.nan, -0., 0., -1.], dtype=dtype), size)
+            a = cupy.asarray(host)
+            result = sort(a, descending, algorithm='radix_transform')
+            order_values = host
+            if descending:
+                order_values = ~host if dtype == 'bool' else -host
+            expected = (numpy.argsort(
+                order_values, kind='stable')
+                if return_indices else _expected(host, descending))
+            numpy.testing.assert_array_equal(
+                cupy.asnumpy(result), expected)
+            numpy.testing.assert_array_equal(cupy.asnumpy(a), host)
 
     with mock.patch('cupy.cuda.compiler._kernel_cache_backend', backend):
         for expected_builds in (1, 0):
             with (
+                ThreadPoolExecutor(max_workers=1) as executor,
                 mock.patch.object(
                     compute, 'make_radix_sort',
                     wraps=compute.make_radix_sort) as build,
@@ -938,11 +894,7 @@ def test_normalized_radix_cache_round_trip(tmp_path, return_indices, dtype):
                     compute, 'make_unary_transform',
                     wraps=compute.make_unary_transform) as transform_build,
             ):
-                thread = threading.Thread(target=run)
-                thread.start()
-                thread.join()
-                if errors:
-                    raise errors[0]
+                executor.submit(run).result()
                 assert build.call_count == expected_builds
                 assert transform_build.call_count == 2 * expected_builds
     family = 'radix_argsort_1d' if return_indices else 'radix_sort_1d'
