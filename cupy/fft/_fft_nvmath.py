@@ -130,7 +130,8 @@ def _get_scaling_ltoir(dtype, arch):
         '--std=c++17',
         f'-DCUPY_FFT_CALLBACK_TYPE={_CALLBACK_TYPES[dtype]}',
     )
-    # _compile_module_with_cache is not thread-safe.
+    # Only avoids compiling the same entry twice on concurrent first calls,
+    # which @cache does not prevent.
     with _compile_lock:
         return compiler._compile_module_with_cache(
             source, options, arch=arch, to_ltoir=True)
