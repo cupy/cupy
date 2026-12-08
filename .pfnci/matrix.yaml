@@ -705,7 +705,7 @@
   scipy: "1.16"
   optuna: "4"
   mpi4py: null
-  ml_dtypes: null
+  ml_dtypes: "0.5"
   cython: "3.2"
   # Required by cuda-cccl (null would uninstall them). CuPy itself does not use
   # them in this build.

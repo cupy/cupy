@@ -3201,7 +3201,7 @@ CuPy CI Test Coverage
      - 
    * - ml_dtypes
      - null
-     - 4
+     - 3
      - 
      - 
      - 
@@ -3237,13 +3237,13 @@ CuPy CI Test Coverage
      - 
      - 
      - ✅
-     - ✅
+     - 
      - 
      - 
      - 
    * - 
      - 0.5
-     - 33
+     - 34
      - ✅
      - ✅
      - ✅
@@ -3279,7 +3279,7 @@ CuPy CI Test Coverage
      - ✅
      - 
      - 
-     - 
+     - ✅
      - 
      - ✅
      - ✅

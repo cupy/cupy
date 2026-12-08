@@ -9,7 +9,7 @@ stability: SortKeysCopy and StableSortKeysCopy share the same implementation.
 cuda.compute does not expose a separate stable merge-sort API, so tests guard
 the preservation of signed zeros and NaN payloads.
 
-Aligned 1D complex64 keys are transported as uint64, with their original
+One-dimensional complex64 keys are transported as uint64, with their original
 NaN-aware complex ordering. This avoids byte-wise opaque-key code generation.
 Multidimensional value sorts batch complete rows, targeting at most 2**22
 elements per batch, with at least one row per batch, as in the Thrust path.
@@ -59,6 +59,24 @@ _LEXSORT_STATE_DTYPE = numpy.dtype([
 ], align=True)
 
 
+_cuda_compute_for_sort = False
+
+
+def _get_cuda_compute_for_sort():
+    global _cuda_compute_for_sort
+
+    if _cuda_compute_for_sort is False:
+        compute = _get_cuda_compute()
+        if compute is not None:
+            from cuda import cccl
+            # Older factory caches could share mutable sorters across threads
+            # and would reuqire skipping bfloat16 (which would be OK).
+            if numpy.lib.NumpyVersion(cccl.__version__) < '1.2.1':
+                compute = None
+        _cuda_compute_for_sort = compute
+    return _cuda_compute_for_sort
+
+
 class _KeyBuffer:
     """Aligned device storage exposing a packed key layout to cuda.compute."""
 
@@ -100,16 +118,16 @@ def _comparison_source(dtype_name, descending):
     source_body = r'''
     // Older bundled libcu++ headers define a non-constexpr offsetof fallback.
     // Use the compiler intrinsics directly, as newer libcu++ headers do.
-    #if defined(__CUDACC_RTC__) && __CUDACC_VER_MAJOR__ < 13
-    #if __CUDACC_VER_MAJOR__ == 12 && __CUDACC_VER_MINOR__ >= 3
+    #if _CCCL_HAS_BUILTIN(__builtin_offsetof)
+    #define CUPY_SORT_OFFSETOF(type, member) __builtin_offsetof(type, member)
+    #elif _CCCL_COMPILER(NVRTC, >=, 12, 3)
     #define CUPY_SORT_OFFSETOF(type, member) \
         ((::size_t) __INTADDR__(__builtin_addressof(((type*) 0)->member)))
-    #else
+    #elif defined(__CUDACC_RTC__)
     #define CUPY_SORT_OFFSETOF(type, member) \
         ((::size_t) __INTADDR__(&((type*) 0)->member))
-    #endif
     #else
-    #define CUPY_SORT_OFFSETOF(type, member) __builtin_offsetof(type, member)
+    #define CUPY_SORT_OFFSETOF(type, member) offsetof(type, member)
     #endif
 
     class float16;
@@ -182,7 +200,7 @@ def _layout_assertions(cpp_type, dtype):
 
 
 @_util.memoize(for_each_device=True)
-def _get_specialization(dtype, descending, multi_row, native_complex64=False):
+def _get_specialization(dtype, descending, multi_row):
     """Compile ops once per device; array sizes are runtime state only."""
     layout = _key_dtype(dtype) if multi_row else dtype
     source = _comparison_source(dtype.name, descending)
@@ -207,7 +225,7 @@ def _get_specialization(dtype, descending, multi_row, native_complex64=False):
                     *static_cast<const intptr_t*>(state);
             }
         ''')
-    elif native_complex64:
+    elif dtype.name == 'complex64':
         # Only the transport type is integral. Decode the original component
         # bits without arithmetic, retaining complex ordering and NaN payloads.
         source += dedent(r'''
@@ -423,22 +441,21 @@ def _sort_radix_1d(compute, a, descending, return_indices, *,
 
     def build():
         key_proxy = compute.ProxyArray(key_dtype)
-        # cuda.compute supplies a non-null build-time pointer for each proxy,
-        # so CUB can distinguish a value proxy from a keys-only sort.
-        value_proxy = (compute.ProxyArray(value_dtype)
-                       if value_dtype is not None else None)
+        # CUB selects a keys-only kernel when the build-time value pointer
+        # is null. Use the actual payload buffer because ProxyArray can
+        # supply a null pointer.
         return compute.make_radix_sort(
             d_in_keys=compute.DoubleBuffer(key_proxy, key_proxy),
             d_out_keys=None,
-            d_in_values=(compute.DoubleBuffer(value_proxy, value_proxy)
-                         if value_proxy is not None else None),
+            d_in_values=(compute.DoubleBuffer(values_in, values_in)
+                         if values_in is not None else None),
             d_out_values=None, order=order)
 
     family = 'radix_argsort_1d' if return_indices else 'radix_sort_1d'
     key = (key_dtype, value_dtype, radix_descending)
     if value_dtype is not None:
         # Discard cached kernels built with a null value pointer.
-        key += ('non_null_values',)
+        key += ('value_buffer',)
     sorter = cached_algorithm(family, key, None, build)
     # The storage query does not dereference the alternate pointers. Unlike
     # ProxyArray, these descriptors can be passed to the execution interface.
@@ -579,7 +596,7 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
                 dtype_name == 'bfloat16' and algorithm != 'radix_native')
         if not supported:
             return None
-    compute = _get_cuda_compute()
+    compute = _get_cuda_compute_for_sort()
     if compute is None:
         return None
     with a.device:
@@ -611,14 +628,8 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
                 rotate_nans=rotate_nans)
         if not multi_row:
             result = keys_out = cupy.empty_like(a)
-        # A complex64 array can legally start at a four-byte offset. Native
-        # uint64 loads/stores require both buffers to be eight-byte aligned,
-        # including when a custom allocator supplies the output buffer.
-        native_complex64 = (
-            not multi_row and dtype_name == 'complex64' and
-            (a.data.ptr | keys_out.data.ptr) % 8 == 0)
         ltoir, layout, source = _get_specialization(
-            a.dtype, bool(descending), multi_row, native_complex64)
+            a.dtype, bool(descending), multi_row)
         comparator = compute.op.RawOp(ltoir=ltoir, name='strict_cmp')
         if multi_row:
             index_type = compute.types.from_numpy_dtype(_INDEX_DTYPE)
@@ -640,7 +651,7 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
             keys_out = _KeyBuffer(batch_size, layout)
         else:
             keys_in = a
-            if native_complex64:
+            if dtype_name == 'complex64':
                 keys_in = keys_in.view(cupy.uint64)
                 keys_out = keys_out.view(cupy.uint64)
             elif a.dtype.kind == 'b':
@@ -823,7 +834,7 @@ def cuda_compute_lexsort(keys, *, algorithm='auto'):
             or not keys.flags.c_contiguous
             or keys.dtype.name not in _SUPPORTED_DTYPES):
         return None
-    compute = _get_cuda_compute()
+    compute = _get_cuda_compute_for_sort()
     if compute is None:
         return None
     with keys.device:

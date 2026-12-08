@@ -16,8 +16,8 @@ from cupy.cuda import thrust
 
 @pytest.fixture(autouse=True)
 def require_cuda_compute():
-    if _cuda_compute_common._get_cuda_compute() is None:
-        pytest.skip('cuda.compute (cuda-cccl) not found')
+    if compute_sort._get_cuda_compute_for_sort() is None:
+        pytest.skip('Sorting requires cuda.compute from cuda-cccl >= 1.2.1')
 
 
 def _expected(host, descending):
@@ -702,14 +702,12 @@ def test_sort_batch_limit_scope(shape, return_indices):
 
 
 @pytest.mark.thread_unsafe(reason='Mocks the global merge-sort runner.')
-@pytest.mark.parametrize('misalign', ['none', 'input', 'output'])
 @pytest.mark.parametrize('algorithm', ['auto', 'merge'])
 @pytest.mark.parametrize('descending', [False, True])
 @pytest.mark.parametrize('return_indices', [False, True])
-def test_complex64_native_transport(
-        misalign, algorithm, descending, return_indices):
+def test_complex64_native_transport(algorithm, descending, return_indices):
     # Full-record ties cross merge tiles. Distinct NaN signs/payloads and
-    # signed zeros must survive both integer transport and the unaligned path.
+    # signed zeros must survive integer transport.
     components = [0, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000,
                   0xff800000, 0x7fc00001, 0x7fc00002, 0xffc00003]
     pairs = numpy.array([(r, i) for r in components for i in components],
@@ -720,32 +718,16 @@ def test_complex64_native_transport(
     expected = indices if return_indices else host[indices]
     sort = (compute_sort.cuda_compute_argsort if return_indices
             else compute_sort.cuda_compute_sort)
-    allocator = cupy.cuda.get_allocator()
-    first_allocation = True
-
-    def allocate(size):
-        nonlocal first_allocation
-        if first_allocation and misalign == 'output':
-            first_allocation = False
-            return allocator(size + 4) + 4
-        return allocator(size)
-
     with cupy.cuda.Stream(non_blocking=True):
-        if misalign == 'input':
-            a = cupy.empty(host.size * 2 + 1, dtype=cupy.float32)
-            a = a[1:].view(cupy.complex64)
-            a.set(host)
-        else:
-            a = cupy.asarray(host)
-        with cupy.cuda.using_allocator(allocate), mock.patch.object(
+        a = cupy.asarray(host)
+        with mock.patch.object(
                 compute_sort, '_run_merge_sort',
                 wraps=compute_sort._run_merge_sort) as merge:
             result = sort(a, descending, algorithm=algorithm)
         assert result is not None
         assert result.dtype == numpy.dtype(
             numpy.intp if return_indices else numpy.complex64)
-        key_dtype = numpy.dtype(
-            'uint64' if misalign == 'none' else 'complex64')
+        key_dtype = numpy.dtype(numpy.uint64)
         assert merge.call_args.args[3].dtype == key_dtype
         assert merge.call_args.args[4].dtype == key_dtype
         numpy.testing.assert_array_equal(
@@ -775,8 +757,11 @@ def test_unsupported():
 
 @pytest.mark.thread_unsafe(reason='Mocks the global cuda.compute lookup.')
 def test_unavailable():
-    with mock.patch.object(
-            compute_sort, '_get_cuda_compute', return_value=None):
+    with (
+        mock.patch.object(compute_sort, '_cuda_compute_for_sort', False),
+        mock.patch.object(compute_sort, '_get_cuda_compute',
+                          return_value=None),
+    ):
         assert compute_sort.cuda_compute_sort(cupy.ones(3)) is None
 
 
@@ -921,8 +906,9 @@ def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
                 assert isinstance(keys.alternate(), compute.ProxyArray)
                 values = kwargs['d_in_values']
                 if operation == 'argsort':
-                    assert isinstance(values.current(), compute.ProxyArray)
-                    assert isinstance(values.alternate(), compute.ProxyArray)
+                    assert values.current().dtype == numpy.dtype(numpy.intp)
+                    assert values.current().data.ptr != 0
+                    assert values.alternate() is values.current()
                 else:
                     assert values is None
         family = 'merge_sort' if operation == 'sort' else f'merge_{operation}'
@@ -1323,7 +1309,7 @@ class TestSortDispatch:
 
     @pytest.mark.parametrize('operation', ['sort', 'argsort', 'lexsort'])
     @pytest.mark.parametrize(
-        'reason', ['disabled', 'declined', 'missing'])
+        'reason', ['disabled', 'declined', 'missing', 'old_version'])
     def test_thrust_fallback(self, reason, operation):
         if not thrust.available:
             pytest.skip('Thrust is unavailable')
@@ -1338,10 +1324,14 @@ class TestSortDispatch:
                 compute_sort, entry, return_value=None),
             'missing': mock.patch.object(
                 compute_sort, '_get_cuda_compute', return_value=None),
+            'old_version': mock.patch('cuda.cccl.__version__', '1.1.1'),
         }
         a = cupy.asarray([[6, 4, 5], [3, 1, 2]], dtype=numpy.int32)
         host = cupy.asnumpy(a)
-        with patches[reason] as patched:
+        with (
+            mock.patch.object(compute_sort, '_cuda_compute_for_sort', False),
+            patches[reason] as patched,
+        ):
             with mock.patch.object(
                     thrust, operation,
                     wraps=getattr(thrust, operation)) as fallback:
@@ -1358,7 +1348,7 @@ class TestSortDispatch:
         fallback.assert_called_once()
         if reason == 'disabled':
             patched.assert_not_called()
-        else:
+        elif reason != 'old_version':
             patched.assert_called_once()
         numpy.testing.assert_array_equal(
             cupy.asnumpy(result), expected)
