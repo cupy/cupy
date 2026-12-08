@@ -545,6 +545,9 @@ def _try_use_nvmath(
             # epilog only holds a raw pointer to scalar, so keep a reference
             # on the plan to prevent scalar from being freed while cached.
             plan._cupy_normalization_scalar = scalar
+            # Keep the stream alive while cached to avoid its address (part of
+            # the key) being reused by a new stream that would hit this plan.
+            plan._cupy_stream = stream
             plan.plan(stream=stream, epilog=epilog)
         except Exception as e:
             if plan is not None:
