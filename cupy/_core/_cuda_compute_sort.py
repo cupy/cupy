@@ -87,6 +87,7 @@ def _key_dtype(dtype):
 def _comparison_source(dtype_name, descending):
     # Let get_typename include wrapper definitions only for the selected dtype.
     type_decls = {
+        '#include <cuda/std/cstddef>',
         '#include <cuda/std/cstdint>',
         '#include <cuda/std/type_traits>',
     }
@@ -97,6 +98,20 @@ def _comparison_source(dtype_name, descending):
     source_prolog = (format_type_decls(type_decls) +
                      f'constexpr bool descending = {direction};\n')
     source_body = r'''
+    // Older bundled libcu++ headers define a non-constexpr offsetof fallback.
+    // Use the compiler intrinsics directly, as newer libcu++ headers do.
+    #if defined(__CUDACC_RTC__) && __CUDACC_VER_MAJOR__ < 13
+    #if __CUDACC_VER_MAJOR__ == 12 && __CUDACC_VER_MINOR__ >= 3
+    #define CUPY_SORT_OFFSETOF(type, member) \
+        ((::size_t) __INTADDR__(__builtin_addressof(((type*) 0)->member)))
+    #else
+    #define CUPY_SORT_OFFSETOF(type, member) \
+        ((::size_t) __INTADDR__(&((type*) 0)->member))
+    #endif
+    #else
+    #define CUPY_SORT_OFFSETOF(type, member) __builtin_offsetof(type, member)
+    #endif
+
     class float16;
     class bfloat16;
 
@@ -161,7 +176,7 @@ def _layout_assertions(cpp_type, dtype):
         f'static_assert(alignof({cpp_type}) == {dtype.alignment});\n')
     for name in dtype.names:
         source += (
-            f'static_assert(__builtin_offsetof({cpp_type}, {name}) '
+            f'static_assert(CUPY_SORT_OFFSETOF({cpp_type}, {name}) '
             f'== {dtype.fields[name][1]});\n')
     return source
 
