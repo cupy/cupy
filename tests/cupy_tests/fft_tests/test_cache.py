@@ -31,6 +31,18 @@ n_devices = runtime.getDeviceCount()
 is_cuda_python = driver._is_cuda_python()
 
 
+@contextlib.contextmanager
+def use_native_fft():
+    # For tests that check native plan types or memsize accounting; nvmath
+    # plans release their workspace and report a memsize of 0.
+    old_use_nvmath = config.use_nvmath
+    config.use_nvmath = False
+    try:
+        yield
+    finally:
+        config.use_nvmath = old_use_nvmath
+
+
 class _ExplicitFreePlan:
     gpus = None
     work_area = None
@@ -411,33 +423,30 @@ class TestPlanCache(unittest.TestCase):
         assert cache1.get_curr_size() == 2 <= cache1.get_size()
 
     @prepare_and_restore_caches()
+    @use_native_fft()
     def test_LRU_cache8(self):
         # test if Plan1d and PlanNd can coexist in the same cache
-        old_use_nvmath = config.use_nvmath
-        config.use_nvmath = False
-        try:
-            cache = config.get_plan_cache()
-            assert cache.get_curr_size() == 0 <= cache.get_size()
+        cache = config.get_plan_cache()
+        assert cache.get_curr_size() == 0 <= cache.get_size()
 
-            # do a 1D FFT
-            a = testing.shaped_random((10,), cupy, cupy.float32)
-            cupy.fft.fft(a)
-            assert cache.get_curr_size() == 1 <= cache.get_size()
-            assert isinstance(next(iter(cache))[1].plan, cufft.Plan1d)
+        # do a 1D FFT
+        a = testing.shaped_random((10,), cupy, cupy.float32)
+        cupy.fft.fft(a)
+        assert cache.get_curr_size() == 1 <= cache.get_size()
+        assert isinstance(next(iter(cache))[1].plan, cufft.Plan1d)
 
-            # then a 3D FFT
-            a = testing.shaped_random((8, 8, 8), cupy, cupy.complex128)
-            cupy.fft.fftn(a)
-            assert cache.get_curr_size() == 2 <= cache.get_size()
-            iterator = iter(cache)
+        # then a 3D FFT
+        a = testing.shaped_random((8, 8, 8), cupy, cupy.complex128)
+        cupy.fft.fftn(a)
+        assert cache.get_curr_size() == 2 <= cache.get_size()
+        iterator = iter(cache)
 
-            # The N-D entry is most recent, followed by the 1-D entry.
-            assert isinstance(next(iterator)[1].plan, cufft.PlanNd)
-            assert isinstance(next(iterator)[1].plan, cufft.Plan1d)
-        finally:
-            config.use_nvmath = old_use_nvmath
+        # The N-D entry is most recent, followed by the 1-D entry.
+        assert isinstance(next(iterator)[1].plan, cufft.PlanNd)
+        assert isinstance(next(iterator)[1].plan, cufft.Plan1d)
 
     @prepare_and_restore_caches()
+    @use_native_fft()
     def test_LRU_cache9(self):
         # test if memsizes in the cache adds up
         cache = config.get_plan_cache()
@@ -457,6 +466,7 @@ class TestPlanCache(unittest.TestCase):
         assert memsize == cache.get_curr_memsize()
 
     @prepare_and_restore_caches()
+    @use_native_fft()
     @pytest.mark.thread_unsafe(reason="intercepts stdout")
     def test_LRU_cache10(self):
         # test if deletion works and if show_info() is consistent with data
@@ -566,11 +576,10 @@ class TestPlanCache(unittest.TestCase):
         assert cache1.get_curr_size() == 0 <= cache1.get_size()
 
     @unittest.skipIf(runtime.is_hip, "rocFFT has different plan sizes")
-    @unittest.skipIf(
-        is_cuda_python, "nvmath plans release and do not account workspaces")
     @unittest.skipIf(runtime.runtimeGetVersion() >= 11080,
                      "CUDA 11.8 has different plan size")
     @prepare_and_restore_caches()
+    @use_native_fft()
     def test_LRU_cache13(self):
         # test if plan insertion respect the memory size limit
         cache = config.get_plan_cache()
