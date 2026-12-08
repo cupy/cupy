@@ -831,7 +831,6 @@ class TestLanczosThreeTermUpdate:
                                      rtol=0, atol=atol)
 
 
-@testing.with_requires('scipy')
 class TestLanczosGramDecoupleGuard:
     # gh-10257: the sweep-boundary Gram branch infers a breakdown position
     # q = j - 1 from the basis row j that lost orthogonality, and then sets
@@ -891,12 +890,17 @@ class TestLanczosGramDecoupleGuard:
     def test_small_beta_at_gram_position_is_repaired(self):
         # Same corrupt basis, but the coupling there really is negligible:
         # the branch may decouple, and the sweep returns a finite ||A||.
-        # _lanczos_checked also hands back host copies of alpha and
-        # beta for the Ritz solve; only the first three matter here.
-        anorm, shift, work = self._call(1e-18)[:3]
+        # 1e-10 is inside the allow window: anorm_run[4] = 2, so
+        # break_rtol * anorm = 2.8e-14 and ortho_rtol * anorm = 3.0e-8.
+        # `hits` therefore leaves p = 6 and only the Gram branch can reach
+        # position 4. A coupling at the floor would be picked up by `hits`
+        # first (p = q = 4, so `q < p` is False) and this branch would
+        # never run.
+        anorm, shift, work, _, beta_host = self._call(1e-10)
         assert numpy.isfinite(anorm) and anorm > 0
         assert shift == 0.0
         assert work > 0
+        assert beta_host[4] == 0.0      # only the Gram branch zeroes this
 
 
 class TestEigshTinyN:
