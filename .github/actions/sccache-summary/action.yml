@@ -31,14 +31,14 @@ runs:
           exit 0
         fi
 
-        python3 - <<'PYEOF'
+        python - <<'PYEOF'
         import json, os, urllib.parse
 
         json_file = os.environ["SCCACHE_JSON"]
         label = os.environ["SCCACHE_LABEL"]
         build_step = os.environ.get("SCCACHE_BUILD_STEP", "")
 
-        with open(json_file, encoding="utf-8") as f:
+        with open(json_file) as f:
             stats = json.load(f)["stats"]
 
         # compile_requests only counts top-level nvcc invocations, but each
