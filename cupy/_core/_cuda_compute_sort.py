@@ -100,8 +100,8 @@ def _comparison_source(dtype_name, descending):
     source_prolog = (format_type_decls(type_decls) +
                      f'constexpr bool descending = {direction};\n')
     source_body = r'''
-    // Older bundled libcu++ headers define a non-constexpr offsetof fallback.
-    // Use the compiler intrinsics directly, as newer libcu++ headers do.
+    // TODO: Remove this workaround once CuPy bundles CCCL 3.6.0 and use the
+    // offsetof macro from <cuda/std/cstddef> directly.
     #if _CCCL_HAS_BUILTIN(__builtin_offsetof)
     #define CUPY_SORT_OFFSETOF(type, member) __builtin_offsetof(type, member)
     #elif _CCCL_COMPILER(NVRTC, >=, 12, 3)
@@ -111,7 +111,7 @@ def _comparison_source(dtype_name, descending):
     #define CUPY_SORT_OFFSETOF(type, member) \
         ((::size_t) __INTADDR__(&((type*) 0)->member))
     #else
-    #define CUPY_SORT_OFFSETOF(type, member) offsetof(type, member)
+    #error "Unsupported compiler configuration"
     #endif
 
     class float16;

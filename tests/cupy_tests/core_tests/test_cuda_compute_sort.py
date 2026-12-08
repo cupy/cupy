@@ -14,6 +14,17 @@ from cupy.cuda._compiler_cache import DiskKernelCacheBackend
 from cupy.cuda import thrust
 
 
+_DTYPES = compute_sort._SUPPORTED_DTYPES
+if 'bfloat16' in _DTYPES:
+    import ml_dtypes
+
+    # Older versions disagree with NumPy's NaN ordering in the references.
+    if numpy.lib.NumpyVersion(ml_dtypes.__version__) < '0.7.0':
+        _DTYPES = _DTYPES - {'bfloat16'}
+
+_TEST_BFLOAT16 = 'bfloat16' in _DTYPES
+
+
 @pytest.fixture(autouse=True)
 def require_cuda_compute():
     if compute_sort._get_cuda_compute_for_sort() is None:
@@ -163,7 +174,7 @@ def test_integer_1d(dtype, descending, return_indices):
     ('float32', 'radix_native'), ('float32', 'radix_transform'),
     ('bool', 'radix_transform'),
 ] + ([('bfloat16', 'radix_transform')]
-     if cupy._util.BF16 is not None else []))
+     if _TEST_BFLOAT16 else []))
 @pytest.mark.parametrize('size', [2048, 10007])
 @pytest.mark.parametrize('descending', [False, True])
 @pytest.mark.parametrize('return_indices', [False, True])
@@ -240,7 +251,7 @@ def test_native_float_radix(dtype, descending, return_indices):
 
 
 @pytest.mark.parametrize('dtype', ['float16', 'float32', 'float64'] + (
-    ['bfloat16'] if cupy._util.BF16 is not None else []))
+    ['bfloat16'] if _TEST_BFLOAT16 else []))
 @pytest.mark.parametrize('descending', [False, True])
 @pytest.mark.parametrize('return_indices', [False, True])
 @pytest.mark.parametrize('case,overwrite_input', [
@@ -365,8 +376,8 @@ def test_float16_all_encodings(descending, return_indices, algorithm):
         bits.view(numpy.float16), descending, return_indices, algorithm)
 
 
-@pytest.mark.skipif(cupy._util.BF16 is None,
-                    reason='bfloat16 is unavailable')
+@pytest.mark.skipif(not _TEST_BFLOAT16,
+                    reason='bfloat16 tests require ml_dtypes >= 0.7.0')
 @pytest.mark.parametrize('algorithm,shape', [
     ('merge', (131072,)), ('merge', (2, 65536)), ('merge', (2, 2, 32768)),
     ('radix_transform', (131072,)),
@@ -416,7 +427,7 @@ def test_algorithm_selection(return_indices):
                     algorithm=algorithm) is None
         assert sort(cupy.ones((2, 3)), algorithm=algorithm) is None
     for dtype in ('bool', 'int32', 'float32') + (
-            ('bfloat16',) if cupy._util.BF16 is not None else ()):
+            ('bfloat16',) if _TEST_BFLOAT16 else ()):
         for size in (0, 1):
             a = cupy.ones(size, dtype=dtype)
             for algorithm in ('merge', 'radix_native', 'radix_transform'):
@@ -431,7 +442,7 @@ def test_algorithm_selection(return_indices):
                     cupy.asnumpy(result), expected)
 
 
-@pytest.mark.parametrize('dtype', sorted(compute_sort._SUPPORTED_DTYPES))
+@pytest.mark.parametrize('dtype', sorted(_DTYPES))
 @pytest.mark.parametrize('descending', [False, True])
 @pytest.mark.parametrize('multi_row', [False, True])
 def test_sort(dtype, descending, multi_row):
@@ -540,7 +551,7 @@ def _row_batch_case(shape, dtype, descending):
     ((3, 19), [19, 19, 19]),
     ((1, 19), [19]),
 ])
-@pytest.mark.parametrize('dtype', sorted(compute_sort._SUPPORTED_DTYPES))
+@pytest.mark.parametrize('dtype', sorted(_DTYPES))
 @pytest.mark.parametrize('descending', [False, True])
 def test_sort_row_batches(shape, batch_counts, dtype, descending):
     host, expected = _row_batch_case(shape, dtype, descending)
@@ -570,7 +581,7 @@ def test_sort_row_batches(shape, batch_counts, dtype, descending):
 
 @pytest.mark.thread_unsafe(reason='Mocks global sorting helpers.')
 @pytest.mark.parametrize('dtype', [
-    dtype for dtype in sorted(compute_sort._SUPPORTED_DTYPES)
+    dtype for dtype in sorted(_DTYPES)
     if numpy.dtype(dtype).kind in 'iuf' or dtype == 'bfloat16'
 ])
 @pytest.mark.parametrize('descending', [False, True])
@@ -756,7 +767,7 @@ def test_allocation_failure_leaves_input_unchanged(
     ('uint32', 'argsort'),
     ('complex64', 'argsort'),  # Native transport with a custom comparator.
     ('int32', 'lexsort'),    # Runtime key pointer, key count, and row width.
-] + ([('bfloat16', 'argsort')] if cupy._util.BF16 is not None else []))
+] + ([('bfloat16', 'argsort')] if _TEST_BFLOAT16 else []))
 def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
     compute = _cuda_compute_common._get_cuda_compute()
     backend = DiskKernelCacheBackend(str(tmp_path))
@@ -858,7 +869,7 @@ def test_cache_round_trip_and_shape_reuse(tmp_path, operation, dtype):
 @pytest.mark.parametrize('dtype,return_indices', [
     ('bool', False),       # Normalized byte keys with byte payloads.
     ('float32', True),     # Normalized keys with index payloads.
-] + ([('bfloat16', False)] if cupy._util.BF16 is not None else []))
+] + ([('bfloat16', False)] if _TEST_BFLOAT16 else []))
 def test_normalized_radix_cache_round_trip(tmp_path, return_indices, dtype):
     compute = _cuda_compute_common._get_cuda_compute()
     backend = DiskKernelCacheBackend(str(tmp_path))
@@ -902,7 +913,7 @@ def test_normalized_radix_cache_round_trip(tmp_path, return_indices, dtype):
     assert len(list(tmp_path.glob('*.cc_radix_keys_transform'))) == 2
 
 
-@pytest.mark.parametrize('dtype', sorted(compute_sort._SUPPORTED_DTYPES))
+@pytest.mark.parametrize('dtype', sorted(_DTYPES))
 def test_argsort(dtype):
     rng = numpy.random.default_rng(42)
     host = rng.integers(0, 10, size=(2, 7513)).astype(dtype)
@@ -930,7 +941,7 @@ def test_argsort(dtype):
         numpy.testing.assert_array_equal(cupy.asnumpy(a), data)
 
 
-@pytest.mark.parametrize('dtype', sorted(compute_sort._SUPPORTED_DTYPES))
+@pytest.mark.parametrize('dtype', sorted(_DTYPES))
 @pytest.mark.parametrize('num_keys', [3, 19])
 @pytest.mark.parametrize('algorithm', [
     'auto', 'merge', 'blocked_1', 'blocked_4', 'blocked_8', 'blocked_16',
@@ -1074,8 +1085,8 @@ class TestSortDispatch:
         numpy.testing.assert_array_equal(
             cupy.asnumpy(result), indices if return_indices else host[indices])
 
-    @pytest.mark.skipif(cupy._util.BF16 is None,
-                        reason='bfloat16 is unavailable')
+    @pytest.mark.skipif(not _TEST_BFLOAT16,
+                        reason='bfloat16 tests require ml_dtypes >= 0.7.0')
     @pytest.mark.parametrize('operation', ['sort', 'argsort', 'lexsort'])
     def test_bfloat16_dispatch(self, operation):
         host = numpy.array([
@@ -1101,7 +1112,7 @@ class TestSortDispatch:
 
     @pytest.mark.parametrize('dtype', [
         'int16', 'int32', 'float16', 'float32', 'float64',
-    ] + (['bfloat16'] if cupy._util.BF16 is not None else []))
+    ] + (['bfloat16'] if _TEST_BFLOAT16 else []))
     @pytest.mark.parametrize('size', [2048, 10007])
     @pytest.mark.parametrize('return_indices', [False, True])
     def test_radix_1d_dispatch(self, dtype, size, return_indices):
