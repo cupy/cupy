@@ -21,6 +21,7 @@ from cupy.cuda import runtime
 from cupy.testing import _condition
 from cupyx.scipy import sparse
 import cupyx.scipy.sparse.linalg  # NOQA
+from cupyx.scipy.sparse.linalg import _lobpcg
 
 
 @testing.parameterize(*testing.product({
@@ -2307,6 +2308,35 @@ class TestLOBPCG:
 
         # Assert the number of iterations
         assert len(l_h) == 22
+
+
+@pytest.mark.parametrize('dtype', [numpy.float32, numpy.float64,
+                                   numpy.complex64, numpy.complex128])
+class TestLOBPCGCholesky:
+    """LOBPCG's `_cholesky` must report a failed factorization on every
+    backend, so that lobpcg can restart without the P directions.
+
+    rocSOLVER leaves the non-positive pivot on the diagonal instead of
+    writing NaN, so a NaN-only check misses the failure there.
+    """
+
+    @pytest.mark.parametrize('B', [
+        [[1, 2], [2, 1]],  # indefinite: eigenvalues 3 and -1
+        [[1, 1], [1, 1]],  # singular: the second pivot is exactly 0
+    ])
+    def test_not_positive_definite(self, dtype, B):
+        B = cupy.array(B, dtype=dtype)
+        with pytest.raises(numpy.linalg.LinAlgError):
+            _lobpcg._cholesky(B)
+
+    def test_positive_definite(self, dtype):
+        if numpy.dtype(dtype).kind == 'c':
+            B = [[4, 1 + 1j], [1 - 1j, 3]]
+        else:
+            B = [[4, 2], [2, 3]]
+        B = cupy.array(B, dtype=dtype)
+        testing.assert_array_equal(
+            _lobpcg._cholesky(B), cupy.linalg.cholesky(B))
 
 
 @testing.with_requires('scipy')
