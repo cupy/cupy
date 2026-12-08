@@ -32,7 +32,7 @@ from cupy._core import core
 from cupy._core._cuda_compute_common import _get_cuda_compute
 from cupy._core._cuda_compute_common import cached_algorithm
 from cupy._core._scalar import format_type_decls, get_typename
-from cupy.cuda import memory, runtime
+from cupy.cuda import runtime
 
 
 _SUPPORTED_DTYPES = frozenset(
@@ -77,28 +77,12 @@ def _get_cuda_compute_for_sort():
     return _cuda_compute_for_sort
 
 
-class _KeyBuffer:
-    """Aligned device storage exposing a packed key layout to cuda.compute."""
-
-    def __init__(self, size, dtype):
-        self.dtype = dtype
-        self.size = size
-        self.shape = (size,)
-        self.ndim = 1
-        alignment = dtype.alignment
-        nbytes = size * dtype.itemsize
-        self._storage = memory.alloc(nbytes + alignment - 1)
-        offset = self._storage.ptr % alignment
-        self.data = (self._storage if offset == 0
-                     else self._storage + (alignment - offset))
-        self.__cuda_array_interface__ = {
-            "shape": self.shape, "strides": None, "typestr": dtype.str,
-            "descr": dtype.descr, "data": (self.data.ptr, False),
-            "version": 3,
-        }
-
-
 def _key_dtype(dtype):
+    if dtype.kind == 'c':
+        # Match the comparator's Complex<T> and allow component-aligned views.
+        real_dtype = numpy.dtype(f'f{dtype.itemsize // 2}')
+        dtype = numpy.dtype(
+            [('real', real_dtype), ('imag', real_dtype)], align=True)
     return numpy.dtype([('row', numpy.intp), ('value', dtype)], align=True)
 
 
@@ -525,21 +509,12 @@ def _sort_radix_1d(compute, a, descending, return_indices, *,
 
 def _copy_key_values(keys_out, result):
     """Extract values from packed keys without imposing vector alignment."""
-    layout = keys_out.dtype
-    value_ptr = keys_out.data + layout.fields['value'][1]
+    values = keys_out['value'][:result.size]
     if result.dtype.kind == 'c':
-        # Packed complex fields have component alignment; copying as
-        # real components avoids vector-alignment requirements.
-        real_dtype = numpy.dtype(f'float{result.dtype.itemsize * 4}')
-        values = cupy.ndarray(
-            (result.size, 2), dtype=real_dtype, memptr=value_ptr,
-            strides=(layout.itemsize, real_dtype.itemsize))
-        result.view(real_dtype).reshape(-1, 2)[...] = values
-    else:
-        values = cupy.ndarray(
-            (result.size,), dtype=result.dtype, memptr=value_ptr,
-            strides=(layout.itemsize,))
-        result.reshape(-1)[...] = values
+        real_dtype = values.dtype['real']
+        values = values[:, None].view(real_dtype)
+        result = result.view(real_dtype).reshape(-1, 2)
+    result[...] = values
 
 
 def _sort_row(a, result, descending, algorithm):
@@ -648,7 +623,7 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
             # Merge passes read output keys, so use packed storage with
             # the zip's layout instead of an output iterator proxy.
             assert keys_in.value_type.dtype.itemsize == layout.itemsize
-            keys_out = _KeyBuffer(batch_size, layout)
+            keys_out = cupy.empty(batch_size, dtype=layout)
         else:
             keys_in = a
             if dtype_name == 'complex64':

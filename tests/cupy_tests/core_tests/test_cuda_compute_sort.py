@@ -47,45 +47,6 @@ def _offset_allocator(offset):
     return allocate
 
 
-@pytest.mark.parametrize('dtype', ['float32', 'complex128'])
-@pytest.mark.parametrize('size', [0, 3])
-def test_key_buffer_alignment(dtype, size):
-    dtype = compute_sort._key_dtype(numpy.dtype(dtype))
-    allocator = cupy.cuda.get_allocator()
-    requested = []
-
-    def allocate(nbytes):
-        requested.append(nbytes)
-        return allocator(nbytes)
-
-    with cupy.cuda.using_allocator(allocate):
-        keys = compute_sort._KeyBuffer(size, dtype)
-    assert requested == [size * dtype.itemsize + dtype.alignment - 1]
-    assert keys.data is keys._storage
-    assert isinstance(keys.data.ptr, int)
-    assert keys.data.ptr % dtype.alignment == 0
-    assert keys.__cuda_array_interface__['data'][0] == keys.data.ptr
-
-
-@pytest.mark.parametrize('offset', range(8))
-@pytest.mark.parametrize('size', [0, 3])
-def test_key_buffer_alignment_correction(offset, size):
-    dtype = compute_sort._key_dtype(numpy.dtype('complex128'))
-    allocator = _offset_allocator(offset)
-    requested = []
-
-    def allocate(nbytes):
-        requested.append(nbytes)
-        return allocator(nbytes)
-
-    with cupy.cuda.using_allocator(allocate):
-        keys = compute_sort._KeyBuffer(size, dtype)
-    assert requested == [size * dtype.itemsize + dtype.alignment - 1]
-    assert keys.data.ptr % dtype.alignment == 0
-    assert keys.data.mem is keys._storage.mem
-    assert keys.__cuda_array_interface__['data'][0] == keys.data.ptr
-
-
 @pytest.mark.parametrize('algorithm,shape', [
     ('merge', (4,)), ('merge', (10007,)),
     ('merge', (2, 10007)), ('merge', (2, 3, 257)),
@@ -656,8 +617,6 @@ def test_single_row_batch_dispatch(dtype, descending, algorithm):
         a = cupy.asarray(host)
         with (
             mock.patch.object(compute_sort, '_SORT_BATCH_SIZE', 10007),
-            mock.patch.object(compute_sort, '_KeyBuffer',
-                              side_effect=AssertionError('Row keys')),
             mock.patch.object(compute_sort, '_run_merge_sort',
                               wraps=compute_sort._run_merge_sort) as merge,
             mock.patch.object(compute_sort, '_sort_radix_1d',
