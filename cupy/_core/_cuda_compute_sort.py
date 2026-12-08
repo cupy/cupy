@@ -31,8 +31,9 @@ from cupy import _util
 from cupy._core import core
 from cupy._core._cuda_compute_common import _get_cuda_compute
 from cupy._core._cuda_compute_common import cached_algorithm
+from cupy._core._kernel import _check_peer_access
 from cupy._core._scalar import format_type_decls, get_typename
-from cupy.cuda import runtime
+from cupy.cuda import device, runtime
 
 
 _SUPPORTED_DTYPES = frozenset(
@@ -574,106 +575,106 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
     compute = _get_cuda_compute_for_sort()
     if compute is None:
         return None
-    with a.device:
-        if a.size == 0 or a.shape[-1] <= 1:
-            return (cupy.zeros(a.shape, dtype=numpy.intp)
-                    if return_indices else a.copy())
-        multi_row = a.ndim > 1
-        single_row_1d = dtype.kind in 'iuf' or dtype_name == 'bfloat16'
-        if multi_row and not return_indices:
-            width = a.shape[-1]
-            rows_per_batch = max(_SORT_BATCH_SIZE // width, 1)
-            if single_row_1d and (rows_per_batch == 1 or a.size == width):
-                # No composite row keys or row-ID operators are needed.
-                result = cupy.empty_like(a)
-                flat_input = a.reshape(-1)
-                flat_result = result.reshape(-1)
-                for start in range(0, a.size, width):
-                    stop = start + width
-                    if _sort_row(flat_input[start:stop],
-                                 flat_result[start:stop],
-                                 descending, algorithm) is None:
-                        return None
-                return result
-        if algorithm in radix_algorithms:
-            return _sort_radix_1d(
-                compute, a, bool(descending), return_indices,
-                overwrite_input=overwrite_input,
-                native=algorithm == 'radix_native' or rotate_nans,
-                rotate_nans=rotate_nans)
-        if not multi_row:
-            result = keys_out = cupy.empty_like(a)
-        ltoir, layout, source = _get_specialization(
-            a.dtype, bool(descending), multi_row)
-        comparator = compute.op.RawOp(ltoir=ltoir, name='strict_cmp')
-        if multi_row:
-            index_type = compute.types.from_numpy_dtype(_INDEX_DTYPE)
-            width_state = numpy.intp(a.shape[-1]).tobytes()
-            row_op = compute.op.RawOp(
-                ltoir=ltoir, name='row_id', state=width_state,
-                state_alignment=_INDEX_DTYPE.alignment)
-            row_ids = compute.TransformIterator(
-                compute.CountingIterator(numpy.intp(0)), row_op,
-                value_type=index_type)
-            batch_size = a.size
-            if not return_indices:
-                batch_size = min(a.size, rows_per_batch * width)
+    if a.size == 0 or a.shape[-1] <= 1:
+        return (cupy.zeros(a.shape, dtype=numpy.intp)
+                if return_indices else a.copy())
+    _check_peer_access(a, device.get_device_id())
+    multi_row = a.ndim > 1
+    single_row_1d = dtype.kind in 'iuf' or dtype_name == 'bfloat16'
+    if multi_row and not return_indices:
+        width = a.shape[-1]
+        rows_per_batch = max(_SORT_BATCH_SIZE // width, 1)
+        if single_row_1d and (rows_per_batch == 1 or a.size == width):
+            # No composite row keys or row-ID operators are needed.
+            result = cupy.empty_like(a)
             flat_input = a.reshape(-1)
-            keys_in = compute.ZipIterator(row_ids, flat_input[:batch_size])
-            # Merge passes read output keys, so use packed storage with
-            # the zip's layout instead of an output iterator proxy.
-            assert keys_in.value_type.dtype.itemsize == layout.itemsize
-            keys_out = cupy.empty(batch_size, dtype=layout)
-        else:
-            keys_in = a
-            if dtype_name == 'complex64':
-                keys_in = keys_in.view(cupy.uint64)
-                keys_out = keys_out.view(cupy.uint64)
-            elif a.dtype.kind == 'b':
-                # CUB may normalize bool keys while moving them. Treat
-                # storage as bytes so the original representations survive.
-                keys_in = keys_in.view(cupy.uint8)
-                keys_out = keys_out.view(cupy.uint8)
-        if return_indices:
-            result = cupy.empty(a.shape, dtype=numpy.intp)
-            values_in = compute.CountingIterator(numpy.intp(0))
-            if multi_row:
-                column_op = compute.op.RawOp(
-                    ltoir=ltoir, name='column_id', state=width_state,
-                    state_alignment=_INDEX_DTYPE.alignment)
-                values_in = compute.TransformIterator(
-                    values_in, column_op, value_type=index_type)
-            values_out = result.reshape(-1)
-        else:
-            if multi_row:
-                result = cupy.empty_like(a)
-            values_in = values_out = None
-        operation = 'merge_argsort' if return_indices else 'merge_sort'
-        family = operation + ('_nd' if multi_row else '_1d')
-        key = (a.dtype if multi_row else keys_in.dtype, source)
-        if multi_row and not return_indices:
-            # Reset row IDs for each independent batch. Reuse the packed-key
-            # buffer, including for a final batch with fewer complete rows.
-            # Extract directly into the final result, preserving the input.
             flat_result = result.reshape(-1)
-            for start in range(0, a.size, batch_size):
-                stop = min(start + batch_size, a.size)
-                if single_row_1d and stop - start == width:
-                    if _sort_row(flat_input[start:stop],
-                                 flat_result[start:stop],
-                                 descending, algorithm) is None:
-                        return None
-                    continue
-                keys_in = compute.ZipIterator(row_ids, flat_input[start:stop])
-                _run_merge_sort(
-                    compute, family, key, keys_in, keys_out, comparator,
-                    stop - start)
-                _copy_key_values(keys_out, flat_result[start:stop])
-        else:
+            for start in range(0, a.size, width):
+                stop = start + width
+                if _sort_row(flat_input[start:stop],
+                             flat_result[start:stop],
+                             descending, algorithm) is None:
+                    return None
+            return result
+    if algorithm in radix_algorithms:
+        return _sort_radix_1d(
+            compute, a, bool(descending), return_indices,
+            overwrite_input=overwrite_input,
+            native=algorithm == 'radix_native' or rotate_nans,
+            rotate_nans=rotate_nans)
+    if not multi_row:
+        result = keys_out = cupy.empty_like(a)
+    ltoir, layout, source = _get_specialization(
+        a.dtype, bool(descending), multi_row)
+    comparator = compute.op.RawOp(ltoir=ltoir, name='strict_cmp')
+    if multi_row:
+        index_type = compute.types.from_numpy_dtype(_INDEX_DTYPE)
+        width_state = numpy.intp(a.shape[-1]).tobytes()
+        row_op = compute.op.RawOp(
+            ltoir=ltoir, name='row_id', state=width_state,
+            state_alignment=_INDEX_DTYPE.alignment)
+        row_ids = compute.TransformIterator(
+            compute.CountingIterator(numpy.intp(0)), row_op,
+            value_type=index_type)
+        batch_size = a.size
+        if not return_indices:
+            batch_size = min(a.size, rows_per_batch * width)
+        flat_input = a.reshape(-1)
+        keys_in = compute.ZipIterator(row_ids, flat_input[:batch_size])
+        # Merge passes read output keys, so use packed storage with
+        # the zip's layout instead of an output iterator proxy.
+        assert keys_in.value_type.dtype.itemsize == layout.itemsize
+        keys_out = cupy.empty(batch_size, dtype=layout)
+    else:
+        keys_in = a
+        if dtype_name == 'complex64':
+            keys_in = keys_in.view(cupy.uint64)
+            keys_out = keys_out.view(cupy.uint64)
+        elif a.dtype.kind == 'b':
+            # CUB may normalize bool keys while moving them. Treat
+            # storage as bytes so the original representations survive.
+            keys_in = keys_in.view(cupy.uint8)
+            keys_out = keys_out.view(cupy.uint8)
+    if return_indices:
+        result = cupy.empty(a.shape, dtype=numpy.intp)
+        values_in = compute.CountingIterator(numpy.intp(0))
+        if multi_row:
+            column_op = compute.op.RawOp(
+                ltoir=ltoir, name='column_id', state=width_state,
+                state_alignment=_INDEX_DTYPE.alignment)
+            values_in = compute.TransformIterator(
+                values_in, column_op, value_type=index_type)
+        values_out = result.reshape(-1)
+    else:
+        if multi_row:
+            result = cupy.empty_like(a)
+        values_in = values_out = None
+    operation = 'merge_argsort' if return_indices else 'merge_sort'
+    family = operation + ('_nd' if multi_row else '_1d')
+    key = (a.dtype if multi_row else keys_in.dtype, source)
+    if multi_row and not return_indices:
+        # Reset row IDs for each independent batch. Reuse the packed-key
+        # buffer, including for a final batch with fewer complete rows.
+        # Extract directly into the final result, preserving the input.
+        flat_result = result.reshape(-1)
+        for start in range(0, a.size, batch_size):
+            stop = min(start + batch_size, a.size)
+            if single_row_1d and stop - start == width:
+                if _sort_row(flat_input[start:stop],
+                             flat_result[start:stop],
+                             descending, algorithm) is None:
+                    return None
+                continue
+            keys_in = compute.ZipIterator(row_ids, flat_input[start:stop])
             _run_merge_sort(
-                compute, family, key, keys_in, keys_out, comparator, a.size,
-                values_in=values_in, values_out=values_out)
-        return result
+                compute, family, key, keys_in, keys_out, comparator,
+                stop - start)
+            _copy_key_values(keys_out, flat_result[start:stop])
+    else:
+        _run_merge_sort(
+            compute, family, key, keys_in, keys_out, comparator, a.size,
+            values_in=values_in, values_out=values_out)
+    return result
 
 
 def cuda_compute_sort(a, descending=False, *, algorithm='auto',
@@ -682,7 +683,7 @@ def cuda_compute_sort(a, descending=False, *, algorithm='auto',
 
     Return the result array on success, or None for unsupported inputs or an
     unavailable cuda.compute backend. Allocation failures propagate. Uses
-    the current stream on a's device. The merge-sort path's stability relies
+    the current device and stream. The merge-sort path's stability relies
     on the current CUB implementation, as described in the module docstring.
     This is an internal accelerator entry point, not public dispatch.
 
@@ -812,25 +813,25 @@ def cuda_compute_lexsort(keys, *, algorithm='auto'):
     compute = _get_cuda_compute_for_sort()
     if compute is None:
         return None
-    with keys.device:
-        num_keys, row_width = keys.shape
-        if row_width <= 1 or num_keys == 0:
-            return cupy.arange(row_width, dtype=numpy.intp)
-        if block_size is not None and block_size < num_keys:
-            return _lexsort_blocked(compute, keys, block_size)
-        ltoir, source = _get_lexsort_specialization(keys.dtype)
-        state = numpy.zeros((), dtype=_LEXSORT_STATE_DTYPE)
-        state['keys'] = keys.data.ptr
-        state['num_keys'] = num_keys
-        state['row_width'] = row_width
-        comparator = compute.op.RawOp(
-            ltoir=ltoir, name='lex_strict_cmp',
-            state=state.tobytes(),
-            state_alignment=_LEXSORT_STATE_DTYPE.alignment)
-        indices_in = compute.CountingIterator(numpy.intp(0))
-        indices_out = cupy.empty(row_width, dtype=numpy.intp)
-        key = (keys.dtype, source)
-        _run_merge_sort(
-            compute, 'merge_lexsort', key, indices_in, indices_out,
-            comparator, row_width)
-        return indices_out
+    num_keys, row_width = keys.shape
+    if row_width <= 1 or num_keys == 0:
+        return cupy.arange(row_width, dtype=numpy.intp)
+    _check_peer_access(keys, device.get_device_id())
+    if block_size is not None and block_size < num_keys:
+        return _lexsort_blocked(compute, keys, block_size)
+    ltoir, source = _get_lexsort_specialization(keys.dtype)
+    state = numpy.zeros((), dtype=_LEXSORT_STATE_DTYPE)
+    state['keys'] = keys.data.ptr
+    state['num_keys'] = num_keys
+    state['row_width'] = row_width
+    comparator = compute.op.RawOp(
+        ltoir=ltoir, name='lex_strict_cmp',
+        state=state.tobytes(),
+        state_alignment=_LEXSORT_STATE_DTYPE.alignment)
+    indices_in = compute.CountingIterator(numpy.intp(0))
+    indices_out = cupy.empty(row_width, dtype=numpy.intp)
+    key = (keys.dtype, source)
+    _run_merge_sort(
+        compute, 'merge_lexsort', key, indices_in, indices_out,
+        comparator, row_width)
+    return indices_out
