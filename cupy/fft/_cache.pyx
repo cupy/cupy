@@ -1,6 +1,7 @@
 # distutils: language = c++
 
 import gc
+import sys
 import weakref
 
 from cupy_backends.cuda.api cimport runtime
@@ -99,13 +100,15 @@ cdef class _Node:
         self.next = None
 
     def __repr__(self):
-        from cupy.cuda import cufft
+        # Native plans exist only once cupy.cuda.cufft is loaded, so avoid
+        # importing it just to label nvmath plans.
+        cufft = sys.modules.get('cupy.cuda.cufft')
 
         cdef str output
         cdef str plan_type = str(type(self.plan))
-        if isinstance(self.plan, cufft.Plan1d):
+        if cufft is not None and isinstance(self.plan, cufft.Plan1d):
             plan_type = 'Plan1d'
-        elif isinstance(self.plan, cufft.PlanNd):
+        elif cufft is not None and isinstance(self.plan, cufft.PlanNd):
             plan_type = 'PlanNd'
         elif 'cupy_callback' in plan_type:
             # <class 'cupy_callback.Plan1d'> or PlanNd
