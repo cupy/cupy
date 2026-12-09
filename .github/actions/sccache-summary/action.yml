@@ -31,7 +31,7 @@ runs:
           exit 0
         fi
 
-        python3 - <<'PYEOF'
+        python - <<'PYEOF'
         import json, os, urllib.parse
 
         json_file = os.environ["SCCACHE_JSON"]
