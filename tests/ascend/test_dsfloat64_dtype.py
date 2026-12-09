@@ -39,10 +39,26 @@ def test_name_helper():
     assert _dtype.resolve_dsdtype('float64') is None
 
 
-def test_planned_cos_routes():
-    routes = acl_utils.py_list_dsfloat_routes()
+@pytest.fixture(scope='module')
+def loaded_dsfloat_ops():
+    try:
+        acl_utils.py_load_dsfloat64_ops()
+    except RuntimeError as e:
+        pytest.skip(f'dsfloat64 custom ops unavailable: {e}')
+    return acl_utils
+
+
+def test_cos_route_after_load(loaded_dsfloat_ops):
+    routes = loaded_dsfloat_ops.py_list_dsfloat_routes()
     assert 'ascend_cos:dsfloat64 -> ascend_cos_dsfloat64' in routes
-    assert 'ascend_cos:dscomplex128 -> ascend_cos_dscomplex128' in routes
+
+
+def test_table_driven_registry(loaded_dsfloat_ops):
+    registered = {name for name, _ in loaded_dsfloat_ops.py_list_acl_ufuncs()}
+    dsfloat_ops = {n for n in registered if n.endswith('_dsfloat64')}
+    assert len(dsfloat_ops) >= 70
+    assert 'ascend_cos_dsfloat64' in dsfloat_ops
+    assert 'ascend_add_dsfloat64' in dsfloat_ops
 
 
 def test_availability_toggle():

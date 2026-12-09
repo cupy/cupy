@@ -16,6 +16,7 @@ from libc.stdint cimport (
     uint8_t, uint16_t, uint32_t, uint64_t,
     uintptr_t,
 )
+from libc.stddef cimport size_t
 from libc.string cimport memcpy, memset
 from libcpp.unordered_map cimport unordered_map as cpp_map
 from cython.operator cimport dereference as deref, preincrement as inc
@@ -87,6 +88,34 @@ cdef extern from "aclnn/opdev/common_types.h" nogil:
     aclnnStatus aclDestroyScalar(const aclScalar *scalar)
     aclnnStatus aclDestroyIntArray(const aclIntArray *array)
     const char *aclGetRecentErrMsg()
+
+ctypedef aclError (*Dsfloat64UnaryFunc)(
+    const aclTensor*, aclTensor*, aclrtStream) nogil except +
+ctypedef aclError (*Dsfloat64BinaryFunc)(
+    const aclTensor*, const aclTensor*, aclTensor*, aclrtStream) nogil except +
+
+cdef extern from "../acl_dsfloat64_ops.h" nogil:
+    cdef struct Dsfloat64UnaryEntry:
+        const char* cupy_name
+        const char* base_name
+        const char* aclnn_name
+        int route
+        Dsfloat64UnaryFunc func
+
+    cdef struct Dsfloat64BinaryEntry:
+        const char* cupy_name
+        const char* base_name
+        const char* aclnn_name
+        int route
+        Dsfloat64BinaryFunc func
+
+    aclError dsfloat64_load_ops(const char* so_path)
+    size_t dsfloat64_unary_count()
+    const Dsfloat64UnaryEntry* dsfloat64_unary_at(size_t index)
+    int dsfloat64_unary_available(size_t index)
+    size_t dsfloat64_binary_count()
+    const Dsfloat64BinaryEntry* dsfloat64_binary_at(size_t index)
+    int dsfloat64_binary_available(size_t index)
 
 # aclScalar 需要一起保活的 host 侧资源：aclScalar* -> Python 对象。
 # 目前只有 ACL_STRING 用得上（见 create_acl_scalar_from_py_str）。
@@ -650,6 +679,91 @@ cdef aclTensor* cupy_ndarray_to_acl_tensor(_ndarray_base cupy_array) except *:
         if acl_tensor != NULL:
             aclDestroyTensor(acl_tensor)
         raise e
+
+
+cdef aclTensor* cupy_dsfloat_array_to_acl_tensor(_ndarray_base cupy_array) except *:
+    """Convert a structured dsfloat array to the custom op's ACL_FLOAT AoS tensor.
+
+    dsfloat64 is stored as (hi, lo) float32 pairs.  CANN sees the same device
+    buffer as an ACL_FLOAT tensor with one extra trailing lane axis of length
+    2; strides are recomputed in float32 elements.  Non-contiguous / offset
+    views are materialized first (the custom op's Contiguous path is not
+    relied upon for out= correctness).
+    """
+    cdef:
+        str dsname = get_dsdtype_name(cupy_array.dtype)
+        object meta = cupy_array.dtype.metadata
+        int lanes = meta.get('lanes', 0) if meta is not None else 0
+        object owner_ref = cupy_array
+        int64_t* view_dims = NULL
+        int64_t* strides = NULL
+        int64_t* storage_dims = NULL
+        aclTensor* acl_tensor = NULL
+        int i
+        int ndim
+        Py_ssize_t item_size
+        _AclTensorOwner owner
+
+    if dsname != 'dsfloat64' or lanes != 2:
+        raise NotImplementedError(
+            f'no ACL_FLOAT AoS conversion for dsfloat dtype {dsname!r}')
+
+    if cupy_array.size and (
+            not cupy_array._c_contiguous or _needs_materialize(cupy_array)):
+        cupy_array = _materialize_host(cupy_array)
+        owner_ref = cupy_array
+
+    ndim = len(cupy_array._shape) + 1
+    item_size = cupy_array.dtype.itemsize
+    view_dims = <int64_t*>PyMem_Malloc(ndim * sizeof(int64_t))
+    strides = <int64_t*>PyMem_Malloc(ndim * sizeof(int64_t))
+    storage_dims = <int64_t*>PyMem_Malloc(ndim * sizeof(int64_t))
+    if view_dims == NULL or strides == NULL or storage_dims == NULL:
+        raise MemoryError('Failed to allocate dsfloat tensor dimension arrays')
+
+    try:
+        for i in range(ndim - 1):
+            view_dims[i] = cupy_array._shape[i]
+            # byte strides -> f32-element strides (one logical element = lanes f32s)
+            strides[i] = (cupy_array._strides[i] // item_size) * lanes
+            storage_dims[i] = cupy_array._shape[i]
+        view_dims[ndim - 1] = lanes
+        strides[ndim - 1] = 1
+        storage_dims[ndim - 1] = lanes
+
+        acl_tensor = aclCreateTensor(
+            view_dims, ndim,
+            aclDataType.ACL_FLOAT,
+            strides, 0, ACL_FORMAT_ND,
+            storage_dims, ndim,
+            <void*>cupy_array.data.ptr)
+        if acl_tensor == NULL:
+            raise RuntimeError('Failed to create ACL tensor for dsfloat64')
+
+        owner = _AclTensorOwner()
+        owner._init(owner_ref, view_dims, strides, storage_dims)
+        cupy_acl_tensor_owners[<uintptr_t>acl_tensor] = owner
+        view_dims = NULL
+        strides = NULL
+        storage_dims = NULL
+        return acl_tensor
+    except Exception:
+        if view_dims != NULL:
+            PyMem_Free(view_dims)
+        if strides != NULL:
+            PyMem_Free(strides)
+        if storage_dims != NULL:
+            PyMem_Free(storage_dims)
+        if acl_tensor != NULL:
+            aclDestroyTensor(acl_tensor)
+        raise
+
+
+cdef aclTensor* cupy_io_array_to_acl_tensor(_ndarray_base cupy_array) except *:
+    """Shared tensor conversion for both dispatch channels."""
+    if get_dsdtype_name(cupy_array.dtype) is not None:
+        return cupy_dsfloat_array_to_acl_tensor(cupy_array)
+    return cupy_ndarray_to_acl_tensor(cupy_array)
 
 
 # aclTensor* -> _AclTensorOwner（数据保活引用 + 维度数组）
@@ -1413,7 +1527,7 @@ cdef aclError launch_general_func_raw(str opname, sequence ins, sequence outs, l
         for op in _wb_ins:
             typ = type(op)
             if issubclass(typ, _ndarray_base):
-                intensors.push_back(cupy_ndarray_to_acl_tensor(op))
+                intensors.push_back(cupy_io_array_to_acl_tensor(op))
             elif opname in _SCALAR_AS_TENSOR_OPS and typ is _cupy_scalar:
                 # 标量操作数物化成 0-d 设备数组：CScalar 已按 loop dtype
                 # 物化（M-D1），取回 numpy 标量后 cupy.array 走创建路径的
@@ -1440,7 +1554,7 @@ cdef aclError launch_general_func_raw(str opname, sequence ins, sequence outs, l
         for op in _wb_outs:
             typ = type(op)
             if issubclass(typ, _ndarray_base):
-                outtensors.push_back(cupy_ndarray_to_acl_tensor(op))
+                outtensors.push_back(cupy_io_array_to_acl_tensor(op))
 
         # Phase 2（nogil）：二段接口调用只触碰 C 对象；Phase 1/3（Python ->
         # C 转换、错误转换与资源回收）保持在 GIL 段（nogil 改造计划 §3）。
@@ -1485,7 +1599,7 @@ cdef vector[aclTensor*] _create_ops_vector(sequence ins, sequence outs) except *
         for op in ins:
             typ = type(op)
             if issubclass(typ, _ndarray_base):
-                tensors.push_back(cupy_ndarray_to_acl_tensor(op))
+                tensors.push_back(cupy_io_array_to_acl_tensor(op))
             elif typ is _cupy_scalar:
                 pass # scalar_ptr has been processed above
             else:
@@ -1494,7 +1608,7 @@ cdef vector[aclTensor*] _create_ops_vector(sequence ins, sequence outs) except *
         for op in outs: # out is tensor
             typ = type(op)
             if issubclass(typ, _ndarray_base):
-                tensors.push_back(cupy_ndarray_to_acl_tensor(op))
+                tensors.push_back(cupy_io_array_to_acl_tensor(op))
             else:
                 raise RuntimeError("Operand is not ndarray: ", op)
     except Exception:
@@ -1514,16 +1628,50 @@ cdef dict _custom_kernel_specs = {}
 # ---------------------------------------------------------------------------
 # dsfloat64 / dscomplex128 dtype routing
 #
-# 表键是（归一化后的 ascend_<op>, dsfloat dtype 全名），值是独立注册的算子名。
-# 这里只保留“计划中的路由”；真实 wrapper 未注册前 availability 为 False，
-# 命中 dsfloat 操作数时响亮报错，不静默进入 uint/float64 promote 层。
+# 注册表在 dlopen 成功之后由 C++ 表驱动填充；so 缺失时表为空，不会有任何
+# dsfloat64 算子进入 _builtin_operators。dsfloat 操作数仍然在派发前被识别，
+# 未命中路由时响亮报错，不静默进入 uint/float64 promote 层。
 # ---------------------------------------------------------------------------
-cdef dict _DSDTYPE_OP_ROUTES = {
-    ('ascend_cos', 'dsfloat64'): 'ascend_cos_dsfloat64',
-    ('ascend_cos', 'dscomplex128'): 'ascend_cos_dscomplex128',
-}
-cdef object _DSFLOAT_ROUTED_TARGETS = frozenset(_DSDTYPE_OP_ROUTES.values())
+cdef dict _DSDTYPE_OP_ROUTES = {}
+cdef object _DSFLOAT_ROUTED_TARGETS = frozenset()
 cdef bint _dsfloat64_ops_available = False
+cdef bint _dsfloat64_registered = False
+
+
+cdef void _register_dsfloat64_ops() except *:
+    """Register every resolved dsfloat64 trampoline like a native aclnn op."""
+    global _DSDTYPE_OP_ROUTES, _DSFLOAT_ROUTED_TARGETS, _dsfloat64_registered
+    cdef FuncPtrUnion func_ptr
+    cdef size_t i
+    cdef const Dsfloat64UnaryEntry* unary
+    cdef const Dsfloat64BinaryEntry* binary
+
+    if _dsfloat64_registered:
+        return
+    memset(&func_ptr, 0, sizeof(FuncPtrUnion))
+
+    for i in range(dsfloat64_unary_count()):
+        if not dsfloat64_unary_available(i):
+            continue
+        unary = dsfloat64_unary_at(i)
+        func_ptr.unary_op = unary.func
+        register_acl_ufunc(unary.cupy_name, UNARY_OP, func_ptr)
+        if unary.route:
+            _DSDTYPE_OP_ROUTES[(unary.base_name.decode(), 'dsfloat64')] = (
+                unary.cupy_name.decode())
+
+    for i in range(dsfloat64_binary_count()):
+        if not dsfloat64_binary_available(i):
+            continue
+        binary = dsfloat64_binary_at(i)
+        func_ptr.binary_op = binary.func
+        register_acl_ufunc(binary.cupy_name, BINARY_OP, func_ptr)
+        if binary.route:
+            _DSDTYPE_OP_ROUTES[(binary.base_name.decode(), 'dsfloat64')] = (
+                binary.cupy_name.decode())
+
+    _DSFLOAT_ROUTED_TARGETS = frozenset(_DSDTYPE_OP_ROUTES.values())
+    _dsfloat64_registered = True
 
 
 cdef bint has_dsfloat_io(object ins, object outs) except *:
@@ -1557,6 +1705,39 @@ def py_set_dsfloat64_ops_available(bint available=True):
     """Enable planned dsfloat routes only after the custom op so is loaded."""
     global _dsfloat64_ops_available
     _dsfloat64_ops_available = available
+
+
+def py_load_dsfloat64_ops(str so_path=''):
+    """dlopen the custom dsfloat64 ops and enable routes on success.
+
+    An empty path uses the same discovery as the import-time hook:
+    ``CUPY_ASCEND_DSFLOAT64_OPS_SO`` / ``..._DIR`` / package / OPP / repo dist.
+    """
+    cdef bytes path
+    cdef aclError ret
+    import ctypes
+    import os
+    if not so_path:
+        from cupy.backends import ascend as _ascend_backend
+        so_path = _ascend_backend._find_dsfloat64_ops_so()
+    path = so_path.encode('utf-8') if so_path else b''
+    _ascend_home = os.environ.get('ASCEND_HOME_PATH', '')
+    if _ascend_home:
+        # libdsfloat64_ops.so has no DT_NEEDED on libopapi but references
+        # l0op::* from it.  Force it into the global scope from Python: this
+        # is the only load path verified to satisfy the custom library's
+        # undefined symbols on CANN 9.2.
+        ctypes.CDLL(
+            os.path.join(_ascend_home, 'lib64', 'libopapi.so'),
+            mode=ctypes.RTLD_GLOBAL)
+    ret = dsfloat64_load_ops(<const char*>path)
+    if ret != 0:
+        raise RuntimeError(
+            f'failed to load dsfloat64 custom ops from {so_path or "<default>"!r} '
+            f'(aclError={ret})')
+    _register_dsfloat64_ops()
+    global _dsfloat64_ops_available
+    _dsfloat64_ops_available = True
 
 
 def py_dsfloat_ops_available():

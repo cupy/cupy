@@ -202,26 +202,54 @@ except Exception:  # noqa: BLE001 - never break import
 # optional dsfloat64 custom aclnn ops
 # The .so is not linked at build time.  Routes stay disabled unless the user
 # explicitly opts in and the library can be loaded, so source builds without
-# libascend_dsfloat64_ops.so keep working.
+# libdsfloat64_ops.so keep working.
 # ---------------------------------------------------------------------------
+def _find_dsfloat64_ops_so() -> str:
+    """Locate libdsfloat64_ops.so without requiring build-time linkage."""
+    import glob
+
+    explicit = os.environ.get('CUPY_ASCEND_DSFLOAT64_OPS_SO', '')
+    if explicit:
+        return explicit if os.path.isfile(explicit) else ''
+
+    candidates = []
+    env_dir = os.environ.get('CUPY_ASCEND_DSFLOAT64_OPS_DIR', '')
+    if env_dir:
+        candidates.append(os.path.join(env_dir, 'libdsfloat64_ops.so'))
+    candidates.append(os.path.join(
+        os.path.dirname(__file__), 'lib', 'libdsfloat64_ops.so'))
+    ascend_home = os.environ.get('ASCEND_HOME_PATH', '')
+    if ascend_home:
+        candidates.append(os.path.join(
+            ascend_home, 'opp', 'vendors', 'dsfloat64_mul_custom',
+            'op_api', 'lib', 'libdsfloat64_ops.so'))
+    repo_root = os.path.abspath(os.path.join(
+        os.path.dirname(__file__), '..', '..', '..'))
+    candidates.extend(sorted(glob.glob(os.path.join(
+        repo_root, 'multiprecision_ascend', 'dsfloat64_ops', 'dist', '*',
+        'lib', 'libdsfloat64_ops.so'))))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return ''
+
+
 def _register_dsfloat64_ops() -> None:
     if not os.environ.get('CUPY_ASCEND_DSFLOAT64_OPS'):
         return
-    so_path = os.environ.get('CUPY_ASCEND_DSFLOAT64_OPS_SO', '')
-    if not so_path or not os.path.isfile(so_path):
-        import warnings
+    import warnings
+    so_path = _find_dsfloat64_ops_so()
+    if not so_path:
         warnings.warn(
-            'dsfloat64 custom ops requested but CUPY_ASCEND_DSFLOAT64_OPS_SO '
-            'is unset or points to a missing file; dsfloat routes disabled',
+            'dsfloat64 custom ops requested but libdsfloat64_ops.so was not '
+            'found; set CUPY_ASCEND_DSFLOAT64_OPS_SO / '
+            'CUPY_ASCEND_DSFLOAT64_OPS_DIR or install the custom OPP package; '
+            'dsfloat routes disabled',
             RuntimeWarning)
         return
-    import ctypes
-    import warnings
     try:
-        ctypes.CDLL(
-            so_path, mode=ctypes.RTLD_LAZY | ctypes.RTLD_GLOBAL)
         from cupy.backends.ascend.api import acl_utils
-        acl_utils.py_set_dsfloat64_ops_available(True)
+        acl_utils.py_load_dsfloat64_ops(so_path)
     except Exception as e:  # noqa: BLE001 - never break import
         warnings.warn(f'dsfloat64 custom ops disabled: {e}', RuntimeWarning)
 

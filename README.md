@@ -121,17 +121,25 @@ explicit: this release does **not** automatically convert `float64` arrays to
 operator coverage is incomplete and unsupported cases fail loudly — it is not
 dsfloat64 auto-demotion.
 
-The dtype definitions are always available. Custom dsfloat operators are
-optional and disabled by default so builds without
-`libascend_dsfloat64_ops.so` are unaffected. To enable them, load the library
-at runtime:
+The dtype definitions are always available. The first custom operator is
+`cupy.cos` on `dsfloat64`; other dsfloat ufuncs raise `NotImplementedError`.
+Custom ops are optional and disabled by default, so builds without
+`libdsfloat64_ops.so` are unaffected. Enable them at runtime:
 
 ```sh
 export CUPY_ASCEND_DSFLOAT64_OPS=1
-export CUPY_ASCEND_DSFLOAT64_OPS_SO=/path/to/libascend_dsfloat64_ops.so
+# Optional when the library is outside the default search paths:
+# export CUPY_ASCEND_DSFLOAT64_OPS_SO=/path/to/libdsfloat64_ops.so
+# export CUPY_ASCEND_DSFLOAT64_OPS_DIR=/path/to/dsfloat64/lib
 ```
 
-When the library is absent and a dsfloat operator is used, CuPy raises
+The loader searches `CUPY_ASCEND_DSFLOAT64_OPS_SO`,
+`CUPY_ASCEND_DSFLOAT64_OPS_DIR`, `cupy/backends/ascend/lib/`, the installed
+custom OPP vendor directory, and `multiprecision_ascend/dsfloat64_ops/dist/*/lib/`.
+Source builds auto-detect the dist headers; set `CUPY_BUILD_DSFLOAT64_OPS=0/1`
+to force an empty/full registry. On an NPU machine the custom OPP package must
+also be installed so its tiling/kernel binaries are discoverable. Without the
+library, no dsfloat operators are registered and dsfloat operands raise
 `NotImplementedError` instead of silently falling back to `float32`.
 
 ## Support Matrix

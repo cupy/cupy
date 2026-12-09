@@ -100,16 +100,24 @@ x = cupy.asarray(cpu_double_array, dtype=cupy.dsfloat64)
 数组自动转成 `dsfloat64`。其他文档中提到的 `auto` 模式指 AICPU 路径；其算子
 覆盖不完整，不支持的算子会直接报错，不等价于 dsfloat64 自动降档。
 
-dtype 定义始终可用。dsfloat 自定义算子是可选能力，默认关闭，因此没有
-`libascend_dsfloat64_ops.so` 的构建不受影响。需要时在运行时加载：
+dtype 定义始终可用。首个自定义算子是 `dsfloat64` 上的 `cupy.cos`；其他
+dsfloat ufunc 会抛出 `NotImplementedError`。自定义算子可选且默认关闭，因此没有
+`libdsfloat64_ops.so` 的构建不受影响。需要时在运行时启用：
 
 ```sh
 export CUPY_ASCEND_DSFLOAT64_OPS=1
-export CUPY_ASCEND_DSFLOAT64_OPS_SO=/path/to/libascend_dsfloat64_ops.so
+# 库不在默认搜索路径时可选指定：
+# export CUPY_ASCEND_DSFLOAT64_OPS_SO=/path/to/libdsfloat64_ops.so
+# export CUPY_ASCEND_DSFLOAT64_OPS_DIR=/path/to/dsfloat64/lib
 ```
 
-so 缺失且使用 dsfloat 算子时，CuPy 抛出 `NotImplementedError`，不会静默退回
-`float32`。
+加载器依次搜索 `CUPY_ASCEND_DSFLOAT64_OPS_SO`、
+`CUPY_ASCEND_DSFLOAT64_OPS_DIR`、`cupy/backends/ascend/lib/`、已安装的自定义
+OPP vendor 目录以及 `multiprecision_ascend/dsfloat64_ops/dist/*/lib/`。源码构建
+会自动检测 dist 头文件；可用 `CUPY_BUILD_DSFLOAT64_OPS=0/1` 强制空/完整注册表。
+NPU 机器还需安装自定义 OPP 包，使 tiling/kernel 二进制可被发现。so 缺失时不会
+注册任何 dsfloat 算子，使用 dsfloat 操作数会抛出 `NotImplementedError`，不会
+静默退回 `float32`。
 
 ## 支持矩阵
 
