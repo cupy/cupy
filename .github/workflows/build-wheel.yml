@@ -42,6 +42,11 @@ jobs:
                  (inputs.host-platform == 'linux-aarch64' && 'ubuntu-22.04-arm') ||
                  (inputs.host-platform == 'win-64'        && 'windows-2022')     ||
                  (inputs.host-platform == 'win-arm64'     && 'windows-11-arm') }}
+    env:
+      # nvmath-python can't be installed on these targets yet (#10473): no
+      # wheels for 3.15 or win-arm64, and on Windows it requires pywin32,
+      # which has no free-threaded wheels.
+      CUPY_USE_CUDA_PYTHON: ${{ (startsWith(matrix.python-version, '3.15') || inputs.host-platform == 'win-arm64' || (startsWith(inputs.host-platform, 'win') && endsWith(matrix.python-version, 't'))) && '0' || '1' }}
     steps:
       - name: Verify LongPathsEnabled on Windows
         if: ${{ startsWith(inputs.host-platform, 'win') }}
@@ -100,34 +105,8 @@ jobs:
       #   if: ${{ inputs.host-platform == 'linux-64' && endsWith(matrix.python-version, 't') }}
       #   uses: ./.github/actions/free-disk-space
 
-      # Pinned rather than `latest`: an sccache release can change its cache-key
-      # format (v0.17.0-rapids.0 split CUDA caching into per-sub-tool
-      # ptxas/cicc/cudafe++), which invalidates the warm GHA sccache cache and
-      # forces a full recompile on every PR until the shared cache re-warms.
-      # Bump SCCACHE_VERSION deliberately.
       - name: Install pinned rapidsai/sccache
-        env:
-          HOST_PLATFORM: ${{ inputs.host-platform }}
-          SCCACHE_VERSION: v0.17.0-rapids.4
-        run: |
-          case "${HOST_PLATFORM}" in
-            linux-*)    URL_TRIPLE="$(uname -m)-unknown-linux-musl"; SCCACHE_BIN="sccache" ;;
-            win-64)     URL_TRIPLE="x86_64-pc-windows-msvc";         SCCACHE_BIN="sccache.exe" ;;
-            win-arm64)  URL_TRIPLE="aarch64-pc-windows-msvc";        SCCACHE_BIN="sccache.exe" ;;
-            *)          echo "Unsupported host-platform: ${HOST_PLATFORM}" >&2; exit 1 ;;
-          esac
-          mkdir -p sccache_bin
-          curl -fsSL "https://github.com/rapidsai/sccache/releases/download/${SCCACHE_VERSION}/sccache-${URL_TRIPLE}.tar.gz" \
-            | tar -C sccache_bin -xzf - --wildcards --strip-components=1 "*/${SCCACHE_BIN}"
-          SCCACHE_BIN_DIR="$(pwd)/sccache_bin"
-          SCCACHE_BIN_FULL="${SCCACHE_BIN_DIR}/${SCCACHE_BIN}"
-          # On Windows, convert Git Bash's POSIX form to a native Windows path.
-          if [[ "${HOST_PLATFORM}" == win-* ]]; then
-            SCCACHE_BIN_DIR="$(cygpath -w "${SCCACHE_BIN_DIR}")"
-            SCCACHE_BIN_FULL="$(cygpath -w "${SCCACHE_BIN_FULL}")"
-          fi
-          echo "${SCCACHE_BIN_DIR}" >> "$GITHUB_PATH"
-          echo "SCCACHE_PATH=${SCCACHE_BIN_FULL}" >> "$GITHUB_ENV"
+        uses: ./.github/actions/install-sccache
 
       # xref: https://github.com/orgs/community/discussions/42856#discussioncomment-7678867
       - name: Adding addtional GHA cache-related env vars
@@ -135,9 +114,7 @@ jobs:
         with:
           script: |
             core.exportVariable('ACTIONS_CACHE_SERVICE_V2', 'on');
-            core.exportVariable('ACTIONS_CACHE_URL', process.env['ACTIONS_CACHE_URL'] || '');
             core.exportVariable('ACTIONS_RESULTS_URL', process.env['ACTIONS_RESULTS_URL'] || '');
-            core.exportVariable('ACTIONS_RUNTIME_URL', process.env['ACTIONS_RUNTIME_URL'] || '');
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env['ACTIONS_RUNTIME_TOKEN'] || '');
 
       - name: Set up Python
@@ -213,6 +190,10 @@ jobs:
         with:
           host-platform: ${{ inputs.host-platform }}
           cuda-version: ${{ inputs.cuda-version }}
+          # TODO: once every target builds with CUDA Python (#10473), drop
+          # cuBLAS, cuSPARSE and cuSOLVER, which nvmath-python loads at run
+          # time. They stay until then so all jobs share one cached mini CTK:
+          # cuda-components: "cuda_nvcc,cuda_cudart,cuda_crt,cuda_cuxxfilt,libnvvm,cuda_nvrtc,cuda_nvtx,cuda_profiler_api,cuda_cccl,libnvjitlink,libcufft,libcurand"
           cuda-components: "cuda_nvcc,cuda_cudart,cuda_crt,cuda_cuxxfilt,libnvvm,cuda_nvrtc,cuda_nvtx,cuda_profiler_api,cuda_cccl,libnvjitlink,libcublas,libcufft,libcurand,libcusparse,libcusolver"
           cuda-path: ${{ runner.temp }}/cuda_toolkit
 
@@ -274,6 +255,7 @@ jobs:
             CUPY_LIBRARY_PATH
             CUPY_PACKAGE_NAME
             CUPY_NUM_BUILD_JOBS
+            CUPY_USE_CUDA_PYTHON
           # NOTE: cibuildwheel resolves CIBW_ENVIRONMENT_<PLATFORM> *in place
           # of* CIBW_ENVIRONMENT (last-match-wins, no merging -- see
           # OptionsReader.get() in cibuildwheel/options.py). A generic
@@ -281,11 +263,12 @@ jobs:
           # define a platform block, so keep shared variables duplicated in
           # BOTH platform blocks below.
           # LDFLAGS=-Wl,--as-needed mirrors cupy-release-tools' build-wrapper;
-          # cupy_builder links every _cuda_files module against
-          # -lcublas -lcufft -lcurand -lcusparse. Without --as-needed, ld
-          # marks DT_NEEDED for all four on every .so even when unreferenced,
-          # so `import cupy._core.<mod>` dlopen-fails in a bare env before
-          # cuda-pathfinder can preload the libs.
+          # cupy_builder links every _cuda_files module against -lcufft.
+          # Without --as-needed, ld marks DT_NEEDED for it on every .so even
+          # when unreferenced, so `import cupy._core.<mod>` dlopen-fails in a
+          # bare env before cuda-pathfinder can preload the libs.
+          # sccache: skip the startup cache check and back off on repeated
+          # cache errors (NVIDIA/cuda-python#3273).
           CIBW_ENVIRONMENT_LINUX: >
             CUDA_PATH=/host/${{ env.CUDA_PATH }}
             LDFLAGS="-Wl,--as-needed ${LDFLAGS}"
@@ -294,14 +277,14 @@ jobs:
             CXX="/host/${{ env.SCCACHE_PATH }} c++"
             NVCC="/host/${{ env.SCCACHE_PATH }} /host/${{ env.CUDA_PATH }}/bin/nvcc"
             SCCACHE_GHA_ENABLED=true
+            SCCACHE_SKIP_CACHE_CHECK=true
+            SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_COUNT=5
+            SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_WINDOW_SIZE_SECS=5
             ACTIONS_RUNTIME_TOKEN=${{ env.ACTIONS_RUNTIME_TOKEN }}
-            ACTIONS_RUNTIME_URL=${{ env.ACTIONS_RUNTIME_URL }}
             ACTIONS_RESULTS_URL=${{ env.ACTIONS_RESULTS_URL }}
-            ACTIONS_CACHE_URL=${{ env.ACTIONS_CACHE_URL }}
             ACTIONS_CACHE_SERVICE_V2=${{ env.ACTIONS_CACHE_SERVICE_V2 }}
-            SCCACHE_DIR=/host/${{ env.SCCACHE_DIR }}
-            SCCACHE_CACHE_SIZE=${{ env.SCCACHE_CACHE_SIZE }}
             CUPY_TEST_CYTHON_NOEXCEPT=1
+            CUPY_BUILD_WERROR=1
           # Windows builds run natively (no container), so the ACTIONS_*
           # values would flow in from the job environment -- but set them
           # explicitly anyway so both platform blocks are self-contained.
@@ -309,14 +292,14 @@ jobs:
             CUDA_PATH="$(cygpath -w ${{ env.CUDA_PATH }})"
             NVCC="sccache nvcc"
             SCCACHE_GHA_ENABLED=true
+            SCCACHE_SKIP_CACHE_CHECK=true
+            SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_COUNT=5
+            SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_WINDOW_SIZE_SECS=5
             ACTIONS_RUNTIME_TOKEN=${{ env.ACTIONS_RUNTIME_TOKEN }}
-            ACTIONS_RUNTIME_URL=${{ env.ACTIONS_RUNTIME_URL }}
             ACTIONS_RESULTS_URL=${{ env.ACTIONS_RESULTS_URL }}
-            ACTIONS_CACHE_URL=${{ env.ACTIONS_CACHE_URL }}
             ACTIONS_CACHE_SERVICE_V2=${{ env.ACTIONS_CACHE_SERVICE_V2 }}
-            SCCACHE_DIR='${{ env.SCCACHE_DIR }}'
-            SCCACHE_CACHE_SIZE=${{ env.SCCACHE_CACHE_SIZE }}
             CUPY_TEST_CYTHON_NOEXCEPT=1
+            CUPY_BUILD_WERROR=1
           CIBW_BEFORE_TEST_LINUX: >
             "/host/${{ env.SCCACHE_PATH }}" --show-adv-stats &&
             "/host/${{ env.SCCACHE_PATH }}" --show-stats --stats-format=json > /host/${{ github.workspace }}/sccache_cupy.json
@@ -378,6 +361,27 @@ jobs:
       - name: Check wheel
         run: |
           twine check --strict wheelhouse/*.whl
+          # setup.py only adds nvmath-python and cuda-bindings to the wheel's
+          # requirements when building with CUDA Python.
+          python - <<'EOF'
+          import glob, os, zipfile
+          from packaging.requirements import Requirement
+          use_cuda_python = os.environ['CUPY_USE_CUDA_PYTHON'] != '0'
+          for whl in glob.glob('wheelhouse/*.whl'):
+              with zipfile.ZipFile(whl) as z:
+                  name = next(n for n in z.namelist()
+                              if n.endswith('.dist-info/METADATA'))
+                  requires = [Requirement(line.removeprefix('Requires-Dist: '))
+                              for line in z.read(name).decode().splitlines()
+                              if line.startswith('Requires-Dist: ')]
+              print(whl, *requires, sep='\n  ')
+              # Requirements under an extra (e.g., `; extra == "test"`) do not count.
+              names = {r.name for r in requires if r.marker is None}
+              for package in ('nvmath-python', 'cuda-bindings'):
+                  assert (package in names) == use_cuda_python, (
+                      f'{whl} should {"" if use_cuda_python else "not "}'
+                      f'require {package}')
+          EOF
 
       - name: Upload wheel artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
