@@ -89,18 +89,25 @@ export CUPY_ASCEND_FLOAT64_MODE=off     # 绝不静默丢精度
 （4×float32 lane）。两者**没有单字母 typecode**，只能使用全名：
 
 ```python
+import numpy
 import cupy
 
 x = cupy.asarray(cpu_double_array, dtype=cupy.dsfloat64)
-# 或：cpu_double_array.astype('dsfloat64').to_xpu()
+# CPU float64 在 H2D 前被拆成 (hi, lo) float32 bits；
+# cupy.asnumpy(x) 会把这些 bits 转回原生 float64。
+
+# 显式 bits：已经是 dsfloat64 内存布局的 host 数组会原样拷贝。
+bits = numpy.empty(cpu_double_array.shape, dtype=cupy.dsfloat64)
+bits['hi'][:] = ...  # hi/lo float32 lanes
+y = cupy.asarray(bits)
 ```
 
 精度约 14 位十进制（高于 `float32`、低于 `float64`），但动态范围仍是
-`float32` 的范围。这两个 dtype 是显式 dtype：当前版本**不会**把 `float64`
-数组自动转成 `dsfloat64`。其他文档中提到的 `auto` 模式指 AICPU 路径；其算子
-覆盖不完整，不支持的算子会直接报错，不等价于 dsfloat64 自动降档。
+`float32` 的范围。转换只在显式指定目标 dtype 为 `dsfloat64` 时发生；其他文档中
+提到的 `auto` 模式指 AICPU 路径，不等价于 dsfloat64 自动降档，且不支持的算子
+会直接报错。
 
-dtype 定义始终可用。首个自定义算子是 `dsfloat64` 上的 `cupy.cos`；其他
+dtype 定义始终可用。`libdsfloat64_ops.so` 注册了常用 dsfloat64 算子；未注册的
 dsfloat ufunc 会抛出 `NotImplementedError`。自定义算子可选且默认关闭，因此没有
 `libdsfloat64_ops.so` 的构建不受影响。需要时在运行时启用：
 

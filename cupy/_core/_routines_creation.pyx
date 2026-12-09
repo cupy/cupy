@@ -16,7 +16,9 @@ from cupy._core.core cimport _ndarray_base
 from cupy._core._ndarray import ndarray
 from cupy._core.core cimport shape_t, strides_t
 from cupy._core cimport _dtype
+from cupy._core._dtype cimport double_array_to_dsfloat64
 from cupy._core._dtype cimport get_dtype
+from cupy._core._dtype cimport get_dsdtype_name
 from cupy._core cimport internal
 from cupy._core cimport _routines_manipulation as _manipulation
 
@@ -50,6 +52,8 @@ cdef inline bint is_ump_supported(int device_id) except*:
 cpdef _ndarray_base array(obj, dtype=None, copy=True, order='K',
                           bint subok=False, Py_ssize_t ndmin=0,
                           bint blocking=False):
+    cdef object target_dsname = None
+
     # TODO(beam2d): Support subok options
     if subok:
         raise NotImplementedError
@@ -70,6 +74,14 @@ cpdef _ndarray_base array(obj, dtype=None, copy=True, order='K',
     concat_shape, concat_type, concat_dtype = (
         _array_info_from_nested_sequence(obj))
     if concat_shape is not None:
+        if dtype is not None:
+            target_dsname = get_dsdtype_name(get_dtype(dtype))
+        if (target_dsname == 'dsfloat64' and concat_type is numpy.ndarray
+                and get_dsdtype_name(concat_dtype) is None
+                and concat_dtype == numpy.dtype(numpy.float64)):
+            # Nested host float64 arrays must go through the scalar H2D
+            # path so the C++ double -> dsfloat64 bridge runs before memcpy.
+            return _array_default(obj, dtype, copy, order, ndmin, blocking)
         return _array_from_nested_sequence(
             obj, dtype, order, ndmin, concat_shape, concat_type, concat_dtype,
             blocking)
@@ -256,6 +268,11 @@ cdef inline _ndarray_base _try_skip_h2d_copy(
 cdef _ndarray_base _array_default(
         obj, dtype, copy, order, Py_ssize_t ndmin, bint blocking):
     cdef _ndarray_base a
+    cdef object target_dtype = None
+    cdef object target_dsname = None
+    cdef bint source_is_dsfloat = False
+    cdef bint a_is_dsfloat = False
+    cdef str h_order = 'C'
 
     # Fast path: zero-copy a NumPy array if possible
     if not blocking:
@@ -269,11 +286,28 @@ cdef _ndarray_base _array_default(
         else:
             order = 'C'
 
+    if dtype is not None:
+        target_dtype = get_dtype(dtype)
+        target_dsname = get_dsdtype_name(target_dtype)
+    if isinstance(obj, numpy.ndarray):
+        source_is_dsfloat = get_dsdtype_name(obj.dtype) is not None
+
     copy = False if NUMPY_1x else None
 
-    a_cpu = numpy.array(obj, dtype=dtype, copy=copy, order=order,
-                        ndmin=ndmin)
-    if a_cpu.dtype.char not in _dtype.all_type_chars:
+    if target_dsname == 'dsfloat64' and not source_is_dsfloat:
+        # User-facing dtype is float64 on CPU: convert to dsfloat64 bits
+        # before H2D.  An existing dsfloat64 host array is passed through.
+        h_order = (
+            'F' if order is not None and len(order) >= 1 and order[0] in 'Ff'
+            else 'C')
+        a_cpu = numpy.array(obj, dtype=numpy.float64, copy=copy, order=order,
+                            ndmin=ndmin)
+        a_cpu = double_array_to_dsfloat64(a_cpu, target_dtype, h_order)
+    else:
+        a_cpu = numpy.array(obj, dtype=dtype, copy=copy, order=order,
+                            ndmin=ndmin)
+    a_is_dsfloat = get_dsdtype_name(a_cpu.dtype) is not None
+    if not a_is_dsfloat and a_cpu.dtype.char not in _dtype.all_type_chars:
         raise ValueError('Unsupported dtype %s' % a_cpu.dtype)
     a_cpu = a_cpu.astype(a_cpu.dtype.newbyteorder('<'), copy=False)
     a_dtype = a_cpu.dtype
@@ -286,7 +320,7 @@ cdef _ndarray_base _array_default(
 
     cdef shape_t a_shape = a_cpu.shape
     a = ndarray(a_shape, dtype=a_dtype, order=order)
-    if a_cpu.ndim == 0:
+    if a_cpu.ndim == 0 and not a_is_dsfloat:
         a.fill(a_cpu)
         return a
     cdef Py_ssize_t nbytes = a.nbytes

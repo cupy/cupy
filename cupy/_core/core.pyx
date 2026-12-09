@@ -31,7 +31,10 @@ from cupy._core cimport _carray
 from cupy._core cimport _memory_range
 from cupy._core._carray cimport shape_t
 from cupy._core cimport _dtype
+from cupy._core._dtype cimport double_array_to_dsfloat64
+from cupy._core._dtype cimport dsfloat64_array_to_double
 from cupy._core._dtype cimport get_dtype
+from cupy._core._dtype cimport get_dsdtype_name
 from cupy._core._dtype cimport populate_format
 from cupy._core.internal cimport cached_object
 from cupy._core._kernel import ElementwiseKernel, create_ufunc # only fill_kernel use this
@@ -2140,6 +2143,12 @@ cdef class _ndarray_base:
             numpy.ndarray: Copy of the array on host memory.
 
         """
+        cdef object dsname = get_dsdtype_name(self.dtype)
+        cdef bint is_ds64 = dsname == 'dsfloat64'
+        cdef bint ds_out_is_float64 = False
+        cdef str host_order = 'C'
+        cdef object raw_host = None
+
         if stream is None:
             stream = stream_module.get_current_stream()
         a_cpu = None
@@ -2148,7 +2157,16 @@ cdef class _ndarray_base:
             if not isinstance(out, numpy.ndarray):
                 raise TypeError('Only numpy.ndarray can be obtained from'
                                 'cupy.ndarray')
-            if self.dtype != out.dtype:
+            if is_ds64:
+                ds_out_is_float64 = out.dtype == numpy.dtype(numpy.float64)
+                if self.dtype != out.dtype and not ds_out_is_float64:
+                    raise TypeError(
+                        '{} array cannot be obtained from {} array'.format(
+                            out.dtype, self.dtype))
+                host_order = (
+                    'F' if out.flags.f_contiguous and
+                    not out.flags.c_contiguous else 'C')
+            elif self.dtype != out.dtype:
                 raise TypeError(
                     '{} array cannot be obtained from {} array'.format(
                         out.dtype, self.dtype))
@@ -2175,11 +2193,18 @@ cdef class _ndarray_base:
             else:
                 a_gpu = self
             a_cpu = out
+            if ds_out_is_float64:
+                # D2H first lands in dsfloat64 bits, then converts to the
+                # user's native float64 buffer after synchronization.
+                raw_host = numpy.empty(
+                    a_gpu.shape, dtype=self.dtype, order=host_order)
+            if self.size == 0:
+                return a_cpu
 
         if a_cpu is None:
             # we don't check is_ump_supported() etc here because it'd be
             # done later
-            if _is_ump_enabled:
+            if _is_ump_enabled and not is_ds64:
                 try:
                     # return self to use the same memory and avoid copy
                     a_cpu = numpy.asarray(self, order=order)
@@ -2191,6 +2216,8 @@ cdef class _ndarray_base:
         # out is None, and no HMM/ATS support, so we allocate explicitly
         if a_cpu is None:
             if self.size == 0:
+                if is_ds64:
+                    return numpy.empty(self._shape, dtype=numpy.float64)
                 return numpy.ndarray(self._shape, dtype=self.dtype)
 
             order = order.upper()
@@ -2216,10 +2243,15 @@ cdef class _ndarray_base:
                     runtime.setDevice(prev_device)
             else:
                 a_gpu = self
-            a_cpu = numpy.empty(self._shape, dtype=self.dtype, order=order)
+            host_order = order
+            if is_ds64:
+                raw_host = numpy.empty(
+                    self._shape, dtype=self.dtype, order=order)
+            else:
+                a_cpu = numpy.empty(self._shape, dtype=self.dtype, order=order)
 
         syncdetect._declare_synchronize()
-        ptr = a_cpu.ctypes.data
+        ptr = raw_host.ctypes.data if raw_host is not None else a_cpu.ctypes.data
         prev_device = runtime.getDevice()
         try:
             runtime.setDevice(self.device.id)
@@ -2228,6 +2260,8 @@ cdef class _ndarray_base:
                 stream.synchronize()
         finally:
             runtime.setDevice(prev_device)
+        if is_ds64 and raw_host is not None:
+            return dsfloat64_array_to_double(raw_host, a_cpu, host_order)
         return a_cpu
 
     cpdef set(self, arr, stream=None):
@@ -2239,8 +2273,17 @@ cdef class _ndarray_base:
                 stream is used to perform the copy. Otherwise, the current
                 stream is used.
         """
+        cdef object dsname = get_dsdtype_name(self.dtype)
+        cdef bint is_ds64 = dsname == 'dsfloat64'
+        cdef str host_order = (
+            'F' if self._f_contiguous and not self._c_contiguous else 'C')
+
         if not isinstance(arr, numpy.ndarray):
             raise TypeError('Only numpy.ndarray can be set to cupy.ndarray')
+        if (is_ds64 and get_dsdtype_name(arr.dtype) is None
+                and arr.dtype == numpy.dtype(numpy.float64)):
+            # Same H2D contract as cupy.asarray(..., dtype=dsfloat64).
+            arr = double_array_to_dsfloat64(arr, self.dtype, host_order)
         if self.dtype != arr.dtype:
             raise TypeError('{} array cannot be set to {} array'.format(
                 arr.dtype, self.dtype))

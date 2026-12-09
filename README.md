@@ -108,21 +108,28 @@ complex form (4×float32 lanes). They have **no single-letter typecode**; use
 the full names only:
 
 ```python
+import numpy
 import cupy
 
 x = cupy.asarray(cpu_double_array, dtype=cupy.dsfloat64)
-# or: cpu_double_array.astype('dsfloat64').to_xpu()
+# host float64 is split into (hi, lo) float32 bits before H2D;
+# cupy.asnumpy(x) converts those bits back to native float64.
+
+# Explicit bits: a host array already in dsfloat64 layout is copied verbatim.
+bits = numpy.empty(cpu_double_array.shape, dtype=cupy.dsfloat64)
+bits['hi'][:] = ...  # hi/lo float32 lanes
+y = cupy.asarray(bits)
 ```
 
 Precision is about 14 decimal digits (better than `float32`, lower than
-`float64`), but the dynamic range is still float32's range. These dtypes are
-explicit: this release does **not** automatically convert `float64` arrays to
-`dsfloat64`. The `auto` mode mentioned elsewhere means the AICPU path; its
-operator coverage is incomplete and unsupported cases fail loudly — it is not
-dsfloat64 auto-demotion.
+`float64`), but the dynamic range is still float32's range. Conversion happens
+only when the target dtype is explicitly `dsfloat64`; the `auto` mode
+mentioned elsewhere means the AICPU path, not
+dsfloat64 auto-demotion, and unsupported cases fail loudly.
 
-The dtype definitions are always available. The first custom operator is
-`cupy.cos` on `dsfloat64`; other dsfloat ufuncs raise `NotImplementedError`.
+The dtype definitions are always available. Custom operators registered from
+`libdsfloat64_ops.so` cover the common dsfloat64 ufuncs; unregistered dsfloat
+ufuncs raise `NotImplementedError`.
 Custom ops are optional and disabled by default, so builds without
 `libdsfloat64_ops.so` are unaffected. Enable them at runtime:
 

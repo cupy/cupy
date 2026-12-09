@@ -39,6 +39,34 @@ def test_name_helper():
     assert _dtype.resolve_dsdtype('float64') is None
 
 
+def test_double_dsfloat64_host_roundtrip():
+    src = numpy.array(
+        [0.0, 0.1, -1.0 / 3.0, numpy.inf, -numpy.inf, numpy.nan],
+        dtype=numpy.float64)
+    bits = _dtype.double_array_to_dsfloat64(src, cupy.dsfloat64)
+    assert bits.dtype == cupy.dsfloat64
+    assert bits.shape == src.shape
+    assert bits['hi'].dtype == numpy.dtype('<f4')
+    assert bits['lo'].dtype == numpy.dtype('<f4')
+
+    got = _dtype.dsfloat64_array_to_double(bits)
+    assert got.dtype == numpy.float64
+    numpy.testing.assert_allclose(got[:3], src[:3], rtol=1e-6, atol=1e-7)
+    assert numpy.isposinf(got[3])
+    assert numpy.isneginf(got[4])
+    assert numpy.isnan(got[5])
+
+
+def test_dsfloat64_host_conversion_preserves_fortran_order():
+    src = numpy.arange(6, dtype=numpy.float64).reshape(2, 3)
+    bits = _dtype.double_array_to_dsfloat64(src, cupy.dsfloat64, 'F')
+    assert bits.flags.f_contiguous
+    out = numpy.empty((2, 3), dtype=numpy.float64, order='F')
+    got = _dtype.dsfloat64_array_to_double(bits, out, 'F')
+    assert got is out
+    numpy.testing.assert_array_equal(got, src)
+
+
 @pytest.fixture(scope='module')
 def loaded_dsfloat_ops():
     try:

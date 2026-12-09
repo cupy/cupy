@@ -205,8 +205,13 @@ def get_compiler_setting(ctx: Context, backend: str):
         else:
             define_macros.append(('CUPY_NO_NVTX', '1'))
 
-    # For CUB, we need the complex and CUB headers. The search precedence for
-    # the latter is:
+    # Backend-neutral headers (e.g. <cupy/dsfloat_types.h>, <cupy/complex.cuh>)
+    # live under cupy/_core/include and are visible to every backend.
+    cupy_header = os.path.join(
+        cupy_builder.get_context().source_root, 'cupy/_core/include')
+    include_dirs.insert(0, cupy_header)
+
+    # For CUB, the search precedence is:
     #   - for CUDA: CuPy's CUB (and Thrust) bundle
     #   - for ROCm: built-in CUB
     # Note that starting CuPy v8 we no longer use CUB_PATH, and starting v13
@@ -216,9 +221,6 @@ def get_compiler_setting(ctx: Context, backend: str):
     # `Backend.needs_cub_headers`.
 
     if backend_obj.needs_cub_headers:
-        # for <cupy/complex.cuh>
-        cupy_header = os.path.join(
-            cupy_builder.get_context().source_root, 'cupy/_core/include')
         global _jitify_path
         _jitify_path = os.path.join(cupy_header, 'cupy/_jitify')
         global _cub_path
@@ -234,7 +236,6 @@ def get_compiler_setting(ctx: Context, backend: str):
             _cub_path = os.path.join(cupy_header, 'cupy/_cccl/cub')
             _thrust_path = os.path.join(cupy_header, 'cupy/_cccl/thrust')
             _libcudacxx_path = os.path.join(cupy_header, 'cupy/_cccl/libcudacxx')
-        include_dirs.insert(0, cupy_header)
         include_dirs.insert(0, _cub_path)
         if _thrust_path and _libcudacxx_path:
             include_dirs.insert(0, _thrust_path)

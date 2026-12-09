@@ -5,8 +5,15 @@ from . cimport _scalar
 import numpy
 import warnings
 
+from libc.stdint cimport uint32_t, uint64_t
+
 from cupy.backends.backend.api cimport runtime
 from cupy.exceptions import ComplexWarning
+
+cdef extern from "cupy/dsfloat_types.h":
+    uint64_t dsfloat64_from_double_bits(double x) noexcept nogil
+    double dsfloat64_to_double_bits(
+        uint32_t hi_bits, uint32_t lo_bits) noexcept nogil
 
 # Ascend-only dependency: the aclnn dtype mapping lives in the Ascend backend
 # extension, which is not built for CUDA/HIP.  `IF` (compile-time) keeps the
@@ -167,6 +174,49 @@ cpdef tuple get_dtype_with_itemsize(t, bint check_support):
     if check_support:
         check_supported_dtype(t, error=True)
     return t, t.itemsize
+
+
+cpdef object double_array_to_dsfloat64(
+        object src, object dsfloat_dtype=None, str order='C'):
+    """Convert a host float64 array into dsfloat64 (hi, lo) bits."""
+    cdef object dst_dtype = dsfloat64 if dsfloat_dtype is None else dsfloat_dtype
+    cdef object src_flat = numpy.ravel(
+        numpy.asarray(src, dtype=numpy.float64), order=order)
+    cdef Py_ssize_t n = src_flat.size
+    # numpy.ravel() of a structured dtype's field makes a copy, so write the
+    # raw uint32 lanes directly and attach the dsfloat64 dtype afterwards.
+    cdef object raw = numpy.empty(2 * n, dtype=numpy.uint32)
+    cdef double[::1] s = src_flat
+    cdef uint32_t[::1] lanes = raw
+    cdef uint64_t bits
+    cdef Py_ssize_t i
+
+    for i in range(n):
+        bits = dsfloat64_from_double_bits(s[i])
+        lanes[2 * i] = <uint32_t>bits
+        lanes[2 * i + 1] = <uint32_t>(bits >> 32)
+    return raw.view(dtype=dst_dtype).reshape(numpy.shape(src), order=order)
+
+
+cpdef object dsfloat64_array_to_double(
+        object src, object out=None, str order='C'):
+    """Convert a host dsfloat64 (hi, lo) array into native float64."""
+    cdef object src_arr = (
+        numpy.asfortranarray(src) if order == 'F'
+        else numpy.ascontiguousarray(src))
+    cdef object raw = src_arr.ravel(order='A').view(numpy.uint32)
+    cdef object dst = (
+        numpy.empty(numpy.shape(src), dtype=numpy.float64, order=order)
+        if out is None else out)
+    cdef object dst_flat = numpy.ravel(dst, order=order)
+    cdef uint32_t[::1] lanes = raw
+    cdef double[::1] d = dst_flat
+    cdef Py_ssize_t i, n = d.shape[0]
+
+    for i in range(n):
+        d[i] = dsfloat64_to_double_bits(
+            lanes[2 * i], lanes[2 * i + 1])
+    return dst
 
 
 cpdef int to_cuda_dtype(dtype, bint is_half_allowed=False) except -1:
