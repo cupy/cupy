@@ -78,13 +78,24 @@ def _get_cuda_compute_for_sort():
     return _cuda_compute_for_sort
 
 
+def _value_storage_dtype(dtype):
+    """Storage dtype for a sorted value, matching the comparator's C++ type.
+
+    Complex becomes its two components, so that every layout we hand to
+    cuda.compute is the component-aligned one that Complex<T> expects and
+    never a complex dtype it has to choose a representation for.
+    """
+    if dtype.kind != 'c':
+        return dtype
+    real_dtype = numpy.finfo(dtype).dtype
+    return numpy.dtype(
+        [('real', real_dtype), ('imag', real_dtype)], align=True)
+
+
 def _key_dtype(dtype):
-    if dtype.kind == 'c':
-        # Match the comparator's Complex<T> and allow component-aligned views.
-        real_dtype = numpy.dtype(f'f{dtype.itemsize // 2}')
-        dtype = numpy.dtype(
-            [('real', real_dtype), ('imag', real_dtype)], align=True)
-    return numpy.dtype([('row', numpy.intp), ('value', dtype)], align=True)
+    return numpy.dtype(
+        [('row', numpy.intp), ('value', _value_storage_dtype(dtype))],
+        align=True)
 
 
 def _comparison_source(dtype_name, descending):
@@ -620,7 +631,9 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
         if not return_indices:
             batch_size = min(a.size, rows_per_batch * width)
         flat_input = a.reshape(-1)
-        keys_in = compute.ZipIterator(row_ids, flat_input[:batch_size])
+        # Equal itemsize, so this is a plain dtype swap on the same buffer.
+        zip_input = flat_input.view(_value_storage_dtype(dtype))
+        keys_in = compute.ZipIterator(row_ids, zip_input[:batch_size])
         # Merge passes read output keys, so use packed storage with
         # the zip's layout instead of an output iterator proxy.
         assert keys_in.value_type.dtype.itemsize == layout.itemsize
@@ -665,7 +678,7 @@ def _sort(a, descending, *, return_indices, algorithm='auto',
                              descending, algorithm) is None:
                     return None
                 continue
-            keys_in = compute.ZipIterator(row_ids, flat_input[start:stop])
+            keys_in = compute.ZipIterator(row_ids, zip_input[start:stop])
             _run_merge_sort(
                 compute, family, key, keys_in, keys_out, comparator,
                 stop - start)
