@@ -858,7 +858,9 @@
 - project: "cupy.win.cuda13x-py315t"
   _extern: true
   target: "cuda13x-py315t"
-  tags: ["@nightly", "full", "windows", "cuda13x", "free-threaded"]
+  # Temporarily dropped from @nightly: SciPy 1.18 (the only version with 3.15t
+  # wheels) hits a Windows duccfft plan-cache race (scipy/scipy#26967).
+  tags: ["full", "windows", "cuda13x", "free-threaded"]
   system: "windows"
 
 - project: "cupy.linux.cuda-rapids"
