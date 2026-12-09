@@ -28,17 +28,19 @@ runs:
     - name: Install pinned rapidsai/sccache
       shell: bash --noprofile --norc -xeuo pipefail {0}
       env:
-        SCCACHE_VERSION: v0.18.0-rapids.7
+        # Temporarily v0.17: v0.18 keys C/C++ compiles on absolute -I paths, and CuPy's
+        # random /tmp/build-env-* include dirs then miss every build. Return to v0.18.0-rapids.7.
+        SCCACHE_VERSION: v0.17.0-rapids.4
       run: |
         case "$(uname -s)" in
           Linux)
             arch="$(uname -m)"
             case "${arch}" in
               x86_64)
-                expected_sha256="44106a2e01aeff99767e66b1a5ae6be074306c518458b367f75287de4532974c"
+                expected_sha256="365b960ed7384445fd831755085306d6a712fd0bf6ac396f5f7dde18094a6ad7"
                 ;;
               aarch64)
-                expected_sha256="1bad10208481786f2c2e943d7cca8006eaa7e620d122859ef2d61861a733d3d1"
+                expected_sha256="83df4c3bc3fad43fde89fd7e33985c66d799444daedecb3876c6c86b3a823ce9"
                 ;;
               *)
                 echo "::error::Unsupported architecture for install-sccache: ${arch}" >&2
@@ -53,11 +55,11 @@ runs:
             case "${RUNNER_ARCH}" in
               X64)
                 arch="x86_64"
-                expected_sha256="0b49586ebd83b6f9c3386890624e85246dcfc363c53322660025ebbe7da9978a"
+                expected_sha256="c0e39bdd112e5954d612c2025cb453d3b752841d754deaabb18eb26b25b00970"
                 ;;
               ARM64)
                 arch="aarch64"
-                expected_sha256="6701561379ebb7d77a343f6b335d48d7057bd084019234a6616b7bfecfd84c17"
+                expected_sha256="24083f0ddee5aa9ba6d3c981a888b73a1c6b18a053db69556a0c44a28b971c11"
                 ;;
               *)
                 echo "::error::Unsupported architecture for install-sccache: ${RUNNER_ARCH}" >&2
