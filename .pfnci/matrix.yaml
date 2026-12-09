@@ -26,7 +26,7 @@
   cuda-bindings: "12.9"
   cuda-core: "minimal-sysctk12"
   cuda-cccl: null
-  nvmath-python: "1.0.0"
+  nvmath-python: "1.1.0"
   env:CUPY_ACCELERATORS: "cutensor,cub"
   test: "unit"
 
@@ -328,7 +328,7 @@
   cuda-bindings: "13.0"
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
-  nvmath-python: "1.0.0"
+  nvmath-python: "1.1.0"
   env:CUPY_ACCELERATORS: "cutensor,cub"
   test: "unit"
 
@@ -470,8 +470,8 @@
   ml_dtypes: "0.7"
   mpi4py: null
   cython: "3.2"
-  cuda-bindings: null
-  cuda-core: null
+  cuda-bindings: "13.4"
+  cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: null
   env:CUPY_ACCELERATORS: "cutensor,cub"
@@ -485,6 +485,8 @@
   target: "cuda134.multi"
   # TODO(seberg): enable mpi4py when 3.15 wheels available
   mpi4py: null
+  cuda-bindings: null
+  cuda-core: null
   env:CUPY_CI_PYTEST_EXTRA_OPTS: null
   test: "unit-multi"
 
@@ -498,9 +500,8 @@
   scipy: "1.18"
   python: "3.14t"
   ml_dtypes: "0.7"
-  # cuda134 runs Python 3.15, built without CUDA Python until #10473, so test
-  # cuda-bindings 13.4 here.
-  cuda-bindings: "13.4"
+  cuda-bindings: null
+  cuda-core: null
   env:CUPY_TEST_RANDOM_SUBSAMPLE: "1"
   env:CUPY_CI_PYTEST_EXTRA_OPTS: "--parallel-threads=2"
   test: "unit"
@@ -511,6 +512,8 @@
   tags: ["@nightly", "full", "linux", "cuda13x", "free-threaded"]
   target: "cuda13x-py315t"
   python: "3.15t"
+  cuda-bindings: null
+  cuda-core: null
   env:CUPY_TEST_RANDOM_SUBSAMPLE: "1"
   env:CUPY_CI_PYTEST_EXTRA_OPTS: "--parallel-threads=2"
   test: "unit"
