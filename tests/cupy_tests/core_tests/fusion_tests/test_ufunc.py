@@ -333,42 +333,66 @@ class TestFusionScalar:
         return func
 
 
+_FUSION_INDEXING = [
+    False,
+    pytest.param(
+        True,
+        marks=pytest.mark.skipif(
+            not fusion_utils.can_use_grid_synchronization(),
+            reason='Requires CUDA grid synchronization',
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
 @pytest.mark.parametrize('array_type,scalar', [
     ('float32', 0.7), ('int32', 300), ('complex64', 1.00000001 + 2j),
 ])
-def test_python_scalar_product_preserves_array_dtype(array_type, scalar):
+def test_python_scalar_product_preserves_array_dtype(
+        use_indexing, array_type, scalar):
     x = cupy.zeros(3, dtype=array_type)
 
     @cupy.fuse()
     def product_add(x, scalar):
+        if use_indexing:
+            x = x[:]
         return x + scalar * scalar
 
     result = product_add(x, scalar)
+    assert (product_add.new_fusion is not None) == use_indexing
     expected = x + scalar * scalar
     assert result.dtype == expected.dtype
     testing.assert_array_equal(result, expected)
 
 
-@pytest.mark.parametrize(
-    'scalar', [0.7, numpy.float32(0.7), numpy.float64(0.7)])
-def test_python_scalar_and_typed_scalar(scalar):
+@pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
+def test_python_scalar_and_typed_scalar(use_indexing):
     x = cupy.zeros(3, dtype='float32')
 
     @cupy.fuse()
     def scale_add(x, scalar):
+        if use_indexing:
+            x = x[:]
         return x + 2.0 * scalar
 
-    result = scale_add(x, scalar)
-    expected = x + 2.0 * scalar
-    assert result.dtype == expected.dtype
-    testing.assert_array_equal(result, expected)
+    # Reuse the same fused callable across typed and weak Python scalars to
+    # verify both dtype resolution and fusion cache key separation.
+    for scalar in (numpy.float64(0.7), 0.7, numpy.float32(0.7)):
+        result = scale_add(x, scalar)
+        expected = x + 2.0 * scalar
+        assert result.dtype == expected.dtype
+        testing.assert_array_equal(result, expected)
 
 
-def test_explicit_scalar_ufunc_keeps_result_dtype():
+@pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
+def test_explicit_scalar_ufunc_keeps_result_dtype(use_indexing):
     x = cupy.zeros(3, dtype='float32')
 
     @cupy.fuse()
     def explicit_ufunc(x, scalar):
+        if use_indexing:
+            x = x[:]
         return x + cupy.multiply(scalar, scalar)
 
     result = explicit_ufunc(x, 0.7)
@@ -377,11 +401,14 @@ def test_explicit_scalar_ufunc_keeps_result_dtype():
     testing.assert_array_equal(result, expected)
 
 
-def test_chained_python_scalar_operations():
+@pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
+def test_chained_python_scalar_operations(use_indexing):
     x = cupy.zeros(3, dtype='float32')
 
     @cupy.fuse()
     def add_expression(x, s):
+        if use_indexing:
+            x = x[:]
         return x + (-s + s * s)
 
     result = add_expression(x, 0.7)
@@ -390,13 +417,16 @@ def test_chained_python_scalar_operations():
     testing.assert_array_equal(result, expected)
 
 
+@pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
 @pytest.mark.parametrize('scalar', [0.7, 300, 1 + 1e-4j])
-def test_python_scalar_product_with_float64_array(scalar):
+def test_python_scalar_product_with_float64_array(use_indexing, scalar):
     # Explicit regression cases from gh-10515
     x = cupy.zeros(3, dtype='float64')
 
     @cupy.fuse()
     def product_add(x, scalar):
+        if use_indexing:
+            x = x[:]
         return x + scalar * scalar
 
     result = product_add(x, scalar)
@@ -405,12 +435,15 @@ def test_python_scalar_product_with_float64_array(scalar):
     testing.assert_allclose(result, expected, rtol=0, atol=1e-15)
 
 
+@pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
 @pytest.mark.parametrize('s1,s2', [(1, 2), (2, 1)])
-def test_comparison_scalar_not_marked_weak(s1, s2):
+def test_comparison_scalar_not_marked_weak(use_indexing, s1, s2):
     x = cupy.array([-2, 0, 3], dtype='int8')
 
     @cupy.fuse()
     def clip_with_cmp(x, a, b):
+        if use_indexing:
+            x = x[:]
         return cupy.clip(x, a < b, 1)
 
     result = clip_with_cmp(x, s1, s2)
@@ -420,16 +453,37 @@ def test_comparison_scalar_not_marked_weak(s1, s2):
     testing.assert_array_equal(result, expected)
 
 
-@pytest.mark.parametrize('flag', [False, True])
-def test_bool_scalar_not_marked_weak(flag):
+@pytest.mark.parametrize('use_indexing', [False, True])
+def test_bool_scalar_not_marked_weak(use_indexing):
     x = cupy.array([-2, 0, 3], dtype='int8')
 
     @cupy.fuse()
     def clip_with_bool(x, lo):
+        if use_indexing:
+            x = x[:]
         return cupy.clip(x, lo, 1)
 
-    result = clip_with_bool(x, flag)
-    expected = cupy.clip(x, flag, 1)
-    assert result.dtype == cupy.int8
-    assert result.dtype == expected.dtype
-    testing.assert_array_equal(result, expected)
+    for lo in (False, True):
+        result = clip_with_bool(x, lo)
+        expected = cupy.clip(x, lo, 1)
+        assert result.dtype == cupy.int8
+        assert result.dtype == expected.dtype
+        testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('use_indexing', [False, True])
+def test_bool_and_int_scalar_cache_separation(use_indexing):
+    x = cupy.array([False, True], dtype='bool')
+
+    @cupy.fuse()
+    def add_scalar(x, s):
+        if use_indexing:
+            x = x[:]
+        return x + s
+
+    for s in (1, True, False):
+        result = add_scalar(x, s)
+        assert (add_scalar.new_fusion is not None) == use_indexing
+        expected = x + s
+        assert result.dtype == expected.dtype
+        testing.assert_array_equal(result, expected)

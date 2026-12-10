@@ -864,15 +864,15 @@ class Fusion(object):
                 params_info.append(arg.dtype)
             elif arg is None:
                 params_info.append(None)
+            elif isinstance(arg, bool):
+                params_info.append('?')
+                params_info.append(bool)
             elif isinstance(arg, float):
                 params_info.append('d')
                 params_info.append(float)
             elif isinstance(arg, int):
                 params_info.append('l')
                 params_info.append(int)
-            elif isinstance(arg, bool):
-                params_info.append('?')
-                params_info.append(bool)
             elif isinstance(arg, complex):
                 params_info.append('D')
                 params_info.append(complex)

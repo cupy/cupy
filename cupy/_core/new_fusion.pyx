@@ -89,7 +89,7 @@ class Fusion:
         for i in range(nargs):
             arg = args[i]
             if isinstance(arg, core.ndarray):
-                params_info.append(arg.dtype.char)
+                params_info.append(arg.dtype)
                 params_info.append(arg.ndim)
                 shape_info.append(arg.shape)
                 base = arg.base
@@ -100,17 +100,21 @@ class Fusion:
                         # args[i] and args[j] may share the same memory space.
                         params_info.append(base is args[j].base)
             elif isinstance(arg, numpy.generic):
-                params_info.append(arg.dtype.char)
+                params_info.append(arg.dtype)
             elif arg is None:
                 params_info.append(None)
-            elif isinstance(arg, float):
-                params_info.append('d')
-            elif isinstance(arg, int):
-                params_info.append('l')
             elif isinstance(arg, bool):
                 params_info.append('?')
+                params_info.append(bool)
+            elif isinstance(arg, float):
+                params_info.append('d')
+                params_info.append(float)
+            elif isinstance(arg, int):
+                params_info.append('l')
+                params_info.append(int)
             elif isinstance(arg, complex):
                 params_info.append('D')
+                params_info.append(complex)
             else:
                 raise TypeError('Unsupported input type {}.'.format(type(arg)))
 

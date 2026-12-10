@@ -104,6 +104,7 @@ def _guess_routine(func, args, dtype):
 
     # Feeds dummy arguments with appropriate dtypes passed to `guess_routine`.
     dummy_args = []
+    is_ufunc = isinstance(func, _kernel.ufunc)
 
     for x in args:
         if isinstance(x, _TraceScalar):
@@ -113,7 +114,10 @@ def _guess_routine(func, args, dtype):
                 obj = _scalar.CScalar(0, x.dtype)
         else:
             assert isinstance(x, _TraceArray)
-            obj = core.ndarray((0,), x.dtype)
+            if is_ufunc and x.pytype:
+                obj = _scalar.CScalar(x.pytype(0))
+            else:
+                obj = core.ndarray((0,), x.dtype)
         dummy_args.append(obj)
 
     op = func._ops.guess_routine(
@@ -348,6 +352,7 @@ class TraceImpl:
         out_ashape = tuple(out_ashape)
 
         # Broadcast input params and make their views.
+        orig_in_params = list(in_params)
         for i, p in enumerate(in_params):
             for axis in range(-p.ndim, 0):
                 if p.rshape[axis] == out_rshape[axis]:
@@ -364,7 +369,7 @@ class TraceImpl:
 
         # Get operation code from dtypes.
         in_dtypes, out_dtypes, expr = _guess_routine(
-            ufunc, in_params, dtype)
+            ufunc, orig_in_params, dtype)
 
         # Make output arrays.
         ret = []
@@ -387,6 +392,7 @@ class TraceImpl:
                 'output operand')
 
             out_pvar = out_params[i]
+            out_pvar.pytype = False
             ret.append(out_pvar)
 
         # Register Op.
