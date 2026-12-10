@@ -230,17 +230,11 @@ class _data_matrix(_base._spbase):
         # Allow the power result to widen.
         data = self.data if dtype is None else self.data.astype(
             dtype, copy=False)
-        if data.dtype.kind == 'b':
-            # NumPy chooses a bool power dtype per exponent. Read device
-            # scalars on the host before using NumPy to select that dtype.
-            n_host = n.get() if isinstance(n, cupy.ndarray) else n
-            out_dtype = (np.ones(1, np.bool_) ** n_host).dtype
-            if not _sputils.is_sparse_data_dtype(out_dtype):
-                raise TypeError(
-                    f'power() on bool sparse data with exponent {n_host!r} '
-                    f'produces unsupported dtype {out_dtype}')
-            data = data.astype(out_dtype)
-        return self._with_data(data ** n)
+        result = data ** n
+        if not _sputils.is_sparse_data_dtype(result.dtype):
+            raise TypeError(
+                f'power() produces unsupported dtype {result.dtype}')
+        return self._with_data(result)
 
 
 def _find_missing_index(ind, n):
