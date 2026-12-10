@@ -35,7 +35,7 @@ cdef function.Function _create_cub_reduction_function(
         name, block_size, items_per_thread,
         reduce_type, params, arginfos, identity,
         pre_map_expr, reduce_expr, post_map_expr,
-        _kernel._TypeMap type_map, preamble, options):
+        _kernel._TypeMap type_map, preamble, options, int pass_id=0):
     # A (incomplete) list of internal variables:
     # _J            : the index of an element in the array
 
@@ -67,7 +67,7 @@ cdef function.Function _create_cub_reduction_function(
     cdef str module_code = _get_cub_header_include()
     module_code += '''
 ${type_decls}${type_preamble}
-${preamble}
+${pass_define}${preamble}
 
 typedef ${reduce_type} _type_reduce;
 
@@ -216,6 +216,11 @@ __global__ void ${name}(${params}) {
     type_decls = set()
     params = _get_cub_kernel_params(params, arginfos, type_decls)
     type_preambles = type_map.get_typedef_code(type_decls)
+    cdef str pass_define = ''
+    if pass_id == 1:
+        pass_define = '#define FIRST_PASS 1\n'
+    elif pass_id == 2:
+        pass_define = '#define SECOND_PASS 1\n'
 
     module_code = string.Template(module_code).substitute(
         name=name,
@@ -229,7 +234,8 @@ __global__ void ${name}(${params}) {
         pre_map_expr=pre_map_expr,
         post_map_expr=post_map_expr,
         type_preamble=type_preambles,
-        preamble=preamble)
+        preamble=preamble,
+        pass_define=pass_define)
 
     # To specify the backend, we have to explicitly spell out the default
     # values for arch, cachd, prepend_cupy_headers, ... to bypass cdef/cpdef
@@ -247,14 +253,14 @@ def _SimpleCubReductionKernel_get_cached_function(
         map_expr, reduce_expr, post_map_expr, reduce_type,
         params, arginfos, _kernel._TypeMap type_map,
         name, block_size, identity, preamble,
-        options, items_per_thread):
+        options, items_per_thread, int pass_id=0):
     name = name.replace('cupy_', 'cupy_cub_')
     name = name.replace('cupyx_', 'cupyx_cub_')
     return _create_cub_reduction_function(
         name, block_size, items_per_thread,
         reduce_type, params, arginfos, identity,
         map_expr, reduce_expr, post_map_expr,
-        type_map, preamble, options)
+        type_map, preamble, options, pass_id)
 
 
 cdef str _cub_path = _environment.get_cub_path()
@@ -480,7 +486,7 @@ cdef inline void _cub_two_pass_launch(
         _kernel._get_arginfos(inout_args),
         type_map,
         name, block_size, identity, preamble,
-        ('-DFIRST_PASS=1',), items_per_thread)
+        options, items_per_thread, 1)
 
     # Kernel arguments passed to the __global__ function.
     gridx = <size_t>(out_block_num * block_size)
@@ -514,7 +520,7 @@ cdef inline void _cub_two_pass_launch(
         _kernel._get_arginfos(inout_args),
         type_map,
         name, block_size, identity, preamble,
-        ('-DSECOND_PASS=1',), items_per_thread)
+        options, items_per_thread, 2)
 
     # Kernel arguments passed to the __global__ function.
     gridx = <size_t>(out_block_num * block_size)

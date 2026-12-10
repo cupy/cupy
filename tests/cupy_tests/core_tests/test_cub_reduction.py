@@ -159,3 +159,49 @@ class TestSimpleCubReductionKernelMisc(CubReductionTestBase):
             a.sum(axis=0)
 
         _accelerator.set_routine_accelerators(old_routine_accelerators)
+
+    @pytest.mark.thread_unsafe(reason="Captures _compile_module_with_cache.")
+    def test_two_pass_define_visible_in_preamble(self, monkeypatch):
+        from cupy.cuda import compiler
+
+        captured: list[tuple[str, tuple]] = []
+        orig_cmwc = compiler._compile_module_with_cache
+
+        def spy_cmwc(source, options=(), *args, **kwargs):
+            captured.append((source, options))
+            return orig_cmwc(source, options, *args, **kwargs)
+
+        monkeypatch.setattr(compiler, '_compile_module_with_cache', spy_cmwc)
+        x = cupy.ones(65536, dtype=cupy.float64)
+        cupy.clear_memo()
+        captured.clear()
+
+        preamble = (
+            '#ifdef FIRST_PASS\n'
+            '__device__ inline double pscale(double v) { return v * 2.0; }\n'
+            '#elif defined(SECOND_PASS)\n'
+            '__device__ inline double pscale(double v) { return v; }\n'
+            '#endif\n'
+        )
+        red = cupy.ReductionKernel(
+            'float64 x',
+            'float64 y',
+            'pscale(x)',
+            'a + b',
+            'y = pscale(a)',
+            '0.0',
+            'test_cub_preamble_pass_macro',
+            preamble=preamble,
+        )
+        out = red(x)
+        assert float(out.get()) == pytest.approx(131072.0)
+        assert len(captured) == 2
+        for idx, macro in enumerate(('FIRST_PASS', 'SECOND_PASS')):
+            src, opts = captured[idx]
+            assert not any(
+                'FIRST_PASS' in o or 'SECOND_PASS' in o for o in opts)
+            assert (
+                src.index('typedef ')
+                < src.index(f'#define {macro} 1')
+                < src.index('pscale')
+            )
