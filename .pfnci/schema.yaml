@@ -467,8 +467,8 @@ cuda-core:
 nvmath-python:
   null:
     spec: null
-  "1.0.0":
-    spec: "==1.0.0"
+  "1.1.0":
+    spec: "==1.1.0"
 cuda-cccl:
   null:
     spec: null
