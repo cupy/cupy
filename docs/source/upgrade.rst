@@ -75,6 +75,18 @@ Accompanying with this new feature, two new arguments ``cb_load_data``/``cb_stor
 
 The legacy cuFFT callback support (which can still be enabled by passing ``cb_ver="legacy"``) has been deprecated and will be removed in a future release.
 
+``nvmath-python`` backend for :mod:`cupy.fft`
+---------------------------------------------
+
+As of CuPy v14.3, supported :mod:`cupy.fft` calls on CUDA-Python builds use ``nvmath-python`` (``nvmath.fft``) by default instead of CuPy's native cuFFT plans, falling back to the native path for unsupported cases.
+
+Users upgrading on CUDA-Python builds may observe:
+
+* FFT outputs may use an optimized non-C-contiguous layout while preserving logical shape and axis order.
+* Cached nvmath plans release their execution workspace after each launch and are reported with ``0`` bytes in :func:`~cupy.fft.config.show_plan_cache_info`, so eviction is controlled by the cache's plan-count limit.
+
+To disable the nvmath backend and force CuPy's native cuFFT path, set :data:`cupy.fft.config.use_nvmath` to ``False``.
+
 Various deprecated modules have been moved to :mod:`cupyx`
 ----------------------------------------------------------
 
