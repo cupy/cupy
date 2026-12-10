@@ -80,6 +80,18 @@ def test_normalize_axes(adapter, ndim, axes, expected):
     assert adapter._normalize_axes(ndim, axes) == expected
 
 
+@pytest.mark.parametrize('ndim,axes,s,expected', [
+    (3, None, (None, None), (1, 2)),
+    (3, None, (), ()),
+    (2, None, (1, 2, 3), None),
+    (3, [2, 0], (4, None), (2, 0)),
+    (3, (0, 1), (4,), None),
+    (3, (0,), 4, None),
+])
+def test_normalize_axes_with_shape(adapter, ndim, axes, s, expected):
+    assert adapter._normalize_axes(ndim, axes, s) == expected
+
+
 @pytest.mark.skipif(
     not is_cuda_python, reason='requires a CUDA-Python build')
 @pytest.mark.parametrize('name,dtype', [
@@ -128,6 +140,16 @@ def test_c2r_length_one_last_axis_falls_back_silently(adapter, shape, axes):
 
 @pytest.mark.skipif(
     not is_cuda_python, reason='requires a CUDA-Python build')
+def test_array_in_s_falls_back(adapter):
+    # Native CuPy raises for such s, as NumPy does.
+    a = cupy.empty((4, 8), dtype=cupy.complex64)
+    assert adapter._try_use_nvmath(
+        a, (np.array([4, 8]),), (-1,), None,
+        fft_type='C2C', fft_direction='forward') is None
+
+
+@pytest.mark.skipif(
+    not is_cuda_python, reason='requires a CUDA-Python build')
 def test_stream_capture_falls_back_silently(adapter):
     a = cupy.empty((4, 16), dtype=cupy.complex64)
     stream = cupy.cuda.Stream(non_blocking=True)
@@ -142,6 +164,21 @@ def test_stream_capture_falls_back_silently(adapter):
                     fft_type='C2C', fft_direction='forward') is None
         finally:
             stream.end_capture()
+
+
+@pytest.mark.parametrize('shape,s,axes,fft_type,expected', [
+    ((4, 16), (None,), (1,), 'C2C', True),
+    ((4, 16), (8,), (1,), 'C2C', False),
+    ((4, 16), (16.0,), (1,), 'C2C', False),
+    ((4, 16), (np.int64(16),), (1,), 'C2C', True),
+    ((4, 16), (np.array([16, 32]),), (1,), 'C2C', False),
+    ((4, 9), (16,), (1,), 'C2R', True),
+    ((4, 9), (17,), (1,), 'C2R', False),
+    # s[-1] pairs with axes[-1], not with the array's last axis.
+    ((9, 4), (4, 16), (1, 0), 'C2R', True),
+])
+def test_is_default_shape(adapter, shape, s, axes, fft_type, expected):
+    assert adapter._is_default_shape(shape, s, axes, fft_type) is expected
 
 
 @pytest.mark.parametrize('shape,axes,kind,scaling,expected', [
@@ -580,7 +617,7 @@ class TestNvmathNormalization:
             return try_use_nvmath(operand, *args, **kwargs)
 
         # Keep the top-level dispatcher bound to the real function even if
-        # this test runs before _get_nvmath_dispatcher() has cached it.
+        # this test runs before _maybe_nvmath() has cached it.
         monkeypatch.setattr(
             cupy.fft._fft, '_try_use_nvmath', try_use_nvmath)
         monkeypatch.setattr(
@@ -659,6 +696,33 @@ class TestNvmathNormalization:
         plans = self._cached_plans()
         assert not any(
             isinstance(plan, self.adapter.CachedFFT) for plan in plans)
+
+    # (function, input shape, input dtype, keyword arguments, equivalent
+    # NumPy keyword arguments without deprecated forms of s)
+    @pytest.mark.parametrize('name,shape,dtype,kwargs,numpy_kwargs', [
+        ('fft', (4, 16), cupy.complex64, {'n': 16}, {}),
+        ('fftn', (4, 6, 8), cupy.complex64, {'s': (None, None)},
+         {'axes': (1, 2)}),
+        ('rfftn', (4, 6, 8), cupy.float32, {'s': (8, 4), 'axes': (2, 0)},
+         {'axes': (2, 0)}),
+        ('irfft', (4, 9), cupy.complex64, {'n': 16}, {}),
+        # cupy.fft.irfft keeps float16, as NumPy does.
+        ('irfft', (4, 9), cupy.float16, {}, {}),
+    ])
+    def test_default_shape_runs_on_nvmath(
+            self, name, shape, dtype, kwargs, numpy_kwargs):
+        a = testing.shaped_random(shape, cupy, dtype)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            out = getattr(cupy.fft, name)(a, **kwargs)
+        expected = getattr(np.fft, name)(a.get(), **numpy_kwargs)
+        assert out.dtype == expected.dtype
+        tol = {cupy.float16: 1e-2, cupy.complex64: 1e-4,
+               cupy.float32: 1e-4}.get(out.dtype.type, 1e-10)
+        testing.assert_allclose(out, expected, rtol=tol, atol=tol)
+        plans = self._cached_plans()
+        assert plans
+        assert all(isinstance(plan, self.adapter.CachedFFT) for plan in plans)
 
     @pytest.mark.parametrize('dtype,real_dtype', [
         (np.float32, np.float32), (np.complex64, np.float32),
