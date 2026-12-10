@@ -1080,8 +1080,8 @@ configs {
       include_dot_git: true
     }
     environment_variables { key: "GPU" value: "2" }
-    # CTK 13.5 is not on the Windows image yet; install it from wheels.
-    environment_variables { key: "CUPY_CI_CTK_FROM_PIP" value: "1" }
+    # "1" installs the CTK from wheels instead of using the one on the image.
+    environment_variables { key: "CUPY_CI_CTK_FROM_PIP" value: "0" }
     command: ".pfnci\\windows\\run.bat 13.5 3.15 2.5 1.18 test"
   }
 }
