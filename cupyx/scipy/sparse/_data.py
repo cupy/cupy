@@ -205,7 +205,7 @@ class _data_matrix(_base._spbase):
             n = nCol
 
         data = self.data * (1.0 / n)
-        if _sputils.is_extra_float_dtype(self.dtype):
+        if self.dtype.type is _util.BF16:
             # TODO(seberg): ml-dtypes>0.6.0 should not need this; weak-scalar
             # promotion of ``bfloat16 * float`` currently widens to float32.
             data = data.astype(self.dtype, copy=False)

@@ -5,35 +5,30 @@ import operator
 import numpy
 
 from cupy._core._dtype import get_dtype
-
-# Match CuPy's bfloat16 registration guard; its dtype kind is V.
-_extra_float_dtypes: frozenset[numpy.dtype] = frozenset()
-if numpy.lib.NumpyVersion(numpy.__version__) >= '2.1.2':
-    try:
-        import ml_dtypes as _ml_dtypes
-        _extra_float_dtypes = frozenset([numpy.dtype(_ml_dtypes.bfloat16)])
-    except ImportError:
-        pass
+from cupy._util import BF16
 
 # Dtypes available to upcast, ordered by widening.
 supported_dtypes = [get_dtype(x) for x in
                     ('single', 'double', 'csingle', 'cdouble')]
 
 
-def is_extra_float_dtype(dtype):
-    """Whether ``dtype`` is a supported non-numpy float (e.g. bfloat16)."""
-    return numpy.dtype(dtype) in _extra_float_dtypes
-
-
 def is_16bit_float(dtype):
-    """Whether dtype is float16 or bfloat16."""
+    """Whether dtype is float16 or bfloat16.
+
+    ``BF16`` is ``None`` when unavailable, so the check is always safe.
+    """
     dtype = numpy.dtype(dtype)
-    return dtype.char == 'e' or dtype in _extra_float_dtypes
+    return dtype.char == 'e' or dtype.type is BF16
 
 
 def is_float_dtype(dtype):
-    """Whether dtype is a real float, including bfloat16."""
-    return numpy.dtype(dtype).kind == 'f' or is_extra_float_dtype(dtype)
+    """Whether dtype is a real float, including bfloat16.
+
+    bfloat16 has kind ``V`` and its scalar type derives straight from
+    ``numpy.generic``, so ``issubdtype(dtype, floating)`` misses it too.
+    """
+    dtype = numpy.dtype(dtype)
+    return dtype.kind == 'f' or dtype.type is BF16
 
 
 def get_sum_dtype(dtype):

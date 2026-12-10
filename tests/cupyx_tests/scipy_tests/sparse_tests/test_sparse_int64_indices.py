@@ -7,6 +7,7 @@ import pytest
 
 import cupy
 from cupy import testing
+from cupy._util import BF16
 from cupyx import cusparse
 from cupyx.scipy import sparse
 from cupyx.scipy.sparse import _sputils
@@ -311,7 +312,7 @@ class TestSparseArithmeticDtypes:
     @pytest.mark.parametrize('format', ['csr', 'csc'])
     @pytest.mark.parametrize('index_dtype', [numpy.int32, numpy.int64])
     @pytest.mark.parametrize('dtype', [
-        numpy.float16, *_sputils._extra_float_dtypes])
+        numpy.float16, *([] if BF16 is None else [numpy.dtype(BF16)])])
     @pytest.mark.parametrize('operation', ['add', 'subtract', 'matmul'])
     def test_16bit_float_operators(
             self, format, index_dtype, dtype, operation):
