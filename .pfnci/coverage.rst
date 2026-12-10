@@ -3522,9 +3522,9 @@ CuPy CI Test Coverage
      - ✅
      - 
      - ✅
-     - ✅
-     - ✅
      - 
+     - ✅
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -3858,9 +3858,9 @@ CuPy CI Test Coverage
      - 
      - 
      - 
-     - 
-     - 
      - ✅
+     - 
+     - 
      - 
      - 
      - 
@@ -3900,9 +3900,9 @@ CuPy CI Test Coverage
      - ✅
      - 
      - ✅
-     - ✅
-     - ✅
      - 
+     - ✅
+     - ✅
      - ✅
      - ✅
      - ✅
@@ -4026,9 +4026,9 @@ CuPy CI Test Coverage
      - 
      - ✅
      - 
-     - 
-     - 
      - ✅
+     - 
+     - 
      - 
      - 
      - 
@@ -4082,7 +4082,7 @@ CuPy CI Test Coverage
      - 
      - 
    * - 
-     - 1.0.0
+     - 1.1.0
      - 6
      - ✅
      - ✅

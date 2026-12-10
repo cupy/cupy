@@ -1187,6 +1187,65 @@ class TestSpsm:
                 lhs, self.alpha * op_b, rtol=tol, atol=tol)
 
 
+@testing.with_requires('scipy')
+class TestSpsmNanWorkspace:
+
+    @pytest.mark.parametrize(
+        'dtype',
+        [cupy.float32, cupy.float64, cupy.complex64, cupy.complex128])
+    @pytest.mark.parametrize('transa', ['N', 'T', 'H'])
+    def test_spsm_c_order_dirty_workspace(self, monkeypatch, dtype, transa):
+        if not cusparse.check_availability('spsm'):
+            pytest.skip('spsm is not available')
+        if runtime.is_hip:
+            pytest.skip('C-order b not supported on HIP')
+        if transa == 'H' and dtype in (cupy.float32, cupy.float64):
+            pytest.skip('conjugate transpose not distinct for real dtypes')
+
+        m, n = 10, 4
+        a_np = numpy.tril(numpy.ones((m, m), dtype=dtype))
+        a_sp = scipy.sparse.csr_matrix(a_np)
+        a_cp = sparse.csr_matrix(a_sp)
+        b_np = numpy.ones((m, n), dtype=dtype, order='C')
+        b_cp = cupy.array(b_np, order='C')
+
+        orig_empty = cupy.empty
+
+        def dirty_empty(shape, dtype=float, order='C'):
+            arr = orig_empty(shape, dtype=dtype, order=order)
+            arr.view(cupy.uint8).fill(0xFF)
+            return arr
+
+        monkeypatch.setattr(cusparse._cupy, 'empty', dirty_empty)
+        c = cusparse.spsm(a_cp, b_cp, lower=True, transa=transa)
+
+        op_a = {'N': a_sp, 'T': a_sp.T, 'H': a_sp.conj().T}[transa]
+        tol = 1e-5 if dtype in (cupy.float32, cupy.complex64) else 1e-12
+        testing.assert_allclose(op_a.dot(c.get()), b_np, rtol=tol, atol=tol)
+
+    def test_spsm_c_order_reuse_after_nan(self):
+        if not cusparse.check_availability('spsm'):
+            pytest.skip('spsm is not available')
+        if runtime.is_hip:
+            pytest.skip('C-order b not supported on HIP')
+
+        m, n = 10, 4
+        dtype = cupy.complex128
+        a_np = numpy.tril(numpy.ones((m, m), dtype=dtype))
+        a_sp = scipy.sparse.csr_matrix(a_np)
+        a_cp = sparse.csr_matrix(a_sp)
+
+        solver = cusparse._SpSM(a_cp, lower=True, transa='N')
+        b_nan = cupy.full(
+            (m, n), numpy.nan + 1j * numpy.nan, dtype=dtype, order='C')
+        solver.solve(b_nan)
+
+        b_np = numpy.full((m, n), 2.0 + 1.0j, dtype=dtype, order='C')
+        c = solver.solve(cupy.array(b_np, order='C'))
+        testing.assert_allclose(
+            a_sp.dot(c.get()), b_np, rtol=1e-12, atol=1e-12)
+
+
 class TestCheckAvailabilityVersionSkew:
     # Regression for the wheel-based CI: a wheel built against a newer
     # cuSPARSE (e.g. CUDA 13.3 in the build stage) is tested against an
