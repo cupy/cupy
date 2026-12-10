@@ -210,11 +210,23 @@ class _OpsRegister:
         if op is None:
             # Should we allow op to be none?
             if dtype is None:
-                dtype = args[0].dtype
-                for arg in args:
-                    ret_dtype = numpy.promote_types(dtype, arg.dtype)
+                ret_dtype = (
+                    numpy.result_type(*(arg.dtype for arg in args))
+                    if args else None
+                )
             else:
                 ret_dtype = get_dtype(dtype)
+
+            if ret_dtype is not None:
+                n_args = []
+                def argname(): return f'ufunc {self._name} input {i}'
+                for i, arg in enumerate(args):
+                    _raise_if_invalid_cast(
+                        arg.dtype, ret_dtype, casting, argname)
+                    if dtype is not None:
+                        arg = arg.astype(ret_dtype, copy=False)
+                    n_args.append(arg)
+                args = n_args
         else:
             # Convert args to the op specified in_types
             n_args = []

@@ -43,6 +43,8 @@ class _FFTConfig:
         'cupy.fft.config.use_multi_gpus', default=False)
     _devices = contextvars.ContextVar(
         'cupy.fft.config.devices', default=None)
+    _use_nvmath = contextvars.ContextVar(
+        'cupy.fft.config.use_nvmath', default=True)
 
     def set_cufft_gpus(self, gpus):
         '''Set the GPUs to be used in multi-GPU FFT.
@@ -51,6 +53,10 @@ class _FFTConfig:
             gpus (int or list of int): The number of GPUs or a list of GPUs
                 to be used. For the former case, the first ``gpus`` GPUs
                 will be used.
+
+        .. deprecated:: 14.3
+            Multi-GPU FFT is deprecated. Use
+            :class:`nvmath.distributed.fft.FFT` instead.
 
         .. warning::
             This API is currently experimental and may be changed in the future
@@ -61,6 +67,11 @@ class _FFTConfig:
         .. _Multiple GPU cuFFT Transforms:
             https://docs.nvidia.com/cuda/cufft/index.html#multiple-GPU-cufft-transforms
         '''
+        # Deprecated CuPy 14.3, 2026-11-23
+        warnings.warn(
+            'Multi-GPU FFT is deprecated as of CuPy 14.3. '
+            'Use nvmath.distributed.fft.FFT instead.',
+            DeprecationWarning, stacklevel=2)
         _util.experimental('cupy.fft.config.set_cufft_gpus')
 
         if isinstance(gpus, int):
@@ -95,11 +106,26 @@ class _FFTConfig:
 
     @use_multi_gpus.setter
     def use_multi_gpus(self, value):
+        if value:
+            # Deprecated CuPy 14.3, 2026-11-23
+            warnings.warn(
+                'Multi-GPU FFT is deprecated as of CuPy 14.3. '
+                'Use nvmath.distributed.fft.FFT instead.',
+                DeprecationWarning, stacklevel=2)
         self._use_multi_gpus.set(bool(value))
 
     @property
     def devices(self):
         return self._devices.get() if self._use_multi_gpus.get() else None
+
+    @property
+    def use_nvmath(self):
+        """Whether ``cupy.fft`` may execute transforms with nvmath-python."""
+        return self._use_nvmath.get()
+
+    @use_nvmath.setter
+    def use_nvmath(self, value):
+        self._use_nvmath.set(bool(value))
 
 
 config = _FFTConfig()

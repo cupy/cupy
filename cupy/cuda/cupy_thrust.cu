@@ -14,12 +14,49 @@
 #include <type_traits>
 
 #if defined(CUPY_USE_HIP)
+#include <thrust/functional.h>
 #include <hip/hip_bf16.h>
+namespace cupy_thrust_cmp = thrust;
 using thrust_bfloat16 = __hip_bfloat16;
 #else
+#include <cuda/iterator>
+#include <cuda/std/functional>
 #include <cuda_bf16.h>
+namespace cupy_thrust_cmp = ::cuda::std;
 using thrust_bfloat16 = __nv_bfloat16;
 #endif
+
+#if !defined(CUPY_USE_HIP)
+#include <cub/block/radix_rank_sort_operations.cuh>
+
+// CUB's radix sort ranks NaNs by their bits, so NaNs with the sign bit set would sort first;
+// NumPy puts every NaN last. CUB already folds -0.0 onto +0.0 when extracting digits; this also
+// folds every NaN onto the largest key (rank only, bits kept). Ascending only: descending sorts
+// pad partial tiles with the smallest key, which this would fold onto the largest.
+#if CCCL_VERSION != 3005000
+#error "Revalidate the NaN-last radix-sort digit extractor for this CCCL version"
+#endif
+CUB_NAMESPACE_BEGIN
+#define CUPY_NAN_LAST_DIGIT_EXTRACTOR(T, INF_BITS)                                         \
+template <>                                                                                \
+struct BaseDigitExtractor<T, true> {                                                       \
+    using TraitsT = Traits<T>;                                                             \
+    using UnsignedBits = typename TraitsT::UnsignedBits;                                   \
+    static _CCCL_HOST_DEVICE _CCCL_FORCEINLINE UnsignedBits ProcessFloatMinusZero(UnsignedBits key) { \
+        constexpr UnsignedBits sign = UnsignedBits(1) << (8 * sizeof(UnsignedBits) - 1);  \
+        const UnsignedBits pos_inf = TraitsT::TwiddleIn(UnsignedBits(INF_BITS));           \
+        const UnsignedBits neg_inf = TraitsT::TwiddleIn(UnsignedBits(INF_BITS) | sign);    \
+        if (key > pos_inf || key < neg_inf) {                                              \
+            return ~UnsignedBits(0);                                                       \
+        }                                                                                  \
+        return key == TraitsT::TwiddleIn(sign) ? TraitsT::TwiddleIn(0) : key;              \
+    }                                                                                      \
+};
+CUPY_NAN_LAST_DIGIT_EXTRACTOR(float, 0x7f800000u)
+CUPY_NAN_LAST_DIGIT_EXTRACTOR(double, 0x7ff0000000000000ull)
+#undef CUPY_NAN_LAST_DIGIT_EXTRACTOR
+CUB_NAMESPACE_END
+#endif  // !defined(CUPY_USE_HIP)
 
 // Keep bfloat16 instantiations local to Thrust: dtype_dispatcher is also
 // used by CUB operations that do not yet support this dtype.
@@ -202,10 +239,10 @@ static bool complex_cmp(const T& lhs, const T& rhs) {
 }
 
 // Comparison operator for the requested direction. Types whose order depends on NaN placement
-// are specialized below, everything else just uses thrust::less/thrust::greater.
+// are specialized below, everything else uses the backend's less/greater functors.
 template <typename T, bool Descending>
 struct select_cmp {
-    using type = std::conditional_t<Descending, thrust::greater<T>, thrust::less<T>>;
+    using type = std::conditional_t<Descending, cupy_thrust_cmp::greater<T>, cupy_thrust_cmp::less<T>>;
 };
 
 // We use tuple_desc_cmp for multi-dimensional sorts where the first entry is the row index.
@@ -225,12 +262,12 @@ struct tuple_desc_cmp {
     }
 };
 
-// Tuple sorts cannot use thrust::greater for descending: that would also reverse
+// Tuple sorts cannot use greater for descending: that would also reverse
 // the segment-key order and scramble rows. Keep keys ascending; flip values only.
 template <typename T, bool Descending>
 struct select_cmp<thrust::tuple<size_t, T>, Descending> {
     using type = std::conditional_t<Descending, tuple_desc_cmp<T>,
-                                    thrust::less<thrust::tuple<size_t, T>>>;
+                                    cupy_thrust_cmp::less<thrust::tuple<size_t, T>>>;
 };
 
 // complex numbers
@@ -375,13 +412,13 @@ struct select_cmp<thrust::tuple<size_t, thrust_bfloat16>, Descending> {
  */
 
 
-// Comparator for a 1-D sort. Ascending floats use thrust::less to allow radix sort, which
-// already puts NaN last (radix with thrust::greater would put it first). This only holds when
-// thrust sorts the values themselves; a comparison sort needs the NaN aware select_cmp.
+// Comparator for a 1-D sort. Ascending floats use the backend's less to allow radix sort, which
+// puts every NaN last through the digit extractor above. This only holds when thrust sorts the
+// values themselves; a comparison sort needs the NaN aware select_cmp.
 template <typename T, bool Descending>
 using direct_cmp_t = std::conditional_t<
     !Descending && std::is_floating_point<T>::value,
-    thrust::less<T>,
+    cupy_thrust_cmp::less<T>,
     typename select_cmp<T, Descending>::type>;
 
 // Comparator for a segmented (multi-dimensional) sort, which zips a row index onto each value.
@@ -426,7 +463,7 @@ void bfloat16_radix_sort(thrust::device_ptr<thrust_bfloat16> data_first,
     thrust::transform(policy, data_first, data_first + size, keys_first,
                       bfloat16_sort_key<Descending>{});
     thrust::stable_sort_by_key(policy, keys_first, keys_first + size,
-                               values_first, thrust::less<unsigned short>{});
+                               values_first, cupy_thrust_cmp::less<unsigned short>{});
 }
 #endif
 
@@ -480,10 +517,10 @@ struct _sort {
                       #else
                       thrust::make_counting_iterator<size_t>(0),
                       thrust::make_counting_iterator<size_t>(size),
-                      thrust::make_constant_iterator<ptrdiff_t>(shape[ndim-1]),
+                      cuda::make_constant_iterator<ptrdiff_t>(shape[ndim-1]),
                       #endif
                       dp_keys_first,
-                      thrust::divides<size_t>());
+                      cupy_thrust_cmp::divides<size_t>());
 
             stable_sort(
                 cuda::par_nosync(alloc).on(stream_),
@@ -580,10 +617,10 @@ struct _argsort {
                   #else
                   thrust::make_counting_iterator<size_t>(0),
                   thrust::make_counting_iterator<size_t>(size),
-                  thrust::make_constant_iterator<ptrdiff_t>(shape[ndim-1]),
+                  cuda::make_constant_iterator<ptrdiff_t>(shape[ndim-1]),
                   #endif
                   dp_idx_first,
-                  thrust::modulus<size_t>());
+                  cupy_thrust_cmp::modulus<size_t>());
 
         if (ndim == 1) {
             // Sort the index sequence by data.
@@ -612,10 +649,10 @@ struct _argsort {
                       #else
                       thrust::make_counting_iterator<size_t>(0),
                       thrust::make_counting_iterator<size_t>(size),
-                      thrust::make_constant_iterator<ptrdiff_t>(shape[ndim-1]),
+                      cuda::make_constant_iterator<ptrdiff_t>(shape[ndim-1]),
                       #endif
                       dp_keys_first,
-                      thrust::divides<size_t>());
+                      cupy_thrust_cmp::divides<size_t>());
 
             stable_sort_by_key(
                 cuda::par_nosync(alloc).on(stream_),
