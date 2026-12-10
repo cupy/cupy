@@ -78,9 +78,8 @@ cdef _bitwise_count = create_ufunc(
     .. seealso:: :data:`numpy.bitwise_count`
 
     ''',
+    header_preamble='#include <cupy/cuda_workaround.h>\n',
     preamble='''
-#include <cupy/cuda_workaround.h>
-
 template <typename T>
 __device__ inline int _cupy_bitcount(T x) {
     if constexpr (sizeof(T) <= 4) {

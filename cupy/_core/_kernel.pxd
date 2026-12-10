@@ -221,7 +221,8 @@ cdef class _Ops:
 
 cpdef create_ufunc(name, ops, routine=*, preamble=*, doc=*,
                    default_casting=*, loop_prep=*, out_ops=*,
-                   cutensor_op=*, scatter_op=*, promote_types=*)
+                   cutensor_op=*, scatter_op=*, promote_types=*,
+                   str header_preamble=*)
 
 cpdef str _full_mask_hex()
 
