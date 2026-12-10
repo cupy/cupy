@@ -115,6 +115,36 @@ class TestComparisonOperator:
         return op(scalar, a) if reverse else op(a, scalar)
 
 
+class TestFloat16Comparison:
+
+    # Includes the smallest subnormal and normal, which -ftz must not flush.
+    values = numpy.array(
+        [numpy.nan, -numpy.inf, -65504, -1, -2**-14, -2**-24, -0.0, 0.0,
+         2**-24, 2**-14, 1, 65504, numpy.inf], dtype=numpy.float16)
+
+    @pytest.mark.parametrize('op', operators)
+    @testing.numpy_cupy_array_equal()
+    def test_special_values(self, xp, op):
+        a = xp.asarray(self.values)
+        return op(a[:, None], a[None, :])
+
+    def test_compare_with_other_types(self):
+        # Comparisons of float16 with other types must not be ambiguous.
+        kern = cupy.ElementwiseKernel(
+            'float16 x, float16 y', 'int32 z',
+            '''
+            z = (x == y) + 2 * (x < 1) + 4 * (x <= 1.0f) + 8 * (x != 1.0)
+                + 16 * (1 > x) + 32 * (y >= x);
+            ''',
+            'test_float16_compare_with_other_types')
+        x = self.values[:, None]
+        y = self.values[None, :]
+        expected = ((x == y) + 2 * (x < 1) + 4 * (x <= 1.0) + 8 * (x != 1.0)
+                    + 16 * (1 > x) + 32 * (y >= x)).astype(numpy.int32)
+        z = kern(cupy.asarray(x), cupy.asarray(y))
+        testing.assert_array_equal(z, expected)
+
+
 class TestArrayEqual(unittest.TestCase):
 
     @testing.for_all_dtypes()

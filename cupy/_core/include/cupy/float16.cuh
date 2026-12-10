@@ -57,6 +57,26 @@ public:
     return *this;
   }
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 530
+  // Compare in half precision instead of converting both sides to float.
+  // Templates so that mixed comparisons (float16 vs. float, int, ...) are not
+  // ambiguous and still go through operator float().
+#define CUPY_FLOAT16_COMPARE(op, func)                                     \
+  template<typename T,                                                     \
+    typename = typename cupy::type_traits::enable_if<                      \
+      cupy::type_traits::is_same<T, float16>::value>::type>                \
+  friend __device__ bool operator op(const T& x, const T& y) {             \
+    return func(x.data_, y.data_);                                         \
+  }
+  CUPY_FLOAT16_COMPARE(==, __heq)
+  CUPY_FLOAT16_COMPARE(!=, __hneu)  // unordered: true if either is NaN
+  CUPY_FLOAT16_COMPARE(<, __hlt)
+  CUPY_FLOAT16_COMPARE(<=, __hle)
+  CUPY_FLOAT16_COMPARE(>, __hgt)
+  CUPY_FLOAT16_COMPARE(>=, __hge)
+#undef CUPY_FLOAT16_COMPARE
+#endif
+
   static const unsigned short nan = 0x7e00u;
 
   // Bit conversions. TODO(seberg): Some of raw_ code could use this instead.
