@@ -4376,7 +4376,7 @@ CuPy CI Test Coverage
      - 
      - 
    * - 
-     - cub,cutensor
+     - cub,cutensor,nvmath
      - 2
      - 
      - 
@@ -4418,7 +4418,7 @@ CuPy CI Test Coverage
      - 
      - 
    * - 
-     - cutensor,cub
+     - cutensor,cub,nvmath
      - 33
      - ✅
      - ✅
