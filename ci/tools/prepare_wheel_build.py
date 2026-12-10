@@ -6,8 +6,8 @@ This script:
 
 * Rewrites ``pyproject.toml``'s ``project.name`` to the CTK-major-specific
   package (``cupy-cuda12x`` / ``cupy-cuda13x``).
-* Pins nvmath-python and cuda-bindings in ``build-system.requires``, unless
-  ``CUPY_USE_CUDA_PYTHON=0``: nvmath-python to its minimum in
+* Pins nvmath-python and cuda-bindings in ``build-system.requires``:
+  nvmath-python to its minimum in
   ``pyproject.toml``'s ``[tool.cupy.cuda-python]``, cuda-bindings to the
   version for the CTK major in ``ci/versions.yml``.
 * Writes ``description.rst`` (becomes the wheel's ``long_description``).
@@ -71,8 +71,8 @@ def rename_project(source_root: Path, cuda_major: str) -> str:
 def pin_build_requires(source_root: Path, cuda_major: str) -> None:
     """Pin nvmath-python / cuda-bindings in ``build-system.requires``.
 
-    The cuda-core extra lets pip pick a cuda-core that accepts the pinned
-    cuda-bindings (the build imports nvmath, which imports cuda.core).
+    nvmath-python depends on cuda-core; the extra lets pip pick a cuda-core
+    that accepts the pinned cuda-bindings.
     """
     ci_versions = yaml.safe_load(VERSIONS_YML.read_text(encoding="utf-8"))
     bindings_version = next(
@@ -204,8 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     package_name = rename_project(args.source_root, args.cuda_major)
-    if os.environ.get("CUPY_USE_CUDA_PYTHON") != "0":
-        pin_build_requires(args.source_root, args.cuda_major)
+    pin_build_requires(args.source_root, args.cuda_major)
     description_path = write_long_description(args.source_root, args.cuda_major)
     metadata_path = generate_wheel_metadata(
         args.source_root, args.cuda_major, args.host_platform,
