@@ -99,6 +99,21 @@ def test_normalize_axes_with_shape(adapter, ndim, axes, s, expected):
     assert adapter._normalize_axes(ndim, axes, s) == expected
 
 
+@pytest.mark.parametrize('shape,s,axes,fft_type,expected', [
+    ((4, 16), (None,), (1,), 'C2C', True),
+    ((4, 16), (8,), (1,), 'C2C', False),
+    ((4, 16), (16.0,), (1,), 'C2C', False),
+    ((4, 16), (np.int64(16),), (1,), 'C2C', True),
+    ((4, 16), (np.array([16, 32]),), (1,), 'C2C', False),
+    ((4, 9), (16,), (1,), 'C2R', True),
+    ((4, 9), (17,), (1,), 'C2R', False),
+    # s[-1] pairs with axes[-1], not with the array's last axis.
+    ((9, 4), (4, 16), (1, 0), 'C2R', True),
+])
+def test_is_default_shape(adapter, shape, s, axes, fft_type, expected):
+    assert adapter._is_default_shape(shape, s, axes, fft_type) is expected
+
+
 @pytest.mark.skipif(
     not is_cuda_python, reason='requires a CUDA-Python build')
 @pytest.mark.parametrize('name,dtype', [
@@ -171,21 +186,6 @@ def test_stream_capture_falls_back_silently(adapter):
                     fft_type='C2C', fft_direction='forward') is None
         finally:
             stream.end_capture()
-
-
-@pytest.mark.parametrize('shape,s,axes,fft_type,expected', [
-    ((4, 16), (None,), (1,), 'C2C', True),
-    ((4, 16), (8,), (1,), 'C2C', False),
-    ((4, 16), (16.0,), (1,), 'C2C', False),
-    ((4, 16), (np.int64(16),), (1,), 'C2C', True),
-    ((4, 16), (np.array([16, 32]),), (1,), 'C2C', False),
-    ((4, 9), (16,), (1,), 'C2R', True),
-    ((4, 9), (17,), (1,), 'C2R', False),
-    # s[-1] pairs with axes[-1], not with the array's last axis.
-    ((9, 4), (4, 16), (1, 0), 'C2R', True),
-])
-def test_is_default_shape(adapter, shape, s, axes, fft_type, expected):
-    assert adapter._is_default_shape(shape, s, axes, fft_type) is expected
 
 
 @pytest.mark.parametrize('shape,axes,kind,scaling,expected', [

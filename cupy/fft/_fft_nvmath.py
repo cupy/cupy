@@ -200,8 +200,7 @@ def _normalize_axes(ndim, axes, s=None):
     [-ndim, ndim). ``s`` is the requested shape, as in
     :func:`numpy.fft.fftn` (``(n,)`` for 1-D); only its type and length are
     checked. With ``axes=None``, ``s`` selects the last ``len(s)`` axes, as in
-    NumPy.
-    For ``ndim=3``:
+    NumPy. For ``ndim=3``:
 
     - ``axes=None`` gives ``(0, 1, 2)``.
     - ``axes=None, s=(8, None)`` gives ``(1, 2)``.
@@ -443,7 +442,7 @@ def _try_use_nvmath(
     lets C2C run in place on ``operand``; only private intermediates may set
     it.
 
-    Shape changes, misaligned real inputs, multi-GPU execution, callbacks,
+    Resizing n/s, misaligned real inputs, multi-GPU execution, callbacks,
     explicit plans and CUDA stream capture fall back silently. Anything nvmath
     rejects while building or planning also falls back, but warns, since which
     operands, dtypes and layouts nvmath accepts is nvmath's to decide and
