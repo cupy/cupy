@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import warnings
 
 import cupy._core.core as _core  # for include-directory helpers
@@ -281,7 +282,71 @@ def _get_bool_env_variable(name, default):
 
 _use_ptx = _get_bool_env_variable('CUPY_COMPILE_WITH_PTX', False)
 _use_pch = _get_bool_env_variable('CUPY_NVRTC_USE_PCH', False)
+_nvrtc_default_pch_heap_bytes = 256 * 1024 * 1024
+_cupy_default_pch_heap_bytes = 512 * 1024 * 1024
+_pch_heap_lock = threading.RLock()
+_pch_heap_settled = False
 _jitify_header_source_map_populated = False
+
+
+def _has_explicit_pch_option(options) -> bool:
+    return any(
+        opt in ('--pch', '-pch')
+        or opt.startswith((
+            '--create-pch=', '-create-pch=',
+            '--use-pch=', '-use-pch=',
+        ))
+        for opt in options
+    )
+
+
+def _has_explicit_auto_pch_option(options) -> bool:
+    return any(opt in ('--pch', '-pch') for opt in options)
+
+
+def _get_nvrtc_pch_heap_size() -> int:
+    from cuda.bindings import nvrtc as _cb_nvrtc
+    status, size = _cb_nvrtc.nvrtcGetPCHHeapSize()
+    nvrtc.check_status(int(status))
+    return int(size)
+
+
+def _set_nvrtc_pch_heap_size(size: int) -> None:
+    from cuda.bindings import nvrtc as _cb_nvrtc
+    (status,) = _cb_nvrtc.nvrtcSetPCHHeapSize(size)
+    nvrtc.check_status(int(status))
+
+
+def _settle_pch_heap_size() -> None:
+    global _pch_heap_settled
+    if _pch_heap_settled:
+        return
+    with _pch_heap_lock:
+        _pch_heap_settled = True
+
+
+def _ensure_pch_heap_size() -> None:
+    global _pch_heap_settled
+    if _pch_heap_settled:
+        return
+    with _pch_heap_lock:
+        if _pch_heap_settled:
+            return
+        try:
+            if (
+                'NVRTC_DISABLE_PCH' in os.environ
+                or os.environ.get('NVRTC_PCH_HEAP_SIZE')
+            ):
+                return
+            if _get_nvrtc_pch_heap_size() == _nvrtc_default_pch_heap_bytes:
+                _set_nvrtc_pch_heap_size(_cupy_default_pch_heap_bytes)
+        except Exception as e:
+            warnings.warn(
+                f'Failed to configure NVRTC PCH heap size: {e}',
+                RuntimeWarning,
+            )
+        finally:
+            _pch_heap_settled = True
 
 
 def _jitify_prep(source, options, cu_path):
@@ -368,10 +433,18 @@ def _compile_using_nvrtc_no_warning(
             headers = include_names = ()
             major_version, minor_version = _get_nvrtc_version()
 
-            if ((major_version >= 13 or
-                    (major_version == 12 and minor_version >= 8)) and
-                    _use_pch):
-                options += ('--pch',)
+            if (
+                not runtime.is_hip
+                and (major_version, minor_version) >= (12, 8)
+            ):
+                if _has_explicit_pch_option(options):
+                    if _use_pch and _has_explicit_auto_pch_option(options):
+                        _ensure_pch_heap_size()
+                    else:
+                        _settle_pch_heap_size()
+                elif _use_pch:
+                    _ensure_pch_heap_size()
+                    options += ('--pch',)
 
         prog = _NVRTCProgram(source, cu_path, headers, include_names,
                              name_expressions=name_expressions, method=method)

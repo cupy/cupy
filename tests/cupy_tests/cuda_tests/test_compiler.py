@@ -294,3 +294,266 @@ class TestHeaderCache:
                            match='user_wrapper.h'):
             compiler._compile_module_with_cache(
                 '#include "user_wrapper.h"', arch='80')
+
+
+@pytest.mark.skipif(cupy.cuda.runtime.is_hip, reason='CUDA NVRTC specific')
+@pytest.mark.thread_unsafe(reason='Mutates module PCH flags via monkeypatch')
+class TestNvrtcPCH:
+
+    def _patch_compile_env(self, monkeypatch):
+        monkeypatch.setattr(compiler.runtime, 'is_hip', False)
+        monkeypatch.setattr(compiler, '_get_nvrtc_version', lambda: (12, 8))
+        monkeypatch.setattr(
+            compiler,
+            '_get_arch_for_options_for_nvrtc',
+            lambda arch=None: ('-arch=sm_80', 'cubin'),
+        )
+        monkeypatch.setattr(compiler, '_pch_heap_settled', False)
+        monkeypatch.delenv('NVRTC_PCH_HEAP_SIZE', raising=False)
+        monkeypatch.delenv('NVRTC_DISABLE_PCH', raising=False)
+
+    def test_pch_option_and_heap_configuration(self, monkeypatch):
+        self._patch_compile_env(monkeypatch)
+        monkeypatch.setattr(compiler, '_use_pch', True)
+
+        get_heap = mock.MagicMock(return_value=256 * 1024 * 1024)
+        set_heap = mock.MagicMock()
+        monkeypatch.setattr(compiler, '_get_nvrtc_pch_heap_size', get_heap)
+        monkeypatch.setattr(compiler, '_set_nvrtc_pch_heap_size', set_heap)
+
+        captured_opts = []
+
+        def fake_compile(self, options=(), log_stream=None):
+            captured_opts.append(options)
+            return b'', {}
+
+        monkeypatch.setattr(compiler._NVRTCProgram, 'compile', fake_compile)
+
+        compiler._compile_using_nvrtc_no_warning(
+            'extern "C" __global__ void k() {}',
+            arch='80',
+            cache_in_memory=True,
+        )
+        assert '--pch' in captured_opts[-1]
+        set_heap.assert_called_once_with(512 * 1024 * 1024)
+        assert compiler._pch_heap_settled is True
+
+        # Subsequent compiles latch and do not re-query or resize.
+        compiler._compile_using_nvrtc_no_warning(
+            'extern "C" __global__ void k() {}',
+            arch='80',
+            cache_in_memory=True,
+        )
+        assert get_heap.call_count == 1
+        assert set_heap.call_count == 1
+
+        # Explicit PCH options must not get an extra --pch appended.
+        for explicit in (
+            '--pch',
+            '-pch',
+            '--create-pch=/tmp/a.pch',
+            '--use-pch=/tmp/a.pch',
+        ):
+            compiler._compile_using_nvrtc_no_warning(
+                'extern "C" __global__ void k() {}',
+                options=(explicit,),
+                arch='80',
+                cache_in_memory=True,
+            )
+            assert captured_opts[-1].count('--pch') == (
+                1 if explicit == '--pch' else 0
+            )
+
+    def test_explicit_create_pch_first_settles_heap(self, monkeypatch):
+        # An initial --create-pch must settle CuPy's heap decision so an
+        # intervening automatic compile does not reallocate and invalidate the
+        # recorded base address before --use-pch.
+        self._patch_compile_env(monkeypatch)
+        monkeypatch.setattr(compiler, '_use_pch', True)
+
+        set_heap = mock.MagicMock()
+        monkeypatch.setattr(
+            compiler,
+            '_get_nvrtc_pch_heap_size',
+            mock.MagicMock(return_value=256 * 1024 * 1024),
+        )
+        monkeypatch.setattr(compiler, '_set_nvrtc_pch_heap_size', set_heap)
+        monkeypatch.setattr(
+            compiler._NVRTCProgram,
+            'compile',
+            lambda self, options=(), log_stream=None: (b'', {}),
+        )
+
+        compiler._compile_using_nvrtc_no_warning(
+            'extern "C" __global__ void k() {}',
+            options=('--create-pch=/tmp/explicit.pch',),
+            arch='80',
+            cache_in_memory=True,
+        )
+        assert compiler._pch_heap_settled is True
+        set_heap.assert_not_called()
+
+        compiler._compile_using_nvrtc_no_warning(
+            'extern "C" __global__ void k2() {}',
+            arch='80',
+            cache_in_memory=True,
+        )
+        compiler._compile_using_nvrtc_no_warning(
+            'extern "C" __global__ void k3() {}',
+            options=('--use-pch=/tmp/explicit.pch',),
+            arch='80',
+            cache_in_memory=True,
+        )
+        set_heap.assert_not_called()
+
+    def test_explicit_auto_pch_triggers_bump_when_enabled(self, monkeypatch):
+        self._patch_compile_env(monkeypatch)
+        monkeypatch.setattr(compiler, '_use_pch', True)
+
+        set_heap = mock.MagicMock()
+        monkeypatch.setattr(
+            compiler,
+            '_get_nvrtc_pch_heap_size',
+            mock.MagicMock(return_value=256 * 1024 * 1024),
+        )
+        monkeypatch.setattr(compiler, '_set_nvrtc_pch_heap_size', set_heap)
+        monkeypatch.setattr(
+            compiler._NVRTCProgram,
+            'compile',
+            lambda self, options=(), log_stream=None: (b'', {}),
+        )
+
+        compiler._compile_using_nvrtc_no_warning(
+            'extern "C" __global__ void k() {}',
+            options=('--pch',),
+            arch='80',
+            cache_in_memory=True,
+        )
+        set_heap.assert_called_once_with(512 * 1024 * 1024)
+
+    @pytest.mark.parametrize('custom_heap,size_env,disable_env', [
+        (256 * 1024 * 1024, '268435456', None),
+        (0, '0', None),
+        (256 * 1024 * 1024, None, ''),
+        (256 * 1024 * 1024, None, '1'),
+        (128 * 1024 * 1024, None, None),
+        (1024 * 1024 * 1024, None, None),
+    ])
+    def test_pch_heap_respects_user_override(
+            self, monkeypatch, custom_heap, size_env, disable_env):
+        self._patch_compile_env(monkeypatch)
+        monkeypatch.setattr(compiler, '_use_pch', True)
+        if size_env is not None:
+            monkeypatch.setenv('NVRTC_PCH_HEAP_SIZE', size_env)
+        if disable_env is not None:
+            monkeypatch.setenv('NVRTC_DISABLE_PCH', disable_env)
+
+        monkeypatch.setattr(
+            compiler,
+            '_get_nvrtc_pch_heap_size',
+            mock.MagicMock(return_value=custom_heap),
+        )
+        set_heap = mock.MagicMock()
+        monkeypatch.setattr(compiler, '_set_nvrtc_pch_heap_size', set_heap)
+
+        compiler._ensure_pch_heap_size()
+        set_heap.assert_not_called()
+        assert compiler._pch_heap_settled is True
+
+    def test_pch_heap_error_warns_and_latches(self, monkeypatch):
+        self._patch_compile_env(monkeypatch)
+        monkeypatch.setattr(compiler, '_use_pch', True)
+        fail = mock.MagicMock(side_effect=RuntimeError('boom'))
+        monkeypatch.setattr(compiler, '_get_nvrtc_pch_heap_size', fail)
+
+        with pytest.warns(RuntimeWarning, match='Failed to configure'):
+            compiler._ensure_pch_heap_size()
+        assert compiler._pch_heap_settled is True
+
+        # Second invocation is a no-op rather than warning/failing repeatedly.
+        compiler._ensure_pch_heap_size()
+        assert fail.call_count == 1
+
+    def test_concurrent_ensure_waits_for_resize(self, monkeypatch):
+        import threading
+
+        self._patch_compile_env(monkeypatch)
+        entered_set = threading.Event()
+        allow_finish = threading.Event()
+        resize_done = False
+        t2_observed_done = []
+
+        monkeypatch.setattr(
+            compiler,
+            '_get_nvrtc_pch_heap_size',
+            mock.MagicMock(return_value=256 * 1024 * 1024),
+        )
+
+        def slow_set(size):
+            nonlocal resize_done
+            entered_set.set()
+            assert allow_finish.wait(timeout=5.0)
+            resize_done = True
+
+        set_spy = mock.MagicMock(side_effect=slow_set)
+        monkeypatch.setattr(compiler, '_set_nvrtc_pch_heap_size', set_spy)
+
+        def worker2():
+            assert entered_set.wait(timeout=5.0)
+            compiler._ensure_pch_heap_size()
+            t2_observed_done.append(resize_done)
+
+        t1 = threading.Thread(target=compiler._ensure_pch_heap_size)
+        t2 = threading.Thread(target=worker2)
+        t1.start()
+        t2.start()
+        assert entered_set.wait(timeout=5.0)
+        allow_finish.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+        assert t2_observed_done == [True]
+        set_spy.assert_called_once_with(512 * 1024 * 1024)
+
+    @pytest.mark.skipif(
+        cuda_version() < 12080, reason='Requires NVRTC 12.8 or later')
+    def test_cuda_bindings_pch_heap_subprocess(self):
+        import os
+        import subprocess
+        import sys
+
+        pytest.importorskip('cuda.bindings.nvrtc')
+
+        # Run in fresh subprocesses so process-global NVRTC PCH heap state
+        # in the pytest worker is never freed or reallocated mid-suite.
+        script = (
+            'from cuda.bindings import nvrtc as cb_nvrtc\n'
+            'from cupy.cuda import compiler\n'
+            'orig = compiler._get_nvrtc_pch_heap_size()\n'
+            'assert orig == 256 * 1024 * 1024\n'
+            'custom = 128 * 1024 * 1024\n'
+            '(st,) = cb_nvrtc.nvrtcSetPCHHeapSize(custom)\n'
+            'assert int(st) == 0\n'
+            'compiler._ensure_pch_heap_size()\n'
+            'assert compiler._get_nvrtc_pch_heap_size() == custom\n'
+            'compiler._pch_heap_settled = False\n'
+            'compiler._set_nvrtc_pch_heap_size(256 * 1024 * 1024)\n'
+            'compiler._ensure_pch_heap_size()\n'
+            'st, val = cb_nvrtc.nvrtcGetPCHHeapSize()\n'
+            'assert int(st) == 0 and val == 512 * 1024 * 1024\n'
+        )
+        env = os.environ.copy()
+        env.pop('NVRTC_PCH_HEAP_SIZE', None)
+        env.pop('NVRTC_DISABLE_PCH', None)
+        subprocess.run([sys.executable, '-c', script], env=env, check=True)
+
+        env_zero = os.environ.copy()
+        env_zero.pop('NVRTC_DISABLE_PCH', None)
+        env_zero['NVRTC_PCH_HEAP_SIZE'] = '0'
+        script_zero = (
+            'from cupy.cuda import compiler\n'
+            'assert compiler._get_nvrtc_pch_heap_size() == 0\n'
+            'compiler._ensure_pch_heap_size()\n'
+            'assert compiler._get_nvrtc_pch_heap_size() == 0\n'
+        )
+        subprocess.run(
+            [sys.executable, '-c', script_zero], env=env_zero, check=True)
