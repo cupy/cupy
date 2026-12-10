@@ -85,7 +85,7 @@ Users upgrading on CUDA-Python builds may observe:
 * FFT outputs may use an optimized non-C-contiguous layout while preserving logical shape and axis order.
 * Cached nvmath plans release their execution workspace after each launch and are reported with ``0`` bytes in :func:`~cupy.fft.config.show_plan_cache_info`, so eviction is controlled by the cache's plan-count limit.
 
-The backend is enabled through the new ``nvmath`` entry in :envvar:`CUPY_ACCELERATORS`, whose default is now ``"cub,nvmath"``.
+The backend is enabled through the new ``nvmath`` entry in :envvar:`CUPY_ACCELERATORS`, whose default on CUDA is now ``"cub,nvmath"``.
 To disable it and force CuPy's native cuFFT path, remove ``nvmath`` from :envvar:`CUPY_ACCELERATORS`.
 If you already set :envvar:`CUPY_ACCELERATORS` explicitly, add ``nvmath`` to it to use the backend.
 
