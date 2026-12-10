@@ -486,7 +486,8 @@ def random(m, n, density=0.01, format='coo', dtype=None,
     if density < 0 or density > 1:
         raise ValueError('density expected to be 0 <= density <= 1')
     dtype = cupy.dtype(dtype)
-    _sputils.check_data_dtype(dtype)
+    if not _sputils.is_sparse_data_dtype(dtype):
+        raise NotImplementedError('type %s not supported' % dtype)
 
     k = int(density * m * n)
 

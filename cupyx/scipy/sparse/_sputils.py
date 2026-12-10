@@ -62,7 +62,7 @@ def check_data_dtype(dtype):
     """Raise ValueError if dtype is outside the public sparse dtype gate."""
     dtype = numpy.dtype(dtype)
     if not is_sparse_data_dtype(dtype):
-        names = ', '.join(d.name for d in supported_dtypes)
+        names = ', '.join(('bool', *(d.name for d in supported_dtypes)))
         raise ValueError(
             f'cupyx.scipy.sparse does not support dtype {dtype.name}. '
             f'The only supported types are: {names}.')

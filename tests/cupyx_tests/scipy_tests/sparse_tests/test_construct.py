@@ -249,7 +249,13 @@ class TestBmat:
 
 @testing.parameterize(*testing.product({
     'random_method': ['random', 'rand'],
-    'dtype': [numpy.float32, numpy.float64],
+    'dtype': [
+        numpy.bool_,
+        numpy.float32,
+        numpy.float64,
+        numpy.complex64,
+        numpy.complex128,
+    ],
     'format': ['csr', 'csc', 'coo'],
 }))
 class TestRandom:
@@ -327,7 +333,7 @@ class TestRandomInvalidArgument:
 
     def test_invalid_dtype(self):
         # Note: SciPy accepts integer (cupy does not yet).
-        with pytest.raises(ValueError):
+        with pytest.raises(NotImplementedError):
             sparse.random(3, 4, dtype='i')
 
 

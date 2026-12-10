@@ -269,44 +269,7 @@ class _csr_base(_compressed._compressed_sparse_matrix):
         elif _base.issparse(other):
             return self._matmul_dispatch(other.tocsr())
         elif _base.isdense(other):
-            if other.ndim == 0:
-                self.sum_duplicates()
-                return self._with_data(self.data * other)
-            native_f16 = False
-            if other.ndim in (1, 2):
-                # Use native float16 matmul on CUDA; other dtypes need a
-                # fallback.
-                result_dtype = cupy.promote_types(self.dtype, other.dtype)
-                native_f16 = (
-                    result_dtype.char == 'e' and not runtime.is_hip
-                    and cusparse.check_availability(
-                        'spmv' if other.ndim == 1 else 'spmm'))
-                if (cusparse._needs_cupy_fallback(result_dtype)
-                        and not native_f16):
-                    return cusparse._cupy_csr_dense_matmul(self, other)
-            if other.ndim == 1:
-                self.sum_duplicates()
-                other = cupy.asfortranarray(other)
-                # The legacy API does not support float16.
-                if not native_f16 and cusparse.check_availability('csrmv'):
-                    csrmv = cusparse.csrmv
-                elif cusparse.check_availability('spmv'):
-                    csrmv = cusparse.spmv
-                else:
-                    raise RuntimeError('no cuSPARSE spmv backend available')
-                return csrmv(self, other)
-            elif other.ndim == 2:
-                self.sum_duplicates()
-                # The legacy API does not support float16.
-                if not native_f16 and cusparse.check_availability('csrmm2'):
-                    csrmm = cusparse.csrmm2
-                elif cusparse.check_availability('spmm'):
-                    csrmm = cusparse.spmm
-                else:
-                    raise RuntimeError('no cuSPARSE spmm backend available')
-                return csrmm(self, cupy.asfortranarray(other))
-            else:
-                raise ValueError('could not interpret dimensions')
+            return self._matmul_dense(other)
         else:
             return NotImplemented
 
@@ -866,9 +829,6 @@ def multiply_by_dense(sp, dn):
     m, n = max(sp_m, dn_m), max(sp_n, dn_n)
     nnz = sp.nnz * (m // sp_m) * (n // sp_n)
     dtype = numpy.promote_types(sp.dtype, dn.dtype)
-    # Cast first: CUDA lacks mixed integer/complex multiplication.
-    sp_data = sp.data.astype(dtype, copy=False)
-    dn = dn.astype(dtype, copy=False)
     data = cupy.empty(nnz, dtype=dtype)
     indices = cupy.empty(nnz, dtype=sp.indices.dtype)
     if m > sp_m:
@@ -885,7 +845,7 @@ def multiply_by_dense(sp, dn):
     idx_dtype = sp.indptr.dtype
     it = idx_dtype.type
     cupy_multiply_by_dense()(
-        sp_data, sp.indptr, sp.indices, it(sp_m), it(sp_n),
+        sp.data, sp.indptr, sp.indices, it(sp_m), it(sp_n),
         dn, it(dn_m), it(dn_n), indptr, it(m), it(n),
         data, indices)
 
@@ -965,7 +925,7 @@ def cupy_multiply_by_dense():
         if (OUT_N > DN_N && DN_N == 1) {
             n_dn = (I)0;
         }
-        OUT_DATA = (O)(SP_DATA[i_sp] * DN_DATA[n_dn + (DN_N * m_dn)]);
+        OUT_DATA = (O)SP_DATA[i_sp] * (O)DN_DATA[n_dn + (DN_N * m_dn)];
         OUT_INDICES = n_out;
         ''',
         'cupyx_scipy_sparse_csr_multiply_by_dense',
@@ -1010,9 +970,6 @@ def multiply_by_csr(a, b, *, out_cls=None):
     b_indptr = b.indptr.astype(idx_dtype, copy=False)
     c_nnz = a_nnz
     dtype = numpy.promote_types(a.dtype, b.dtype)
-    # Cast first: CUDA lacks mixed integer/complex multiplication.
-    a_data = a.data.astype(dtype, copy=False)
-    b_data = b.data.astype(dtype, copy=False)
     c_data = cupy.empty(c_nnz, dtype=dtype)
     c_indices = cupy.empty(c_nnz, dtype=idx_dtype)
     if m > a_m:
@@ -1030,8 +987,8 @@ def multiply_by_csr(a, b, *, out_cls=None):
     # compute c = a * b where necessary and get sparsity pattern of matrix d
     it = idx_dtype.type
     cupy_multiply_by_csr_step1()(
-        a_data, a_indptr, a_indices, it(a_m), it(a_n),
-        b_data, b_indptr, b_indices, it(b_m), it(b_n),
+        a.data, a_indptr, a_indices, it(a_m), it(a_n),
+        b.data, b_indptr, b_indices, it(b_m), it(b_n),
         c_indptr, it(m), it(n), c_data, c_indices, flags, nnz_each_row)
 
     flags = cupy.cumsum(flags, dtype=idx_dtype)
@@ -1084,7 +1041,7 @@ def cupy_multiply_by_csr_step1():
         if (i_b >= (I)0) {
             atomicAdd(&NNZ_EACH_ROW[m_c+1], (I)1);
             FLAGS[i+1] = 1;
-            C_DATA = (C)(A_DATA[i_a] * B_DATA[i_b]);
+            C_DATA = (C)A_DATA[i_a] * (C)B_DATA[i_b];
             C_INDICES = n_c;
         }
         ''',
@@ -1409,11 +1366,9 @@ def cupy_binopt_csr_step2(op_name):
 
 
 def csr2dense(a, order):
-    if a.dtype.char in 'bBhH':
+    if a.dtype.char in 'bBhH' and not a.has_canonical_format:
         # Narrow integers use direct stores, so coalesce duplicates first.
-        # Ignore a possibly stale canonical-format flag.
         a = a.copy()
-        a.has_canonical_format = False
         a.sum_duplicates()
     out = cupy.zeros(a.shape, dtype=a.dtype, order=order)
     m, n = a.shape

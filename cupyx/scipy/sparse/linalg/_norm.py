@@ -9,8 +9,10 @@ import cupyx.scipy.sparse
 def _sparse_frobenius_norm(x):
     # Use linalg.norm to avoid integer overflow when squaring. DIA data
     # includes padding; use COO values to exclude it.
-    data = x.data if x.format in ('csr', 'csc', 'coo') else x.tocoo().data
-    return cupy.linalg.norm(data)
+    if x.format not in ('csr', 'csc', 'coo'):
+        x = x.tocoo()
+    x.sum_duplicates()
+    return cupy.linalg.norm(x.data)
 
 
 def norm(x, ord=None, axis=None):

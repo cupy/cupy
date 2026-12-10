@@ -16,6 +16,8 @@ import cupyx
 from cupy import _core
 from cupy._core import _scalar
 from cupy._creation import basic
+from cupy_backends.cuda.api import driver
+from cupy_backends.cuda.api import runtime
 from cupyx.scipy.sparse import _base
 from cupyx.scipy.sparse import _data as sparse_data
 from cupyx.scipy.sparse import _sputils
@@ -592,6 +594,60 @@ class _compressed_sparse_matrix(sparse_data._data_matrix,
             m, n = result.shape
             return result.reshape((n if m == 1 else m,))
         return result.reshape(-1)
+
+    def _matmul_dense(self, other):
+        """Multiply a 2-D CSR/CSC matrix by a dense array."""
+        from cupyx import cusparse
+
+        if other.ndim == 0:
+            self.sum_duplicates()
+            return self._with_data(self.data * other)
+        if other.ndim not in (1, 2):
+            raise ValueError('could not interpret dimensions')
+
+        is_csc = self.format == 'csc'
+        # Use native float16 matmul on CUDA; other dtypes need a fallback.
+        result_dtype = cupy.promote_types(self.dtype, other.dtype)
+        native_f16 = (
+            result_dtype.char == 'e' and not runtime.is_hip
+            and cusparse.check_availability(
+                'spmv' if other.ndim == 1 else 'spmm'))
+        if (_sputils.is_16bit_float(result_dtype)
+                and not native_f16 and not (is_csc and runtime.is_hip)):
+            # Widen values to reuse native float32 matmul without a CSC-to-CSR
+            # conversion.
+            return (self.astype(cupy.float32)
+                    @ other.astype(cupy.float32)).astype(result_dtype)
+        if cusparse._needs_cupy_fallback(result_dtype) and not native_f16:
+            return cusparse._cupy_csr_dense_matmul(self.tocsr(), other)
+
+        self.sum_duplicates()
+        other = cupy.asfortranarray(other)
+        mat = self.T if is_csc else self
+        # On HIP, trans=True is buggy as of ROCm 4.2.0.
+        hip_legacy_ok = (
+            not is_csc or not runtime.is_hip
+            or driver.get_build_version() >= 5_00_00000)
+        if other.ndim == 1:
+            # The legacy API does not support float16.
+            if (not native_f16 and cusparse.check_availability('csrmv')
+                    and hip_legacy_ok):
+                fn = cusparse.csrmv
+            elif (cusparse.check_availability('spmv')
+                  and not (is_csc and runtime.is_hip)):
+                fn = cusparse.spmv
+            else:
+                raise RuntimeError('no cuSPARSE spmv backend available')
+        else:
+            # The legacy API does not support float16.
+            if (not native_f16 and cusparse.check_availability('csrmm2')
+                    and hip_legacy_ok):
+                fn = cusparse.csrmm2
+            elif cusparse.check_availability('spmm'):
+                fn = cusparse.spmm
+            else:
+                raise RuntimeError('no cuSPARSE spmm backend available')
+        return fn(mat, other, transa=is_csc)
 
     def _apply_2d_inplace(self, op):
         """Run an in-place structural op on the ``(1, N)`` backing of a
@@ -1655,12 +1711,12 @@ class _compressed_sparse_matrix(sparse_data._data_matrix,
         indptr_x = self.indptr[:len(self.indptr) - 1].astype(idx_dtype,
                                                              copy=False)
         indptr_y = self.indptr[1:].astype(idx_dtype, copy=False)
-        # Compare complex inputs by their real part; widen 16-bit floats. The
-        # raw kernel requires contiguous data.
+        # Widen 16-bit floats; the raw kernel requires contiguous data.
         data = self.data
         if data.dtype.kind == 'c':
-            data = cupy.ascontiguousarray(data.real)
-        elif _sputils.is_16bit_float(data.dtype):
+            raise TypeError(
+                'argmax/argmin with axis is not supported for complex dtypes')
+        if _sputils.is_16bit_float(data.dtype):
             data = data.astype(cupy.float32)
         data_t = _scalar.get_typename(data.dtype)
         idx_t = _scalar.get_typename(idx_dtype)

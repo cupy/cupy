@@ -101,7 +101,6 @@ class _data_matrix(_base._spbase):
             Sparse object with the requested dtype and the same format.
         """
         dtype = np.dtype(dtype)
-        _sputils.check_data_dtype(dtype)
         if self.dtype != dtype:
             return self._with_data(self.data.astype(dtype, copy=copy))
         if copy:
@@ -235,7 +234,12 @@ class _data_matrix(_base._spbase):
             # NumPy chooses a bool power dtype per exponent. Read device
             # scalars on the host before using NumPy to select that dtype.
             n_host = n.get() if isinstance(n, cupy.ndarray) else n
-            data = data.astype((np.ones(1, np.bool_) ** n_host).dtype)
+            out_dtype = (np.ones(1, np.bool_) ** n_host).dtype
+            if not _sputils.is_sparse_data_dtype(out_dtype):
+                raise TypeError(
+                    f'power() on bool sparse data with exponent {n_host!r} '
+                    f'produces unsupported dtype {out_dtype}')
+            data = data.astype(out_dtype)
         return self._with_data(data ** n)
 
 
@@ -483,8 +487,7 @@ class _minmax_mixin:
         Implicit zero elements are taken into account. If there are several
         maximum values, the index of the first occurrence is returned. If
         ``NaN`` values occur in the matrix, the output defaults to a zero entry
-        for the row/column in which the NaN occurs. Complex inputs are
-        compared by their real part (like the ``min``/``max`` reductions).
+        for the row/column in which the NaN occurs.
 
         Args:
             axis (int): {-2, -1, 0, 1, ``None``} (optional)
@@ -509,8 +512,7 @@ class _minmax_mixin:
         Implicit zero elements are taken into account. If there are several
         minimum values, the index of the first occurrence is returned. If
         ``NaN`` values occur in the matrix, the output defaults to a zero entry
-        for the row/column in which the NaN occurs. Complex inputs are
-        compared by their real part (like the ``min``/``max`` reductions).
+        for the row/column in which the NaN occurs.
 
         Args:
             axis (int): {-2, -1, 0, 1, ``None``} (optional)
