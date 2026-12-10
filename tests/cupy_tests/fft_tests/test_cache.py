@@ -17,7 +17,7 @@ from cupy.cuda import driver
 from cupy.cuda import runtime
 from cupy.fft import config
 
-from .test_fft import multi_gpu_config
+from .test_fft import multi_gpu_config, use_nvmath_accelerator
 
 
 def intercept_stdout(func):
@@ -31,16 +31,13 @@ n_devices = runtime.getDeviceCount()
 is_cuda_python = driver._is_cuda_python()
 
 
-@contextlib.contextmanager
+@pytest.fixture
 def use_native_fft():
     # For tests that check native plan types or memsize accounting; nvmath
-    # plans release their workspace and report a memsize of 0.
-    old_use_nvmath = config.use_nvmath
-    config.use_nvmath = False
-    try:
+    # plans release their workspace and report a memsize of 0. Kept a fixture
+    # so the global accelerators change once per test, not in each thread.
+    with use_nvmath_accelerator(False):
         yield
-    finally:
-        config.use_nvmath = old_use_nvmath
 
 
 class _ExplicitFreePlan:
@@ -423,7 +420,7 @@ class TestPlanCache(unittest.TestCase):
         assert cache1.get_curr_size() == 2 <= cache1.get_size()
 
     @prepare_and_restore_caches()
-    @use_native_fft()
+    @pytest.mark.usefixtures('use_native_fft')
     def test_LRU_cache8(self):
         # test if Plan1d and PlanNd can coexist in the same cache
         cache = config.get_plan_cache()
@@ -446,7 +443,7 @@ class TestPlanCache(unittest.TestCase):
         assert isinstance(next(iterator)[1].plan, cufft.Plan1d)
 
     @prepare_and_restore_caches()
-    @use_native_fft()
+    @pytest.mark.usefixtures('use_native_fft')
     def test_LRU_cache9(self):
         # test if memsizes in the cache adds up
         cache = config.get_plan_cache()
@@ -466,7 +463,7 @@ class TestPlanCache(unittest.TestCase):
         assert memsize == cache.get_curr_memsize()
 
     @prepare_and_restore_caches()
-    @use_native_fft()
+    @pytest.mark.usefixtures('use_native_fft')
     @pytest.mark.thread_unsafe(reason="intercepts stdout")
     def test_LRU_cache10(self):
         # test if deletion works and if show_info() is consistent with data
@@ -579,7 +576,7 @@ class TestPlanCache(unittest.TestCase):
     @unittest.skipIf(runtime.runtimeGetVersion() >= 11080,
                      "CUDA 11.8 has different plan size")
     @prepare_and_restore_caches()
-    @use_native_fft()
+    @pytest.mark.usefixtures('use_native_fft')
     def test_LRU_cache13(self):
         # test if plan insertion respect the memory size limit
         cache = config.get_plan_cache()
@@ -636,7 +633,8 @@ class TestNvmathFFTCache:
         cache.set_size(16)
         cache.set_memsize(-1)
         try:
-            yield
+            with use_nvmath_accelerator(True):
+                yield
         finally:
             cache.clear()
             cache.set_size(old_size)

@@ -481,12 +481,12 @@ cuda-cccl:
 # Environment Variables
 ###############################################################################
 env:CUPY_ACCELERATORS:
-  null:                   # Default ("cub")
+  null:                   # Default ("cub,nvmath")
   "":                     # Disable all accelerators
-  # "cub":                # Equivalent to null
+  # "cub,nvmath":         # Equivalent to null
   "cutensor":
-  "cub,cutensor":
-  "cutensor,cub":
+  "cub,cutensor,nvmath":
+  "cutensor,cub,nvmath":
   "cuda_compute,cutensor,cub":
 
 ###############################################################################
