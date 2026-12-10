@@ -446,3 +446,21 @@ class TestHeaderPreambleOrdering:
         assert code.index('#include <cupy/math_constants.h>') < code.index(
             'typedef float T;'
         )
+
+    @pytest.mark.skipif(runtime.is_hip, reason='translate_cucomplex is CUDA')
+    def test_get_cupy_header_immutable_after_translate_cucomplex(self):
+        import importlib
+        from cupyx.scipy.ndimage import _spline_prefilter_core
+
+        expected = cupy._core.core._get_cupy_header()
+        rk = cupy.RawKernel(
+            '#include <cuComplex.h>\n'
+            'extern "C" __global__ void k_cplx(cuFloatComplex* x) {}\n',
+            'k_cplx',
+            translate_cucomplex=True,
+        )
+        rk.compile()
+
+        assert cupy._core.core._get_cupy_header() == expected
+        importlib.reload(_spline_prefilter_core)
+        assert _spline_prefilter_core._FILTER_GENERAL.startswith(expected)

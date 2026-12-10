@@ -203,12 +203,10 @@ def _get_generic_filter1d(rk, length, n_lines, filter_size, origin, mode, cval,
     if runtime.is_hip:
         include_type_traits = '#include <type_traits>'
     else:
-        include_type_traits = '''
-#include <cupy/cuda_workaround.h>  // provide C++ std:: coverage
-'''
-    code = '''#include "cupy/carray.cuh"
-#include "cupy/complex.cuh"
-{include_type_traits}
+        include_type_traits = (
+            '#include <cupy/cuda_workaround.h>  // provide C++ std:: coverage'
+        )
+    code = cupy._core.core._get_cupy_header() + '''{include_type_traits}
 
 namespace raw_kernel {{\n{rk_code}\n}}
 

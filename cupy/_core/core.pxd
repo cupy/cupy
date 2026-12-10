@@ -109,6 +109,7 @@ cpdef Module compile_with_cache(str source, tuple options=*, arch=*,
 
 cpdef bytes compile_to_ltoir(str source, tuple options=*, arch=*,
                              bint prepend_cupy_headers=*, log_stream=*)
+cpdef str _get_cupy_header()
 
 
 # TODO(niboshi): Move to _routines_creation.pyx

@@ -557,3 +557,111 @@ class TestNvrtcPCH:
         )
         subprocess.run(
             [sys.executable, '-c', script_zero], env=env_zero, check=True)
+
+    @pytest.mark.slow
+    @pytest.mark.skipif(
+        cuda_version() < 12080, reason='Requires NVRTC 12.8 or later')
+    def test_live_pch_reuse_cub_and_ndimage(self, tmp_path):
+        import os
+        import shutil
+        import subprocess
+        import sys
+
+        pytest.importorskip('cuda.bindings.nvrtc')
+
+        pch_dir = tmp_path / 'pch'
+        cache_dir = tmp_path / 'cache'
+        pch_dir.mkdir()
+        cache_dir.mkdir()
+
+        script = f"""
+import io
+import numpy as np
+from cuda.bindings import nvrtc as cb_nvrtc
+import cupy
+from cupy.cuda import compiler
+from cupy._core import _accelerator
+from cupyx.scipy import ndimage as cp_ndi
+from cupyx.scipy.ndimage import _spline_prefilter_core
+
+pch_dir = {str(pch_dir)!r}
+logs = []
+orig_compile = compiler._NVRTCProgram.compile
+
+def spy_compile(self, options=(), log_stream=None):
+    buf = io.StringIO()
+    if '--pch' in options:
+        options = options + (
+            f'--pch-dir={{pch_dir}}',
+            '--pch-messages=true',
+        )
+    res = orig_compile(self, options, buf)
+    msg = buf.getvalue()
+    if log_stream is not None:
+        log_stream.write(msg)
+    if '--pch' in options:
+        logs.append(msg)
+    return res
+
+compiler._NVRTCProgram.compile = spy_compile
+
+# 1. ElementwiseKernel + spline prefilter RawKernel share _cupy_header PCH.
+x32 = cupy.arange(256, dtype=cupy.float32)
+ew_plain = cupy.ElementwiseKernel(
+    'float32 x', 'float32 y', 'y = x + 1.0f', 'test_pch_ew_plain',
+)
+ew_plain(x32)
+st, heap_bytes = cb_nvrtc.nvrtcGetPCHHeapSize()
+assert int(st) == 0 and heap_bytes == 512 * 1024 * 1024
+assert any('creating precompiled header' in m for m in logs)
+
+logs.clear()
+cupy.clear_memo()
+spline_kern = _spline_prefilter_core.get_raw_spline1d_kernel(
+    axis=0, ndim=2, mode='mirror', order=3, type_decls='',
+)
+spline_kern.compile()
+assert len(logs) == 1
+assert 'using precompiled header' in logs[0]
+
+# 2. ndimage filter and cupy.bitwise_count share the cuda_workaround.h PCH.
+img = cupy.ones((32, 32), dtype=cupy.float32)
+arr_u32 = cupy.arange(64, dtype=cupy.uint32)
+logs.clear()
+out_f = cp_ndi.gaussian_filter(img, sigma=1.0)
+np.testing.assert_allclose(cupy.asnumpy(out_f), 1.0, atol=1e-5)
+assert any('creating precompiled header' in m for m in logs)
+assert any('using precompiled header' in m for m in logs)
+
+logs.clear()
+bc = cupy.bitwise_count(arr_u32)
+assert int(bc[7].get()) == 3
+assert len(logs) == 1
+assert 'using precompiled header' in logs[0]
+
+# 3. Two-pass CUB ReductionKernel creates one PCH and reuses it in Pass 2.
+_accelerator.set_reduction_accelerators(['cub'])
+rx = cupy.ones(65536, dtype=cupy.float64)
+cupy.clear_memo()
+logs.clear()
+cub_red = cupy.ReductionKernel(
+    'float64 x', 'float64 y',
+    'x * 2.0', 'a + b', 'y = a', '0.0', 'test_pch_cub_twopass',
+)
+out = cub_red(rx)
+assert abs(float(out.get()) - 131072.0) < 1e-6
+assert len(logs) == 2
+assert 'creating precompiled header' in logs[0]
+assert 'using precompiled header' in logs[1]
+"""
+        env = os.environ.copy()
+        env.pop('NVRTC_PCH_HEAP_SIZE', None)
+        env.pop('NVRTC_DISABLE_PCH', None)
+        env['CUPY_NVRTC_USE_PCH'] = '1'
+        env['CUPY_CACHE_DIR'] = str(cache_dir)
+        env['TMPDIR'] = str(pch_dir)
+        try:
+            subprocess.run([sys.executable, '-c', script], env=env, check=True)
+        finally:
+            shutil.rmtree(pch_dir, ignore_errors=True)
+            shutil.rmtree(cache_dir, ignore_errors=True)
