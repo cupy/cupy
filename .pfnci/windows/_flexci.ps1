@@ -15,6 +15,12 @@ function ActivatePython($version) {
 }
 
 function ActivateCUDA($version) {
+    if ($Env:CUPY_CI_CTK_FROM_PIP -eq "1") {
+        # test.ps1 installs the CTK from wheels; hide the CTKs on the image.
+        Remove-Item Env:CUDA_PATH -ErrorAction SilentlyContinue
+        Remove-Item Env:CUDA_HOME -ErrorAction SilentlyContinue
+        return
+    }
     if ($version -eq "12.0") {
         $Env:CUDA_PATH = $Env:CUDA_PATH_V12_0
     } elseif ($version -eq "12.1") {
@@ -45,10 +51,8 @@ function ActivateCUDA($version) {
         $Env:CUDA_PATH = $Env:CUDA_PATH_V13_3
     } elseif ($version -eq "13.4") {
         $Env:CUDA_PATH = $Env:CUDA_PATH_V13_4
-    } elseif ($version -eq "13.5") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V13_5
     } elseif ($version -eq "13.x") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V13_5
+        $Env:CUDA_PATH = $Env:CUDA_PATH_V13_4
     } else {
         throw "Unsupported CUDA version: $version"
     }
