@@ -38,7 +38,9 @@ def _create_key(adapter, operand, axes, fft_type, execution_device_id,
     not is_cuda_python, reason='requires a CUDA-Python build')
 @pytest.mark.parametrize('accelerators,uses_nvmath', [
     (None, True),  # The default enables nvmath.
+    ('nvmath', True),
     ('cub', False),
+    ('', False),
 ])
 def test_nvmath_lazy_import(accelerators, uses_nvmath):
     code = (
@@ -47,7 +49,7 @@ def test_nvmath_lazy_import(accelerators, uses_nvmath):
         'assert "nvmath" not in sys.modules\n'
         'cupy.fft.fft(cupy.empty((16,), dtype=cupy.complex64))\n'
         f'assert ("cupy.fft._fft_nvmath" in sys.modules) == {uses_nvmath}\n'
-        f'assert ("nvmath.fft" in sys.modules) == {uses_nvmath}\n'
+        f'assert ("nvmath" in sys.modules) == {uses_nvmath}\n'
     )
     env = os.environ.copy()
     env.pop('CUPY_ACCELERATORS', None)
