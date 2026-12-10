@@ -210,6 +210,7 @@ sparse matrix-vector multiplications (not applicable in CUDA 11), and :class:`~c
 cuTENSOR offers optimized performance for binary elementwise ufuncs, reduction and tensor contraction.
 If cuTENSOR is installed, setting ``CUPY_ACCELERATORS=cub,cutensor``, for example, would try CUB first and fall back to cuTENSOR if CUB does not provide the needed support. In the case that both backends are not applicable, it falls back to CuPy's default implementation.
 The ``cuda_compute`` backend uses `cuda.compute <https://nvidia.github.io/cccl/python/compute.html>`_ (from the `cuda-cccl <https://pypi.org/project/cuda-cccl/>`_ package) and currently accelerates reductions (ex: :func:`~cupy.sum`, :func:`~cupy.max` and :func:`~cupy.argmax`), inclusive scans (:func:`~cupy.cumsum` and :func:`~cupy.cumprod`) and :func:`~cupy.bincount`. Setting ``CUPY_ACCELERATORS=cuda_compute,cub`` tries ``cuda.compute`` for these while keeping CUB for everything else.
+The ``nvmath`` backend uses `nvmath-python <https://docs.nvidia.com/cuda/nvmath-python/>`_ for supported :mod:`cupy.fft` transforms on CUDA-Python builds.
 
 Note that while in general the accelerated reductions are faster, there could be exceptions
 depending on the data layout. In particular, the CUB reduction only supports reduction over
@@ -218,7 +219,7 @@ In any case, we recommend to perform some benchmarks to determine whether CUB/cu
 better performance or not.
 
 .. note::
-   CuPy v11 and above uses CUB by default. To turn it off, you need to explicitly specify the environment variable ``CUPY_ACCELERATORS=""``.
+   CuPy v11 and above uses CUB by default, and CuPy v14.3 and above also uses nvmath-python on CUDA. To turn them off, you need to explicitly specify the environment variable ``CUPY_ACCELERATORS=""``.
 
 
 Overlapping work using streams

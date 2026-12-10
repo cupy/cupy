@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from unittest.mock import Mock
@@ -12,6 +13,8 @@ import cupy
 from cupy import testing
 from cupy.cuda import driver
 from cupy.fft import config
+
+from .test_fft import use_nvmath_accelerator
 
 is_cuda_python = driver._is_cuda_python()
 
@@ -33,22 +36,24 @@ def _create_key(adapter, operand, axes, fft_type, execution_device_id,
 
 @pytest.mark.skipif(
     not is_cuda_python, reason='requires a CUDA-Python build')
-def test_nvmath_lazy_import():
+@pytest.mark.parametrize('accelerators,uses_nvmath', [
+    (None, True),  # The default enables nvmath.
+    ('cub', False),
+])
+def test_nvmath_lazy_import(accelerators, uses_nvmath):
     code = (
         'import sys, cupy\n'
         'assert "cupy.fft._fft_nvmath" not in sys.modules\n'
         'assert "nvmath" not in sys.modules\n'
-        'a = cupy.empty((16,), dtype=cupy.complex64)\n'
-        'cupy.fft.config.use_nvmath = False\n'
-        'cupy.fft.fft(a)\n'
-        'assert "cupy.fft._fft_nvmath" not in sys.modules\n'
-        'assert "nvmath" not in sys.modules\n'
-        'cupy.fft.config.use_nvmath = True\n'
-        'cupy.fft.fft(a)\n'
-        'assert "cupy.fft._fft_nvmath" in sys.modules\n'
-        'assert "nvmath.fft" in sys.modules\n'
+        'cupy.fft.fft(cupy.empty((16,), dtype=cupy.complex64))\n'
+        f'assert ("cupy.fft._fft_nvmath" in sys.modules) == {uses_nvmath}\n'
+        f'assert ("nvmath.fft" in sys.modules) == {uses_nvmath}\n'
     )
-    subprocess.run([sys.executable, '-c', code], check=True)
+    env = os.environ.copy()
+    env.pop('CUPY_ACCELERATORS', None)
+    if accelerators is not None:
+        env['CUPY_ACCELERATORS'] = accelerators
+    subprocess.run([sys.executable, '-c', code], check=True, env=env)
 
 
 @pytest.mark.parametrize('ndim,axes,expected', [
@@ -322,7 +327,8 @@ def rejecting_adapter(adapter, monkeypatch):
     monkeypatch.setattr(
         adapter.nvmath_fft.FFT, 'create_key_from_metadata', create_key)
     adapter._create_key_from_metadata.cache_clear()
-    yield adapter, create_key
+    with use_nvmath_accelerator(True):
+        yield adapter, create_key
     adapter._create_key_from_metadata.cache_clear()
 
 
@@ -418,7 +424,8 @@ class TestNvmathNormalization:
         cache.set_size(16)
         cache.set_memsize(-1)
         try:
-            yield
+            with use_nvmath_accelerator(True):
+                yield
         finally:
             cache.clear()
             cache.set_size(old_size)
