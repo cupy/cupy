@@ -255,6 +255,12 @@ def _get_specialization(dtype, descending, multi_row):
     return ltoir, layout, source
 
 
+def _allocate_workspace(nbytes):
+    workspace = SimpleNamespace(
+        data=cupy.cuda.alloc(nbytes), nbytes=nbytes)
+    return workspace
+
+
 def _run_merge_sort(compute, family, key, keys_in, keys_out, comparator,
                     num_items, *, values_in=None, values_out=None):
     """Build or reuse an algorithm and execute its two-call interface."""
@@ -275,8 +281,7 @@ def _run_merge_sort(compute, family, key, keys_in, keys_out, comparator,
         build_arguments, op=op, num_items=num_items,
         stream=cupy.cuda.get_current_stream())
     tmp_size = sorter(temp_storage=None, **execution_arguments)
-    workspace = SimpleNamespace(
-        data=cupy.cuda.alloc(tmp_size), nbytes=tmp_size)
+    workspace = _allocate_workspace(tmp_size)
     sorter(temp_storage=workspace, **execution_arguments)
 
 
@@ -448,17 +453,27 @@ def _sort_radix_1d(compute, a, descending, return_indices, *,
                          if values_in is not None else None),
             d_out_values=None, order=order)
 
+    def deferred_buffer():
+        # use arbitrary non-null pointer value as null pointer
+        # is interpreted by radix sort algorithm as argument
+        # is not provided
+        data_placeholder = SimpleNamespace(ptr=0x1000)
+        return SimpleNamespace(data=data_placeholder)
+
+    def materialize_deferred_buffer(storage, data):
+        storage.data = data
+
+    def workspace_view(data, nbytes):
+        return SimpleNamespace(data=data, nbytes=nbytes)
+
     family = 'radix_argsort_1d' if return_indices else 'radix_sort_1d'
     key = (key_dtype, value_dtype, radix_descending)
-    if value_dtype is not None:
-        # Discard cached kernels built with a null value pointer.
-        key += ('value_buffer',)
     sorter = cached_algorithm(family, key, None, build)
     # The storage query does not dereference the alternate pointers. Unlike
     # ProxyArray, these descriptors can be passed to the execution interface.
-    keys_alt = SimpleNamespace(data=SimpleNamespace(ptr=0))
+    keys_alt = deferred_buffer()
     keys = compute.DoubleBuffer(keys_in, keys_alt)
-    values_alt = (SimpleNamespace(data=SimpleNamespace(ptr=0))
+    values_alt = (deferred_buffer()
                   if values_in is not None else None)
     values = (compute.DoubleBuffer(values_in, values_alt)
               if values_in is not None else None)
@@ -479,13 +494,14 @@ def _sort_radix_1d(compute, a, descending, return_indices, *,
         # Reuse CUB scratch for the offset after the last radix pass.
         scratch_bytes = max(scratch_bytes, numpy.dtype(numpy.uint64).itemsize)
         find_prefix, copy = _radix_rotation_kernels(a.dtype, result.itemsize)
+    # allocate temp-storage and alternate array,
+    # ensure temp-storage pointer is 128-bytes aligned
     storage = cupy.cuda.alloc(127 + keys_bytes + values_bytes + scratch_bytes)
     auxiliary = storage + (-storage.ptr % 128)
-    keys_alt.data = auxiliary
+    materialize_deferred_buffer(keys_alt, auxiliary)
     if values_alt is not None:
-        values_alt.data = auxiliary + keys_bytes
-    workspace = SimpleNamespace(
-        data=auxiliary + keys_bytes + values_bytes, nbytes=tmp_size)
+        materialize_deferred_buffer(values_alt, auxiliary + keys_bytes)
+    workspace = workspace_view(auxiliary + keys_bytes + values_bytes, tmp_size)
     sorter(temp_storage=workspace, **execution_arguments)
     selected = values.current() if values is not None else keys.current()
     primary = values_in if values is not None else keys_in
