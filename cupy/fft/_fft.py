@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 import cupy
+from cupy._core import _accelerator
 from cupy.cuda import driver
 from cupy.fft import config
 from cupy.fft._cache import get_plan_cache
@@ -18,7 +19,8 @@ _try_use_nvmath = None
 
 
 def _use_nvmath():
-    return _is_cuda_python_build and config.use_nvmath
+    return (_is_cuda_python_build and _accelerator.ACCELERATOR_NVMATH
+            in _accelerator.get_routine_accelerators())
 
 
 # Public FFT functions dispatch here rather than from _fft/_fftn, since
@@ -37,7 +39,8 @@ def _maybe_nvmath(a, s, axes, norm, fft_type, fft_direction):
         return None
     if _try_use_nvmath is None:
         # Import lazily on the first eligible call so importing cupy (or
-        # running with config.use_nvmath=False) avoids importing nvmath.
+        # running without nvmath in CUPY_ACCELERATORS) avoids importing
+        # nvmath.
         from cupy.fft._fft_nvmath import _try_use_nvmath as impl
         _try_use_nvmath = impl
     return _try_use_nvmath(

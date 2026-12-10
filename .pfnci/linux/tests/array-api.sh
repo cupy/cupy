@@ -11,7 +11,7 @@ nvidia-smi
 
 export NVCC="ccache nvcc"
 
-export CUPY_ACCELERATORS="cub,cutensor"
+export CUPY_ACCELERATORS="cub,cutensor,nvmath"
 
 echo "================ Environment Variables ================"
 env
