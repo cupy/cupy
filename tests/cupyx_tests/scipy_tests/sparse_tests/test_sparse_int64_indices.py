@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import operator
 import warnings
 
 import numpy
@@ -384,12 +385,12 @@ class TestSparseArithmeticDtypes:
                  [True, True, False, True, False]], dtype=bool)
         return a @ x
 
+    # SciPy raises NotImplementedError for ``<= 0``/``>= 0`` before 1.16.
+    @testing.with_requires('scipy>=1.16')
     @pytest.mark.parametrize('op', ['eq', 'ne', 'lt', 'le', 'gt', 'ge'])
     @pytest.mark.parametrize('scalar', [0.5, 2, -1, 0, 1])
     @testing.numpy_cupy_array_equal(sp_name='sp')
     def test_bool_scalar_comparison(self, op, scalar, xp, sp):
-        import operator
-        import warnings
         a = sp.csr_matrix(xp.array([[True, False], [False, True]], dtype=bool))
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
@@ -425,6 +426,8 @@ class TestSparseArithmeticDtypes:
         testing.assert_array_equal(
             res.toarray(), cupy.array([[1.0, 0.0], [1.0, 1.0]]))
 
+    # NumPy's ``**`` only honours a scalar exponent's dtype from 2.3.
+    @testing.with_requires('numpy>=2.3')
     @pytest.mark.parametrize('exponent', [2, numpy.float64(2)])
     @testing.numpy_cupy_array_equal(sp_name='sp')
     def test_power_exponent_promotion(self, exponent, xp, sp):
