@@ -929,8 +929,8 @@ def _eigsh_solve_ritz(alpha, beta, beta_k, k, which, tol):
     # sigma = 0; plain-Lanczos Ritz selection does not converge to the
     # smallest / interior eigenvalues, so it is intentionally not done here.
     # The Lanczos residual bound for each Ritz pair is |beta[-1] * sk[-1]|.
-    # ARPACK's eps23 uses LAPACK xLAMCH('E'), the gap below 1 on IEEE floats.
-    floor = numpy.finfo(wk.dtype).epsneg ** (2.0 / 3.0)
+    # Use the same machine epsilon as the default tol and SciPy's ARPACK.
+    floor = numpy.finfo(wk.dtype).eps ** (2.0 / 3.0)
     bounds = numpy.abs(beta[-1] * sk[-1, :])
     converged = numpy.all(bounds <= tol * numpy.maximum(floor, numpy.abs(wk)))
     return cupy.array(wk), cupy.array(sk), converged
@@ -949,7 +949,8 @@ def svds(a, k=6, *, ncv=None, tol=0, which='LM', v0=None,
             ``1 <= k < min(m, n)``.
         ncv (int): The number of Lanczos vectors generated. Must be
             ``k < ncv <= min(m, n)``. If ``None``, default value is used.
-        tol (float): Tolerance for singular values. If ``0``, machine precision
+        tol (float): Relative tolerance passed to :func:`eigsh` for the
+            residuals of the normal equations. If ``0``, machine precision
             is used.
         which (str): Only 'LM' is supported. 'LM': finds ``k`` largest singular
             values.

@@ -500,32 +500,38 @@ class TestEigsh:
         assert cupy.linalg.norm(v - v_v0) < cupy.linalg.norm(v - v_aux)
 
 
-@pytest.mark.parametrize('scale, largest', [
-    (1., 2.), (2.0 ** -25, 2.), (1., 1e5),
-])
-def test_eigsh_relative_residual(scale, largest):
-    diag = cupy.linspace(1., 2., 80)
-    diag[-1] = largest
-    diag *= scale
-    a = sparse.diags(diag).tocsr()
-    tol = 1e-6
+@pytest.mark.parametrize('dtype', list('fdFD'))
+@pytest.mark.parametrize('case', ['original', 'scaled', 'outlier'])
+def test_eigsh_relative_residual(dtype, case):
+    single = numpy.dtype(dtype).char.lower() == 'f'
+    diag = cupy.linspace(1., 2., 80, dtype=dtype.lower())
+    if case == 'scaled':
+        # Keep the scaled Ritz values above the near-zero floor.
+        diag *= 2. ** (-12 if single else -25)
+    elif case == 'outlier':
+        diag[-1] = 100. if single else 1e5
+    a = sparse.diags(diag).tocsr().astype(dtype)
+    tol = 1e-4 if single else 1e-6
     w, v = sparse.linalg.eigsh(a, k=3, ncv=12, tol=tol,
-                               v0=cupy.ones_like(diag))
+                               v0=cupy.ones(diag.shape, dtype=dtype))
     residuals = cupy.linalg.norm(a @ v - v * w, axis=0)
     assert bool((residuals <= tol * cupy.abs(w)).all())
     testing.assert_allclose(w, diag[-3:], rtol=tol, atol=0)
 
 
-@pytest.mark.parametrize('tol', [0., 1e-6])
-def test_eigsh_shift_invert_relative_residual(tol):
+@pytest.mark.parametrize('dtype', list('fdFD'))
+@pytest.mark.parametrize('use_default_tol', [True, False])
+def test_eigsh_shift_invert_relative_residual(dtype, use_default_tol):
     n, k, ncv = 48, 6, 16
-    scale = 2. ** 22
+    single = numpy.dtype(dtype).char.lower() == 'f'
+    tol = 0. if use_default_tol else (1e-4 if single else 1e-6)
+    scale = 2. ** (11 if single else 22)
     sigma = 2 * scale
     off = numpy.ones(n - 1)
     shifted = scale * (3 * numpy.eye(n) - numpy.diag(off, 1)
                        - numpy.diag(off, -1))
-    a = cupy.asarray(shifted + sigma * numpy.eye(n))
-    inverse = cupy.asarray(numpy.linalg.inv(shifted))
+    a = cupy.asarray(shifted + sigma * numpy.eye(n), dtype=dtype)
+    inverse = cupy.asarray(numpy.linalg.inv(shifted), dtype=dtype)
     calls = 0
 
     def solve(x):
@@ -534,14 +540,18 @@ def test_eigsh_shift_invert_relative_residual(tol):
         return inverse @ x
 
     opinv = sparse.linalg.LinearOperator(a.shape, matvec=solve, dtype=a.dtype)
-    v0 = cupy.asarray(numpy.random.default_rng(101).standard_normal(n))
+    rng = numpy.random.default_rng(101)
+    start = rng.standard_normal(n)
+    if numpy.dtype(dtype).kind == 'c':
+        start = start + 1j * rng.standard_normal(n)
+    v0 = cupy.asarray(start, dtype=dtype)
     w, v = sparse.linalg.eigsh(a, k=k, sigma=sigma, OPinv=opinv, ncv=ncv,
                                v0=v0, tol=tol, maxiter=600)
     assert ncv < calls < 600
 
     theta = 1 / (w - sigma)
     residual = cupy.linalg.norm(inverse @ v - v * theta, axis=0)
-    limit = max(tol, 100 * numpy.finfo(float).eps)
+    limit = max(tol, 100 * numpy.finfo(dtype).eps)
     assert bool((residual <= limit * abs(theta)).all())
     testing.assert_allclose(w - sigma, numpy.linalg.eigvalsh(shifted)[:k],
                             rtol=limit, atol=0)
@@ -1170,11 +1180,7 @@ class TestSvds:
     def test_rank_deficient(self, dtype):
         # A rank-deficient matrix gives A^H A a large null space, exhausting
         # the Krylov space; without a breakdown guard svds collapsed to all
-        # zeros (gh-8009). Check it recovers the true top-k values: to
-        # machine precision in d/D, and to ~1% in f/F GIVEN AN ACHIEVABLE
-        # tol -- the default tol = eps is an absolute residual that single
-        # precision cannot reach for a matrix of this norm, so the solve
-        # would run to maxiter and return a partially converged tail.
+        # zeros (gh-8009). Check it recovers the top-k singular values.
         if self.use_linear_operator:
             pytest.skip()
         m, n = self.shape
@@ -1184,7 +1190,7 @@ class TestSvds:
         if numpy.dtype(dtype).char.lower() == 'd':
             svds_tol, cmp_tol = 0, 1e-4
         else:
-            svds_tol, cmp_tol = 1e-6 * float(cupy.linalg.norm(a)) ** 2, 5e-2
+            svds_tol, cmp_tol = 1e-6, 5e-2
         s = sparse.linalg.svds(sparse.csr_matrix(a), k=self.k, tol=svds_tol,
                                return_singular_vectors=False)
         assert not bool(cupy.isnan(s).any())
