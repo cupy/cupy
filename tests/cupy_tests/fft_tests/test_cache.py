@@ -69,11 +69,14 @@ class _ExplicitFreePlan:
     for name, value_type in zip(names, ('C2C', 'C2C', 'R2C', 'C2R'))
     for use_nvmath in (False, True)
 ])
+@pytest.mark.thread_unsafe(reason='mutates the global accelerators')
 class TestPlanCacheStreams(unittest.TestCase):
 
     def setUp(self):
         if self.use_nvmath and not is_cuda_python:
             pytest.skip('requires a CUDA-Python build')
+        if runtime.is_hip and self.name == 'irfftn':
+            pytest.skip("hipFFT's PlanNd for C2R is buggy")
         backend = use_nvmath_accelerator(self.use_nvmath)
         backend.__enter__()
         self.addCleanup(backend.__exit__, None, None, None)

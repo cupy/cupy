@@ -61,8 +61,9 @@ def get_fft_plan(a, shape=None, axes=None, value_type='C2C'):
         have callbacks enabled.
 
     .. note::
-        The plan is cached for the current stream. Don't use one plan on
-        multiple streams at the same time; create one per stream instead.
+        Cached plans are looked up for the current stream; new plans are not
+        cached. Don't use one plan on multiple streams at the same time;
+        create one per stream instead.
 
     .. warning::
         This API is a deviation from SciPy's, is currently experimental, and
