@@ -24,10 +24,10 @@ Fallback policy
 ---------------
 For known gaps including the following, execution falls back silently to
 CuPy's native path:
-- Resizing (n / s specified)
+- Resizing (n / s that differ from the default transform shape)
 - Misaligned R2C inputs
 - R2C/C2R over more than 3 axes, or length-1 C2R last axis
-- Invalid or repeated axes
+- Invalid or repeated axes, or invalid s
 - Multi-GPU execution, cuFFT callback managers, or active explicit plans
 - CUDA stream capture (CUDA graphs)
 
@@ -73,8 +73,9 @@ _compile_lock = threading.Lock()
 def _get_fft_options(fft_type, inplace):
     # nvmath never mutates FFTOptions, so reusing instances across plans is
     # safe. last_axis_parity='even' matches NumPy/CuPy's default C2R output
-    # length 2 * (m - 1) when s/n is omitted (ignored for C2C/R2C);
+    # length 2 * (m - 1) (ignored for C2C/R2C);
     # result_layout='optimized' lets cuFFT pick its fastest output layout.
+    # TODO(odd C2R lengths): add a parity argument; see _try_use_nvmath.
     return nvmath_fft.FFTOptions(
         fft_type=fft_type,
         inplace=inplace,
@@ -107,8 +108,9 @@ class _Scaling(enum.IntEnum):
         for axis in axes:
             size *= shape[axis]
         if fft_type == 'C2R':
-            # With no requested shape and even parity, m packed values
+            # With the default output length (even parity), m packed values
             # encode a real axis of length 2 * (m - 1).
+            # TODO(odd C2R lengths): divide by n; see _try_use_nvmath.
             packed = shape[axes[-1]]
             size = size // packed * (2 * (packed - 1))
         return math.sqrt(size) if self is _Scaling.SQRT_N else size
@@ -191,16 +193,33 @@ class CachedFFT(nvmath_fft.FFT):
         return None
 
 
-def _normalize_axes(ndim, axes):
+def _normalize_axes(ndim, axes, s=None):
     """Return axes as non-negative ints, or None to fall back to native.
 
-    Only None and tuples or lists of distinct integers in [-ndim, ndim) are
-    accepted. Returning None lets native CuPy raise its usual errors for bad
-    arguments and handle repeated axes (which nvmath does not support).
+    ``axes`` must be None or a tuple or list of distinct ints in
+    [-ndim, ndim). ``s`` is the requested shape, as in
+    :func:`numpy.fft.fftn` (``(n,)`` for 1-D); only its type and length are
+    checked. With ``axes=None``, ``s`` selects the last ``len(s)`` axes, as in
+    NumPy. For ``ndim=3``:
+
+    - ``axes=None`` gives ``(0, 1, 2)``.
+    - ``axes=None, s=(8, None)`` gives ``(1, 2)``.
+    - ``axes=(-1, 0), s=(8, None)`` gives ``(2, 0)``.
+    - ``axes=(0, 0)`` and ``axes=(0, 1), s=(8,)`` give None.
+
+    On None, native CuPy raises for bad arguments and handles repeated axes,
+    which nvmath does not support.
     """
+    # Only accept a tuple or list; leave any other s to native CuPy.
+    if s is not None and type(s) not in (tuple, list):
+        return None
     if axes is None:
-        return tuple(range(ndim))
-    if type(axes) is not tuple and type(axes) is not list:
+        naxes = ndim if s is None else len(s)
+        return tuple(range(ndim - naxes, ndim)) if naxes <= ndim else None
+    if type(axes) not in (tuple, list):
+        return None
+    # One s entry per axis; otherwise native CuPy raises, as NumPy does.
+    if s is not None and len(s) != len(axes):
         return None
     try:
         return _normalize_axes_cached(ndim, *axes)
@@ -219,6 +238,34 @@ def _normalize_axes_cached(ndim, *axes):
         return None
     axes = tuple(axis % ndim for axis in axes)
     return axes if len(set(axes)) == len(axes) else None
+
+
+def _is_default_shape(shape, s, axes, fft_type):
+    """Return whether every entry of ``s`` is None or its default length.
+
+    The default is the input length, except for C2R, where ``s[-1]`` is the
+    output length and defaults to ``2 * (m - 1)`` for ``m`` inputs. Entries
+    that are not ints return False, leaving them to native CuPy. For example:
+
+    - C2C, ``shape=(4, 16)``, ``axes=(0, 1)``: ``s=(None, 16)`` gives True,
+      ``s=(4, 8)`` gives False.
+    - C2R, ``shape=(4, 9)``, ``axes=(1,)``: ``s=(16,)`` gives True,
+      ``s=(17,)`` gives False.
+    """
+    last = len(axes) - 1
+    for i, (size, axis) in enumerate(zip(s, axes)):
+        if size is None:
+            continue
+        try:
+            size = operator.index(size)
+        except TypeError:
+            return False
+        default = shape[axis]
+        if fft_type == 'C2R' and i == last:
+            default = 2 * (default - 1)
+        if size != default:
+            return False
+    return True
 
 
 @cache
@@ -262,6 +309,8 @@ _FFT_DIR = Path(__file__).parent
 def _warn_fallback(message):
     # Chunked execution nests calls, so no fixed stacklevel reaches the
     # caller; point at the first frame outside cupy.fft instead.
+    # TODO: when cupyx.scipy.fft dispatches to nvmath, skip its frames too so
+    # its fallback warnings point at user code.
     frame = sys._getframe(1)
     stacklevel = 2
     while (frame is not None
@@ -385,14 +434,15 @@ def _execute_in_chunks(operand, axes, norm, fft_direction):
 
 
 def _try_use_nvmath(
-        operand, requested_shape, axes, norm, *, fft_type, fft_direction,
+        operand, s, axes, norm, *, fft_type, fft_direction,
         overwrite_operand=False):
     """Execute with nvmath, or return None to use CuPy's native path.
 
-    ``overwrite_operand`` lets C2C run in place on ``operand``; only private
-    intermediates may set it.
+    ``s`` and ``axes`` follow :func:`numpy.fft.fftn`. ``overwrite_operand``
+    lets C2C run in place on ``operand``; only private intermediates may set
+    it.
 
-    Shape changes, misaligned real inputs, multi-GPU execution, callbacks,
+    Resizing n/s, misaligned real inputs, multi-GPU execution, callbacks,
     explicit plans and CUDA stream capture fall back silently. Anything nvmath
     rejects while building or planning also falls back, but warns, since which
     operands, dtypes and layouts nvmath accepts is nvmath's to decide and
@@ -410,9 +460,6 @@ def _try_use_nvmath(
         return None
     if operand.size == 0:
         # Empty arrays are handled on CuPy's native path.
-        return None
-    if requested_shape is not None:
-        # Keep CuPy's existing padding and truncation behavior for now.
         return None
     if config.devices is not None:
         # CuPy's configured multi-GPU execution remains on the native path.
@@ -434,12 +481,15 @@ def _try_use_nvmath(
         # plan cleanup.
         return None
 
-    # --- 2. Normalize and validate the transform axes ---
-    # Save raw axes before normalization: _compat_caster distinguishes
-    # explicit 1-axis calls (e.g. irfft) from axes=None on a 1-D array.
-    original_axes = axes
-    axes = _normalize_axes(operand.ndim, axes)
+    # --- 2. Normalize and validate the transform axes and shape ---
+    axes = _normalize_axes(operand.ndim, axes, s)
     if axes is None:
+        return None
+    # 1-D calls without n pass (None,); skip the per-entry check for them.
+    # Test with `is`, since == on an array entry may raise.
+    if (s is not None and not (len(s) == 1 and s[0] is None)
+            and not _is_default_shape(operand.shape, s, axes, fft_type)):
+        # TODO: pad and crop the operand here to run resizing n/s on nvmath.
         return None
     if not axes:
         # Empty axes is a no-op for C2C; let native CuPy raise for R2C/C2R.
@@ -453,14 +503,15 @@ def _try_use_nvmath(
             # TODO: support chunked execution for R2C/C2R over >3 axes.
             return None
 
-    if fft_type == 'C2R':
-        if operand.shape[axes[-1]] <= 1:
-            # With no requested shape, a length-1 last axis implies zero
-            # real outputs (2 * (1 - 1)); let native CuPy raise directly.
-            return None
-        # Casts 1-axis C2R output back to the input's NumPy-compatible real
-        # dtype (captured here before section 5 may promote operand's dtype).
-        caster = _fft._compat_caster(operand, original_axes)
+    if fft_type == 'C2R' and operand.shape[axes[-1]] <= 1:
+        # A length-1 last axis gives 2 * (1 - 1) = 0 outputs; let native CuPy
+        # raise.
+        # TODO(odd C2R lengths): nvmath takes no n/s and assumes an even
+        # output length. To support an odd output length n (s[-1]), resize
+        # the input to n // 2 + 1 values, pass last_axis_parity='odd' (a new
+        # _get_fft_options argument, also keyed in _create_key_from_metadata),
+        # divide by n in _Scaling, and allow n == 1 (m == 1) here.
+        return None
 
     # --- 3. Validate norm and direction, and compute scaling ---
     if norm is None:
@@ -563,7 +614,7 @@ def _try_use_nvmath(
         # one key.
         plan.reset_operand_unchecked(operand, axes=axes, stream=stream)
 
-    # --- 6. Execute, update the cache, and restore layout and dtype ---
+    # --- 6. Execute, update the cache, and restore layout ---
     try:
         try:
             # Release workspace right after launch to keep cached plans' memory
@@ -605,6 +656,4 @@ def _try_use_nvmath(
     if permutation is not None:
         # Restore original axis order without copying.
         out = out.transpose(_invert_permutation(permutation))
-    if fft_type == 'C2R':
-        out = caster(out)
     return out
