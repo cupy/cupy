@@ -186,6 +186,14 @@ These environment variables are used during installation (building CuPy from sou
   Setting it to ``0`` for CUDA is deprecated and will be removed in a future release.
   It cannot be set to ``1`` for ROCm.
 
+.. envvar:: CUPY_INSTALL_LIMITED_API
+
+  Default: ``0``
+
+  If set to ``1``, CuPy is built against the Python limited API (``Py_LIMITED_API`` for Python 3.11) and the wheel is tagged ``cp311-abi3``, so one wheel runs on Python 3.11 and later (experimental).
+  Free-threaded Python builds are not supported.
+  Calls on small arrays have more Python overhead than the default build.
+
 .. envvar:: CUPY_NVCC_GENERATE_CODE
 
   Build CuPy for a particular CUDA architecture. For example::
