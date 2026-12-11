@@ -15,41 +15,27 @@ function ActivatePython($version) {
 }
 
 function ActivateCUDA($version) {
-    if ($version -eq "12.0") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_0
-    } elseif ($version -eq "12.1") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_1
-    } elseif ($version -eq "12.2") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_2
-    } elseif ($version -eq "12.3") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_3
-    } elseif ($version -eq "12.4") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_4
-    } elseif ($version -eq "12.5") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_5
-    } elseif ($version -eq "12.6") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_6
-    } elseif ($version -eq "12.8") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_8
-    } elseif ($version -eq "12.9") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_9
-    } elseif ($version -eq "12.x") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V12_9
-    } elseif ($version -eq "13.0") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V13_0
-    } elseif ($version -eq "13.1") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V13_1
-    } elseif ($version -eq "13.2") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V13_2
-    } elseif ($version -eq "13.3") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V13_3
-    } elseif ($version -eq "13.4") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V13_4
-    } elseif ($version -eq "13.x") {
-        $Env:CUDA_PATH = $Env:CUDA_PATH_V13_4
-    } else {
-        throw "Unsupported CUDA version: $version"
+    if ($Env:CUPY_CI_CTK_FROM_PIP -eq "1") {
+        # test.ps1 installs the CTK from wheels; hide the CTKs on the image.
+        Remove-Item Env:CUDA_PATH -ErrorAction SilentlyContinue
+        Remove-Item Env:CUDA_HOME -ErrorAction SilentlyContinue
+        return
     }
+    # The CTK installer sets CUDA_PATH_V<major>_<minor> per version, so a new
+    # CTK on the image needs no change here. "<major>.x" is the newest minor.
+    if ($version -match '^(\d+)\.x$') {
+        $major = $Matches[1]
+        $var = Get-ChildItem Env: |
+            Where-Object { $_.Name -match "^CUDA_PATH_V${major}_\d+$" } |
+            Sort-Object { [int]($_.Name -replace '^.*_', '') } |
+            Select-Object -Last 1
+    } else {
+        $var = Get-Item ("Env:CUDA_PATH_V" + $version.Replace(".", "_")) -ErrorAction SilentlyContinue
+    }
+    if (-not $var -or -not $var.Value) {
+        throw "CUDA $version is not installed on this image; set CUPY_CI_CTK_FROM_PIP=1 to install it from wheels"
+    }
+    $Env:CUDA_PATH = $var.Value
     $Env:PATH = "$Env:CUDA_PATH\bin;$Env:CUDA_PATH\bin\x64;" + $Env:PATH
 }
 
