@@ -197,6 +197,9 @@ class _FusionVarScalar(object):
         dtype (dtype): The data type.
     """
 
+    # Let NumPy scalars defer to reflected operators with their dtype intact.
+    __array_priority__ = 100
+
     def __init__(self, var, ndim, is_postmap, is_weak):
         self._var = var
         self.dtype = var.dtype
@@ -858,24 +861,19 @@ class Fusion(object):
             if isinstance(arg, core.ndarray):
                 # Key on dtype, not dtype.char: bfloat16 and complex32 both
                 # use char 'E'.
-                params_info.append(arg.dtype)
-                params_info.append(arg.ndim)
+                params_info.append((arg.dtype, arg.ndim))
             elif isinstance(arg, numpy.generic):
                 params_info.append(arg.dtype)
             elif arg is None:
                 params_info.append(None)
             elif isinstance(arg, bool):
-                params_info.append('?')
-                params_info.append(bool)
+                params_info.append(('?', bool))
             elif isinstance(arg, float):
-                params_info.append('d')
-                params_info.append(float)
+                params_info.append(('d', float))
             elif isinstance(arg, int):
-                params_info.append('l')
-                params_info.append(int)
+                params_info.append(('l', int))
             elif isinstance(arg, complex):
-                params_info.append('D')
-                params_info.append(complex)
+                params_info.append(('D', complex))
             else:
                 assert False
 

@@ -84,37 +84,32 @@ class Fusion:
         cdef list shape_info = []
 
         # Create cache keys to find a kernel already emitted:
-        #     param_key: ndims and dtypes of the arguments.
+        #     param_key: one entry per argument, including array aliasing.
         #     shape_key: shapes of the arguments.
         for i in range(nargs):
             arg = args[i]
             if isinstance(arg, core.ndarray):
-                params_info.append(arg.dtype)
-                params_info.append(arg.ndim)
                 shape_info.append(arg.shape)
                 base = arg.base
-                params_info.append(base is None)
+                array_info = [arg.dtype, arg.ndim, base is None]
                 for j in range(i):
-                    params_info.append(arg is args[j])
+                    array_info.append(arg is args[j])
                     if base is not None and isinstance(args[j], core.ndarray):
                         # args[i] and args[j] may share the same memory space.
-                        params_info.append(base is args[j].base)
+                        array_info.append(base is args[j].base)
+                params_info.append(tuple(array_info))
             elif isinstance(arg, numpy.generic):
                 params_info.append(arg.dtype)
             elif arg is None:
                 params_info.append(None)
             elif isinstance(arg, bool):
-                params_info.append('?')
-                params_info.append(bool)
+                params_info.append(('?', bool))
             elif isinstance(arg, float):
-                params_info.append('d')
-                params_info.append(float)
+                params_info.append(('d', float))
             elif isinstance(arg, int):
-                params_info.append('l')
-                params_info.append(int)
+                params_info.append(('l', int))
             elif isinstance(arg, complex):
-                params_info.append('D')
-                params_info.append(complex)
+                params_info.append(('D', complex))
             else:
                 raise TypeError('Unsupported input type {}.'.format(type(arg)))
 

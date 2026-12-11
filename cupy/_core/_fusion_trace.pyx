@@ -351,8 +351,10 @@ class TraceImpl:
         assert all([dim is not None for dim in out_ashape])
         out_ashape = tuple(out_ashape)
 
+        # Resolve dtypes before broadcast views hide weak scalar provenance.
+        in_dtypes, out_dtypes, expr = _guess_routine(ufunc, in_params, dtype)
+
         # Broadcast input params and make their views.
-        orig_in_params = list(in_params)
         for i, p in enumerate(in_params):
             for axis in range(-p.ndim, 0):
                 if p.rshape[axis] == out_rshape[axis]:
@@ -364,12 +366,8 @@ class TraceImpl:
                 else:
                     assert False
             if isinstance(p, _TraceArray) and p.rshape != out_rshape:
-                # Broadcst input if needed.
+                # Broadcast input if needed.
                 in_params[i] = self.vc.broadcast_to(p, out_ashape, out_rshape)
-
-        # Get operation code from dtypes.
-        in_dtypes, out_dtypes, expr = _guess_routine(
-            ufunc, orig_in_params, dtype)
 
         # Make output arrays.
         ret = []
@@ -392,6 +390,8 @@ class TraceImpl:
                 'output operand')
 
             out_pvar = out_params[i]
+            # A Python scalar cannot be an out= target. New fusion allows
+            # writes to these 0-D temporaries, making them typed arrays.
             out_pvar.pytype = False
             ret.append(out_pvar)
 

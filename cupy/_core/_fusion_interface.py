@@ -66,6 +66,9 @@ class _VariableProxy:
     """Abstracted array/scalar object passed to the target function.
     """
 
+    # Let NumPy scalars defer to reflected operators with their dtype intact.
+    __array_priority__ = 100
+
     def __init__(self, content):
         assert isinstance(content, cupy._core._fusion_variable._TraceVariable)
         self.content = content
@@ -261,6 +264,8 @@ class _ArrayProxy(_VariableProxy):
             self.dtype.char, self.ndim)
 
     def _inplace_op(self, ufunc, other):
+        if self.content.pytype:
+            return _call_python_operator(ufunc, self, other)
         return ufunc(self, other, self)
 
     def __iadd__(self, other):

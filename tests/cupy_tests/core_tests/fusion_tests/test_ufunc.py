@@ -386,6 +386,24 @@ def test_python_scalar_and_typed_scalar(use_indexing):
 
 
 @pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
+def test_typed_scalar_on_left_of_python_scalar(use_indexing):
+    x = cupy.zeros(3, dtype='float32')
+    scale = numpy.float64(2)
+
+    @cupy.fuse()
+    def scale_add(x, s):
+        if use_indexing:
+            x = x[:]
+        return x + scale * s
+
+    result = scale_add(x, 0.7)
+    assert (scale_add.new_fusion is not None) == use_indexing
+    expected = x + scale * 0.7
+    assert result.dtype == expected.dtype == cupy.float64
+    testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
 def test_explicit_scalar_ufunc_keeps_result_dtype(use_indexing):
     x = cupy.zeros(3, dtype='float32')
 
@@ -415,6 +433,26 @@ def test_chained_python_scalar_operations(use_indexing):
     expected = x + (-0.7 + 0.7 * 0.7)
     assert result.dtype == expected.dtype
     testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
+def test_augmented_assignment_rebinds_weak_scalar_result(use_indexing):
+    x = cupy.zeros(3, dtype='float32')
+
+    @cupy.fuse()
+    def add_expression(x, s):
+        if use_indexing:
+            x = x[:]
+        squared = s ** 2
+        original = squared
+        squared += 1.0
+        return x + squared, x + original
+
+    updated, original = add_expression(x, 2.0)
+    assert (add_expression.new_fusion is not None) == use_indexing
+    assert updated.dtype == original.dtype == x.dtype
+    testing.assert_array_equal(updated, x + 5.0)
+    testing.assert_array_equal(original, x + 4.0)
 
 
 @pytest.mark.parametrize('use_indexing', _FUSION_INDEXING)
