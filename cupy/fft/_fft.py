@@ -195,8 +195,10 @@ def _exec_fft(a, direction, value_type, norm, axis, overwrite_x,
             keys += (mgr.cb_load, mgr.cb_store,
                      0 if load_data is None else load_data.ptr,
                      0 if store_data is None else store_data.ptr)
-        # Concurrent executions must not share a plan's work area.
-        cache_key = keys + (stream.get_current_stream().ptr,)
+        # Give each stream its own plan (cupy/cupy#8079). The stream matches
+        # by its ptr, and keeping it in the key stops a new stream from
+        # reusing its address while the plan is cached.
+        cache_key = keys + (stream.get_current_stream(),)
         cache = get_plan_cache()
         cached_plan = cache.get(cache_key)
         if cached_plan is not None:
@@ -520,8 +522,10 @@ def _get_cufft_plan_nd(
         cache_key += (mgr.cb_load, mgr.cb_store,
                       0 if load_data is None else load_data.ptr,
                       0 if store_data is None else store_data.ptr)
-    # Concurrent executions must not share a plan's work area.
-    cache_key += (stream.get_current_stream().ptr,)
+    # Give each stream its own plan (cupy/cupy#8079). The stream matches by
+    # its ptr, and keeping it in the key stops a new stream from reusing
+    # its address while the plan is cached.
+    cache_key += (stream.get_current_stream(),)
     cache = get_plan_cache()
     cached_plan = cache.get(cache_key)
     if cached_plan is not None:

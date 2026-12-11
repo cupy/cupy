@@ -156,7 +156,7 @@ def get_fft_plan(a, shape=None, axes=None, value_type='C2C'):
             keys += (mgr.cb_load, mgr.cb_store,
                      0 if load_aux is None else load_aux.data.ptr,
                      0 if store_aux is None else store_aux.data.ptr)
-        cache_key = keys + (stream.get_current_stream().ptr,)
+        cache_key = keys + (stream.get_current_stream(),)
         cache = get_plan_cache()
         cached_plan = cache.get(cache_key)
         if cached_plan is not None:
