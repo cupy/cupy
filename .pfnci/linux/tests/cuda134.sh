@@ -11,9 +11,7 @@ nvidia-smi
 
 export NVCC="ccache nvcc"
 
-export CUPY_ACCELERATORS="cutensor,cub"
-
-export CUPY_CI_PYTEST_EXTRA_OPTS="--junit-xml=/tmp/cupy_junit/junit.xml"
+export CUPY_ACCELERATORS="cutensor,cub,nvmath"
 
 echo "================ Environment Variables ================"
 env

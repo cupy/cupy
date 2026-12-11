@@ -221,7 +221,8 @@ cdef class PlanCache:
             default is 16. Setting this to ``-1`` will make this limit ignored.
         memsize (int): The amount of GPU memory, in bytes, that the plans in
             the cache will use for their work areas. Default is ``-1``, meaning
-            it is unlimited.
+            it is unlimited. nvmath plans count as ``0`` bytes, so a positive
+            ``memsize`` does not limit them.
         dev (int): The ID of the device that the cache targets.
 
     .. note::
