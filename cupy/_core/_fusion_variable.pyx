@@ -105,6 +105,7 @@ class _TraceVariable:
         self.ashape = ashape
         self.input_index = input_index
         self.output_index = output_index
+        self.pytype = False
 
     @property
     def ndim(self):
