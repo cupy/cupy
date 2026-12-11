@@ -67,6 +67,8 @@ function Main {
     ActivateCUDA $cuda
     ActivatePython $python
 
+    RunOrDie nvidia-smi
+
     echo "Environment:"
     # Redact the wheel-fetch token (provisioned in the FlexCI job env) from the log.
     cmd.exe /C set | Where-Object { $_ -notmatch '^(CUPY_CI_GITHUB_TOKEN|GH_TOKEN)=' }
