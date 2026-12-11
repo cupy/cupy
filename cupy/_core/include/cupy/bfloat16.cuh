@@ -91,6 +91,25 @@ public:
     return *this;
   }
 
+#if !defined(__HIPCC_RTC__) && !defined(__HIPCC__)
+  // CUDA selects the comparison for the underlying type. Mixed comparisons
+  // go through operator float().
+#define CUPY_BFLOAT16_COMPARE(op)                                            \
+  template <typename T,                                                      \
+    typename = typename cupy::type_traits::enable_if<                        \
+      cupy::type_traits::is_same<T, bfloat16>::value>::type>                 \
+  __device__ bool operator op(const T& rhs) const {                          \
+    return data_ op rhs.data_;                                               \
+  }
+  CUPY_BFLOAT16_COMPARE(==)
+  CUPY_BFLOAT16_COMPARE(!=)
+  CUPY_BFLOAT16_COMPARE(<)
+  CUPY_BFLOAT16_COMPARE(<=)
+  CUPY_BFLOAT16_COMPARE(>)
+  CUPY_BFLOAT16_COMPARE(>=)
+#undef CUPY_BFLOAT16_COMPARE
+#endif
+
   // Bit conversions
   __device__ unsigned short to_bits() const {
     return __bfloat16_as_ushort(data_);

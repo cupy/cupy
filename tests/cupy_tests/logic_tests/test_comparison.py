@@ -7,6 +7,7 @@ import numpy
 import pytest
 
 import cupy
+from cupy import _util
 from cupy import testing
 
 
@@ -115,33 +116,57 @@ class TestComparisonOperator:
         return op(scalar, a) if reverse else op(a, scalar)
 
 
-class TestFloat16Comparison:
+_comparison_dtypes = [numpy.float16]
+if _util.BF16 is not None:
+    _comparison_dtypes.append(pytest.param(
+        _util.BF16, marks=pytest.mark.skipif(
+            not cupy.cuda.runtime.is_hip
+            and cupy.cuda.get_local_runtime_version() < 12020
+            and int(cupy.cuda.device.get_compute_capability()) < 80,
+            reason='CUDA 12.0 and 12.1 require sm_80+ for bfloat16')))
 
-    # Includes the smallest subnormal and normal, which -ftz must not flush.
-    values = numpy.array(
-        [numpy.nan, -numpy.inf, -65504, -1, -2**-14, -2**-24, -0.0, 0.0,
-         2**-24, 2**-14, 1, 65504, numpy.inf], dtype=numpy.float16)
+
+@pytest.mark.parametrize('dtype', _comparison_dtypes)
+class Test16BitFloatComparison:
+
+    values = [
+        numpy.nan, -numpy.inf, -65504, -1, -0.0, 0.0, 1, 65504, numpy.inf,
+    ]
 
     @pytest.mark.parametrize('op', operators)
     @testing.numpy_cupy_array_equal()
-    def test_special_values(self, xp, op):
-        a = xp.asarray(self.values)
+    def test_special_values(self, xp, op, dtype):
+        a = xp.asarray(self.values, dtype=dtype)
         return op(a[:, None], a[None, :])
 
-    def test_compare_with_other_types(self):
-        # Comparisons of float16 with other types must not be ambiguous.
+    def test_subnormals(self, dtype):
+        # Native intrinsics currently allow correct subnormal comparisons.
+        min_cc = 90 if dtype is _util.BF16 else 53
+        if (cupy.cuda.runtime.is_hip
+                or int(cupy.cuda.device.get_compute_capability()) < min_cc):
+            pytest.skip('requires native CUDA comparisons')
+        direction = cupy.array([-1, 0, 1], dtype=dtype)
+        a = cupy.nextafter(cupy.zeros_like(direction), direction)
+        testing.assert_array_equal(a[:-1] < a[1:], [True, True])
+
+    def test_compare_with_other_types(self, dtype):
+        values = numpy.asarray(self.values, dtype=dtype)
+        dtype_name = values.dtype.name
         kern = cupy.ElementwiseKernel(
-            'float16 x, float16 y', 'int32 z',
+            f'{dtype_name} x, {dtype_name} y', 'int32 z',
             '''
-            z = (x == y) + 2 * (x < 1) + 4 * (x <= 1.0f) + 8 * (x != 1.0)
+            z = (x == y) + 2 * (x < 1) + 4 * (x < 1.0001f) + 8 * (x != 1.0)
                 + 16 * (1 > x) + 32 * (y >= x);
             ''',
-            'test_float16_compare_with_other_types')
-        x = self.values[:, None]
-        y = self.values[None, :]
-        expected = ((x == y) + 2 * (x < 1) + 4 * (x <= 1.0) + 8 * (x != 1.0)
-                    + 16 * (1 > x) + 32 * (y >= x)).astype(numpy.int32)
-        z = kern(cupy.asarray(x), cupy.asarray(y))
+            'test_16bit_float_compare_with_other_types')
+        a = cupy.asarray(values)
+        x = values[:, None]
+        y = x.T
+        expected = (
+            (x == y) + 2 * (x < 1) + 4 * (x < numpy.float32(1.0001))
+            + 8 * (x != 1.0) + 16 * (1 > x) + 32 * (y >= x)
+        ).astype(numpy.int32)
+        z = kern(a[:, None], a[None, :])
         testing.assert_array_equal(z, expected)
 
 

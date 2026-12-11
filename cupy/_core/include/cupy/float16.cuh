@@ -58,15 +58,20 @@ public:
   }
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 530
-  // Compare in half precision instead of converting both sides to float.
-  // Templates so that mixed comparisons (float16 vs. float, int, ...) are not
-  // ambiguous and still go through operator float().
-#define CUPY_FLOAT16_COMPARE(op, func)                                     \
-  template<typename T,                                                     \
-    typename = typename cupy::type_traits::enable_if<                      \
-      cupy::type_traits::is_same<T, float16>::value>::type>                \
-  friend __device__ bool operator op(const T& x, const T& y) {             \
-    return func(x.data_, y.data_);                                         \
+#define CUPY_FLOAT16_COMPARE_IMPL(op, func, lhs, rhs) \
+  func((lhs).data_, (rhs).data_)
+#else
+#define CUPY_FLOAT16_COMPARE_IMPL(op, func, lhs, rhs) \
+  (float(lhs) op float(rhs))
+#endif
+
+  // Mixed comparisons go through operator float().
+#define CUPY_FLOAT16_COMPARE(op, func)                                       \
+  template <typename T,                                                      \
+    typename = typename cupy::type_traits::enable_if<                        \
+      cupy::type_traits::is_same<T, float16>::value>::type>                  \
+  __device__ bool operator op(const T& rhs) const {                          \
+    return CUPY_FLOAT16_COMPARE_IMPL(op, func, *this, rhs);                  \
   }
   CUPY_FLOAT16_COMPARE(==, __heq)
   CUPY_FLOAT16_COMPARE(!=, __hneu)  // unordered: true if either is NaN
@@ -75,7 +80,7 @@ public:
   CUPY_FLOAT16_COMPARE(>, __hgt)
   CUPY_FLOAT16_COMPARE(>=, __hge)
 #undef CUPY_FLOAT16_COMPARE
-#endif
+#undef CUPY_FLOAT16_COMPARE_IMPL
 
   static const unsigned short nan = 0x7e00u;
 
