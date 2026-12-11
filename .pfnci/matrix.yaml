@@ -26,8 +26,8 @@
   cuda-bindings: "12.9"
   cuda-core: "minimal-sysctk12"
   cuda-cccl: null
-  nvmath-python: "1.0.0"
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  nvmath-python: "1.1.0"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.0 (Multi-GPU) | Linux
@@ -61,7 +61,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.1 (Multi-GPU) | Linux
@@ -94,7 +94,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.2 (Multi-GPU) | Linux
@@ -127,7 +127,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.3 (Multi-GPU) | Linux
@@ -160,7 +160,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.4 (Multi-GPU) | Linux
@@ -193,7 +193,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.5 (Multi-GPU) | Linux
@@ -226,7 +226,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.6 (Multi-GPU) | Linux
@@ -259,7 +259,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.8 (Multi-GPU) | Linux
@@ -292,7 +292,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   env:CUPY_CI_PYTEST_EXTRA_OPTS: "--junit-xml=/tmp/cupy_junit/junit.xml"
   test: "unit"
 
@@ -328,8 +328,8 @@
   cuda-bindings: "13.0"
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
-  nvmath-python: "1.0.0"
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  nvmath-python: "1.1.0"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 13.0 (Multi-GPU) | Linux
@@ -364,7 +364,7 @@
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 13.1 (Multi-GPU) | Linux
@@ -401,7 +401,7 @@
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 13.2 (Multi-GPU) | Linux
@@ -438,7 +438,7 @@
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 13.3 (Multi-GPU) | Linux
@@ -452,13 +452,50 @@
   test: "unit-multi"
 
 # CUDA 13.4 | Linux
-# The latest CUDA version matrix is intended to cover the highest supported combination.
 - project: "cupy.linux.cuda134"
   target: "cuda134"
-  tags: ["@push", "full", "mini", "linux", "cuda134"]
+  tags: ["@nightly", "full", "linux", "cuda134"]
   system: "linux"
   os: "ubuntu:24.04"
   cuda: "13.4"
+  rocm: null
+  nccl: "2.31"
+  cutensor: "2.4"
+  cusparselt: "0.10.0"
+  python: "3.14"
+  numpy: "2.5"
+  scipy: "1.18"
+  optuna: "5"
+  ml_dtypes: "0.5"
+  mpi4py: null
+  cython: "3.2"
+  # Test the cuda-bindings minor matching the CTK; the .multi job tests
+  # the latest.
+  cuda-bindings: "13.4"
+  cuda-core: "minimal-sysctk13"
+  cuda-cccl: null
+  nvmath-python: null
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
+  test: "unit"
+
+# CUDA 13.4 (Multi-GPU) | Linux
+- project: "cupy.linux.cuda134.multi"
+  _inherits: "cupy.linux.cuda134"
+  tags: ["@nightly", "full", "multi", "linux", "cuda134"]
+  target: "cuda134.multi"
+  mpi4py: "4"
+  cuda-bindings: null
+  cuda-core: null
+  test: "unit-multi"
+
+# CUDA 13.5 | Linux
+# The latest CUDA version matrix is intended to cover the highest supported combination.
+- project: "cupy.linux.cuda135"
+  target: "cuda135"
+  tags: ["@push", "full", "mini", "linux", "cuda135"]
+  system: "linux"
+  os: "ubuntu:24.04"
+  cuda: "13.5"
   rocm: null
   nccl: "2.31"
   cutensor: "2.4"
@@ -470,21 +507,23 @@
   ml_dtypes: "0.7"
   mpi4py: null
   cython: "3.2"
-  cuda-bindings: null
-  cuda-core: null
+  cuda-bindings: "13.5"
+  cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   env:CUPY_CI_PYTEST_EXTRA_OPTS: "--junit-xml=/tmp/cupy_junit/junit.xml"
   test: "unit"
 
-# CUDA 13.4 (Multi-GPU) | Linux
-- project: "cupy.linux.cuda134.multi"
-  _inherits: "cupy.linux.cuda134"
-  tags: ["@push", "full", "mini", "multi", "linux", "cuda134"]
-  target: "cuda134.multi"
+# CUDA 13.5 (Multi-GPU) | Linux
+- project: "cupy.linux.cuda135.multi"
+  _inherits: "cupy.linux.cuda135"
+  tags: ["@push", "full", "mini", "multi", "linux", "cuda135"]
+  target: "cuda135.multi"
   # TODO(seberg): enable mpi4py when 3.15 wheels available
   mpi4py: null
+  cuda-bindings: null
+  cuda-core: null
   env:CUPY_CI_PYTEST_EXTRA_OPTS: null
   test: "unit-multi"
 
@@ -498,19 +537,20 @@
   scipy: "1.18"
   python: "3.14t"
   ml_dtypes: "0.7"
-  # cuda134 runs Python 3.15, built without CUDA Python until #10473, so test
-  # cuda-bindings 13.4 here.
-  cuda-bindings: "13.4"
+  cuda-bindings: null
+  cuda-core: null
   env:CUPY_TEST_RANDOM_SUBSAMPLE: "1"
   env:CUPY_CI_PYTEST_EXTRA_OPTS: "--parallel-threads=2"
   test: "unit"
 
 # CUDA 13.x + Python 3.15 free-threaded | Linux
 - project: "cupy.linux.cuda13x-py315t"
-  _inherits: "cupy.linux.cuda134"
+  _inherits: "cupy.linux.cuda135"
   tags: ["@nightly", "full", "linux", "cuda13x", "free-threaded"]
   target: "cuda13x-py315t"
   python: "3.15t"
+  cuda-bindings: null
+  cuda-core: null
   env:CUPY_TEST_RANDOM_SUBSAMPLE: "1"
   env:CUPY_CI_PYTEST_EXTRA_OPTS: "--parallel-threads=2"
   test: "unit"
@@ -581,7 +621,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit-slow"
 
 ###############################################################################
@@ -646,7 +686,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cub,cutensor"
+  env:CUPY_ACCELERATORS: "cub,cutensor,nvmath"
   test: "unit"
 
 ###############################################################################
@@ -698,7 +738,7 @@
   tags: ["@push", "full", "mini", "linux", "cuda-python", "cuda13x"]
   system: "linux"
   os: "ubuntu:24.04"
-  cuda: "13.4"
+  cuda: "13.5"
   rocm: null
   nccl: "2.31"
   cutensor: "2.4"
@@ -779,6 +819,12 @@
   tags: ["@push", "full", "mini", "windows", "cuda129"]
   system: "windows"
 
+- project: "cupy.win.cuda12x.multi"
+  _extern: true
+  target: "cuda12x.multi"
+  tags: ["@push", "full", "mini", "multi", "windows", "cuda12x"]
+  system: "windows"
+
 - project: "cupy.win.cuda130"
   _extern: true
   target: "cuda130"
@@ -806,7 +852,19 @@
 - project: "cupy.win.cuda134"
   _extern: true
   target: "cuda134"
-  tags: ["@push", "full", "mini", "windows", "cuda134"]
+  tags: ["@nightly", "full", "windows", "cuda134"]
+  system: "windows"
+
+- project: "cupy.win.cuda135"
+  _extern: true
+  target: "cuda135"
+  tags: ["@push", "full", "mini", "windows", "cuda135"]
+  system: "windows"
+
+- project: "cupy.win.cuda13x.multi"
+  _extern: true
+  target: "cuda13x.multi"
+  tags: ["@push", "full", "mini", "multi", "windows", "cuda13x"]
   system: "windows"
 
 - project: "cupy.win.cuda13x-py314t"

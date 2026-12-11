@@ -60,7 +60,7 @@ version = { attr = "cupy._version.__version__" }
 # ci/tools/prepare_wheel_build.py.
 # Minimum nvmath-python. Release wheels are built with exactly this version.
 # FlexCI tests it; update .pfnci/schema.yaml and .pfnci/matrix.yaml too.
-nvmath-python = "1.0.0"
+nvmath-python = "1.1.0"
 # Minimum cuda-bindings at run time: within a major the cy* layer only grows,
 # and every cy* function CuPy uses exists since these versions.
 cuda-bindings = { 12 = "12.9.0", 13 = "13.0.1" }

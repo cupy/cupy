@@ -91,10 +91,11 @@ Here are the environment variables that CuPy uses at runtime.
 
 .. envvar:: CUPY_ACCELERATORS
 
-  Default: ``"cub"`` (In ROCm HIP environment, the default value is ``""``. i.e., no accelerators are used.)
+  Default: ``"cub,nvmath"`` (In ROCm HIP environment, the default value is ``""``. i.e., no accelerators are used.)
 
-  A comma-separated string of backend names (``cub``, ``cutensor``, ``cutensornet``, or ``cuda_compute``) which indicates the acceleration backends used in CuPy operations and its priority (in descending order).
-  By default, all accelerators are disabled on HIP and only CUB is enabled on CUDA.
+  A comma-separated string of backend names (``cub``, ``cutensor``, ``cutensornet``, ``cuda_compute``, or ``nvmath``) which indicates the acceleration backends used in CuPy operations and its priority (in descending order).
+  By default, all accelerators are disabled on HIP, while CUB and nvmath-python are enabled on CUDA.
+  The ``nvmath`` backend uses `nvmath-python <https://docs.nvidia.com/cuda/nvmath-python/>`_ for supported :mod:`cupy.fft` transforms on CUDA-Python builds, falling back to CuPy's native cuFFT path otherwise. It has no effect on other builds.
   The ``cuda_compute`` backend requires the `cuda-cccl <https://pypi.org/project/cuda-cccl/>`_ package and currently accelerates reductions such as :func:`~cupy.sum`, inclusive scans (:func:`~cupy.cumsum` and :func:`~cupy.cumprod`), :func:`~cupy.bincount`, and sorting (:func:`~cupy.sort`, :func:`~cupy.argsort`, :func:`~cupy.lexsort`, :meth:`~cupy.ndarray.sort`, and :meth:`~cupy.ndarray.argsort`).
   Accelerated sorting requires ``cuda-cccl`` 1.2.1 or later.
 

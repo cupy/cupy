@@ -25,6 +25,8 @@ IF CUPY_USE_CUDA_PYTHON:
         cusparseSparseToDenseAlg_t as SparseToDenseAlg,
         cusparseSpGEMMAlg_t as SpGEMMAlg,
         cusparseSpGEMMDescr_t as SpGEMMDescr,
+        cusparseSpGEAMAlg_t as SpGEAMAlg,
+        cusparseSpGEAMDescr_t as SpGEAMDescr,
         cusparseSpMatAttribute_t as SpMatAttribute,
         cusparseSpMatDescr_t as SpMatDescr,
         cusparseSpMMAlg_t as SpMMAlg,
