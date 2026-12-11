@@ -231,7 +231,9 @@ class _data_matrix(_base._spbase):
         data = self.data if dtype is None else self.data.astype(
             dtype, copy=False)
         result = data ** n
-        if not _sputils.is_sparse_data_dtype(result.dtype):
+        # NOTE(seberg): astype and dtype= can bypass the sparse dtype gate.
+        if (_sputils.is_sparse_data_dtype(data.dtype)
+                and not _sputils.is_sparse_data_dtype(result.dtype)):
             raise TypeError(
                 f'power() produces unsupported dtype {result.dtype}')
         return self._with_data(result)

@@ -426,6 +426,16 @@ class TestSparseArithmeticDtypes:
         testing.assert_array_equal(
             res.toarray(), cupy.array([[1.0, 0.0], [1.0, 1.0]]))
 
+    def test_power_with_cast_dtype(self):
+        # NOTE(seberg): Replace once constructors accept int64 and float16.
+        a = sparse.csr_matrix(cupy.array([[2, 0]], dtype=numpy.float32))
+        integer = a.astype(numpy.int64).power(2)
+        half = a.power(2, dtype=numpy.float16)
+        assert integer.dtype == numpy.int64
+        assert half.dtype == numpy.float16
+        testing.assert_array_equal(integer.data, cupy.array([4]))
+        testing.assert_array_equal(half.data, cupy.array([4]))
+
     # NumPy's ``**`` only honours a scalar exponent's dtype from 2.3.
     @testing.with_requires('numpy>=2.3')
     @pytest.mark.parametrize('exponent', [2, numpy.float64(2)])
