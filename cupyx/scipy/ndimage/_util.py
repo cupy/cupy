@@ -89,6 +89,8 @@ def _check_origin(origin, width):
 
 
 def _check_mode(mode):
+    if mode == 'grid-constant':
+        return 'constant'
     if mode not in ('reflect', 'constant', 'nearest', 'mirror', 'wrap',
                     'grid-mirror', 'grid-wrap', 'grid-reflect'):
         msg = f'boundary mode not supported (actual: {mode})'

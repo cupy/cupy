@@ -1111,3 +1111,45 @@ class TestSequenceModeRegression:
     def test_prewitt_sequence_mode(self, xp, scp):
         arr = xp.asarray([[1., 0., 0], [1, 1, 0], [0, 0, 0]])
         return scp.ndimage.prewitt(arr, mode=['reflect', 'reflect'])
+
+
+@testing.with_requires('scipy')
+class TestGridConstant:
+
+    @pytest.mark.parametrize('func', ['correlate', 'convolve',
+                                      'correlate1d', 'convolve1d'])
+    @testing.numpy_cupy_array_equal(scipy_name='scp')
+    def test_filter(self, xp, scp, func):
+        x = xp.arange(6, dtype=xp.float32).reshape(2, 3)
+        weights = xp.asarray([1, 2, -1], dtype=xp.float32)
+        if func in ('correlate', 'convolve'):
+            weights = weights[:, None] * weights
+        return getattr(scp.ndimage, func)(x, weights, mode='grid-constant',
+                                          cval=5)
+
+    def test_mixed_modes(self):
+        x = cupy.arange(6, dtype=cupy.int32).reshape(2, 3)
+        weights = cupy.ones((3, 3), dtype=cupy.int32)
+        actual = cupyx.scipy.ndimage.correlate(
+            x, weights, mode=('grid-constant', 'nearest'), cval=5)
+        # Extend each axis separately so the corner values follow both modes.
+        padded = numpy.pad(x.get(), ((1, 1), (0, 0)), constant_values=5)
+        padded = numpy.pad(padded, ((0, 0), (1, 1)), mode='edge')
+        expected = scipy.ndimage.correlate(padded, weights.get())[1:-1, 1:-1]
+        testing.assert_array_equal(actual, expected)
+
+    @pytest.mark.parametrize('kernel', [rms_raw, rms_red],
+                             ids=['raw', 'reduction'])
+    @testing.numpy_cupy_array_equal(scipy_name='scp')
+    def test_generic_filter(self, xp, scp, kernel):
+        x = xp.arange(6, dtype=xp.float64).reshape(2, 3)
+        func = kernel if xp is cupy else rms_pyfunc
+        return scp.ndimage.generic_filter(
+            x, func, size=2, mode='grid-constant', cval=5)
+
+    @testing.numpy_cupy_array_equal(scipy_name='scp')
+    def test_generic_filter1d(self, xp, scp):
+        x = xp.arange(6, dtype=xp.float64)
+        shift = shift_raw if xp is cupy else shift_pyfunc
+        return scp.ndimage.generic_filter1d(
+            x, shift, 3, mode='grid-constant', cval=-7)
