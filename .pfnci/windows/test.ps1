@@ -211,7 +211,15 @@ function Main {
     $wheel = (Get-ChildItem -Path $wheel_dir.FullName -Filter '*.whl' | Select-Object -First 1).FullName
     if (-not $wheel) { throw "No wheel found under $($wheel_dir.FullName)" }
 
-    python -m pip install -v "${wheel}[all,test]" > cupy_build_log.txt
+    # Targets whose CTK is not on the image (CUPY_CI_CTK_FROM_PIP) take it from
+    # the cuda-toolkit wheels: CuPy's [ctk] extra, plus nvcc for the tests.
+    $extras = "all,test"
+    $ctk_wheels = @()
+    if ($Env:CUPY_CI_CTK_FROM_PIP -eq "1") {
+        $extras += ",ctk"
+        $ctk_wheels += "cuda-toolkit[nvcc]==$cuda.*"
+    }
+    python -m pip install -v "${wheel}[${extras}]" @ctk_wheels > cupy_build_log.txt
     if (-not $?) {
         $build_retval = $LastExitCode
     }
@@ -236,11 +244,13 @@ function Main {
     if ($test -eq "build") {
         return
     } elseif ($test -eq "test") {
-        $pytest_opts = "-m", '"not slow"'
+        $pytest_opts = "-m", '"not slow and not multi_gpu"'
+    } elseif ($test -eq "multi") {
+        $pytest_opts = "-m", '"not slow and multi_gpu"'
     } elseif ($test -eq "slow") {
         $pytest_opts = "-m", "slow"
     } else {
-        throw "Unsupported test target: $target"
+        throw "Unsupported test target: $test"
     }
 
     RunOrDie python -m pip install pytest-run-parallel
