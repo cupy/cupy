@@ -292,6 +292,14 @@
         "windows",
         "cuda129"
     ],
+    "cupy.win.cuda12x.multi": [
+        "@push",
+        "full",
+        "mini",
+        "multi",
+        "windows",
+        "cuda12x"
+    ],
     "cupy.win.cuda130": [
         "@push",
         "full",
@@ -323,6 +331,14 @@
         "mini",
         "windows",
         "cuda134"
+    ],
+    "cupy.win.cuda13x.multi": [
+        "@push",
+        "full",
+        "mini",
+        "multi",
+        "windows",
+        "cuda13x"
     ],
     "cupy.win.cuda13x-py314t": [
         "@nightly",

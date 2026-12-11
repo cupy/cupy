@@ -779,6 +779,12 @@
   tags: ["@push", "full", "mini", "windows", "cuda129"]
   system: "windows"
 
+- project: "cupy.win.cuda12x.multi"
+  _extern: true
+  target: "cuda12x.multi"
+  tags: ["@push", "full", "mini", "multi", "windows", "cuda12x"]
+  system: "windows"
+
 - project: "cupy.win.cuda130"
   _extern: true
   target: "cuda130"
@@ -807,6 +813,12 @@
   _extern: true
   target: "cuda134"
   tags: ["@push", "full", "mini", "windows", "cuda134"]
+  system: "windows"
+
+- project: "cupy.win.cuda13x.multi"
+  _extern: true
+  target: "cuda13x.multi"
+  tags: ["@push", "full", "mini", "multi", "windows", "cuda13x"]
   system: "windows"
 
 - project: "cupy.win.cuda13x-py314t"

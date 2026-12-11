@@ -236,11 +236,13 @@ function Main {
     if ($test -eq "build") {
         return
     } elseif ($test -eq "test") {
-        $pytest_opts = "-m", '"not slow"'
+        $pytest_opts = "-m", '"not slow and not multi_gpu"'
+    } elseif ($test -eq "multi") {
+        $pytest_opts = "-m", '"not slow and multi_gpu"'
     } elseif ($test -eq "slow") {
         $pytest_opts = "-m", "slow"
     } else {
-        throw "Unsupported test target: $target"
+        throw "Unsupported test target: $test"
     }
 
     RunOrDie python -m pip install pytest-run-parallel
