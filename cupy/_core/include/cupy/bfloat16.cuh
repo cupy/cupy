@@ -188,12 +188,12 @@ __device__ bfloat16 nextafter(bfloat16 x, bfloat16 y) {
 
   if (x.isnan() || y.isnan()) {
     ret_raw = 0x7fc0u;  // NaN
-  } else if (x == y) {
+  } else if (x_raw == y_raw || ((x_raw | y_raw) & 0x7fffu) == 0) {
     ret_raw = x_raw;
   } else if (isinf(x)) {
     // maximum finite value plus sign bit
     ret_raw = 0x7f7fu | (x_raw & 0x8000u);
-  } else if (x == 0) {
+  } else if ((x_raw & 0x7fffu) == 0) {
     ret_raw = (y_raw & 0x8000u) + 1;
   } else if (!(x_raw & 0x8000u)) {
     if (static_cast<signed short>(x_raw) > static_cast<signed short>(y_raw)) {

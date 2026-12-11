@@ -140,13 +140,13 @@ class Test16BitFloatComparison:
         return op(a[:, None], a[None, :])
 
     def test_subnormals(self, dtype):
-        # Native intrinsics currently allow correct subnormal comparisons.
+        # Test subnormal comparisons on native CUDA paths. The fallback may
+        # also preserve subnormals on older GPUs.
         min_cc = 90 if dtype is _util.BF16 else 53
         if (cupy.cuda.runtime.is_hip
                 or int(cupy.cuda.device.get_compute_capability()) < min_cc):
             pytest.skip('requires native CUDA comparisons')
-        direction = cupy.array([-1, 0, 1], dtype=dtype)
-        a = cupy.nextafter(cupy.zeros_like(direction), direction)
+        a = cupy.array([0x8001, 0x0000, 0x0001], dtype=cupy.uint16).view(dtype)
         testing.assert_array_equal(a[:-1] < a[1:], [True, True])
 
     def test_compare_with_other_types(self, dtype):
