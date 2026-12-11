@@ -1862,16 +1862,18 @@ cdef class ufunc:
         else:
             raise NotImplementedError(f'`{self.name}.at` is not supported yet')
 
-    def reduce(self, array, axis=0, dtype=None, out=None, keepdims=False):
+    def reduce(self, array, axis=0, dtype=None, out=None, keepdims=False,
+               initial=None, where=True):
         """Reduce ``array`` applying ufunc.
 
         .. seealso::
            :meth:`numpy.ufunc.reduce`
         """
+        kwargs = _util._reduction_kwargs(initial, where)
         if self.name == 'cupy_add':
-            return array.sum(axis, dtype, out, keepdims)
+            return array.sum(axis, dtype, out, keepdims, **kwargs)
         if self.name == 'cupy_multiply':
-            return array.prod(axis, dtype, out, keepdims)
+            return array.prod(axis, dtype, out, keepdims, **kwargs)
         raise NotImplementedError(f'`{self.name}.reduce` is not supported yet')
 
     def accumulate(self, array, axis=0, dtype=None, out=None):

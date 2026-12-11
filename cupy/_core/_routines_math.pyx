@@ -87,8 +87,12 @@ cdef _ndarray_base _ndarray_imag_setter(_ndarray_base self, value):
 
 
 cdef _ndarray_base _ndarray_prod(
-        _ndarray_base self, axis, dtype, out, keepdims):
+        _ndarray_base self, axis, dtype, out, keepdims, initial=None,
+        where=True):
     reduce_func = _prod_auto_dtype if dtype is None else _prod_keep_dtype
+    if initial is not None or where is not True:
+        return reduce_func(self, axis, dtype, out, keepdims,
+                           initial=initial, where=where)
     for accelerator in _accelerator._routine_accelerators:
         if accelerator == _accelerator.ACCELERATOR_CUDA_COMPUTE:
             # result will be None if the reduction is not served by
@@ -114,8 +118,12 @@ cdef _ndarray_base _ndarray_prod(
 
 
 cdef _ndarray_base _ndarray_sum(
-        _ndarray_base self, axis, dtype, out, keepdims):
+        _ndarray_base self, axis, dtype, out, keepdims, initial=None,
+        where=True):
     reduce_func = _sum_auto_dtype if dtype is None else _sum_keep_dtype
+    if initial is not None or where is not True:
+        return reduce_func(self, axis, dtype, out, keepdims,
+                           initial=initial, where=where)
     for accelerator in _accelerator._routine_accelerators:
         if accelerator == _accelerator.ACCELERATOR_CUDA_COMPUTE:
             # result will be None if the reduction is not served by
