@@ -17,6 +17,7 @@
   numpy: "2.0"
   scipy: "1.14"
   optuna: "3"
+  # Keep a mini lane covering the older ml_dtypes series.
   ml_dtypes: "0.5"
   mpi4py: null
   cython: "3.2"
@@ -34,6 +35,7 @@
   _inherits: "cupy.linux.cuda120"
   tags: ["@push", "full", "mini", "multi", "linux", "cuda120"]
   target: "cuda120.multi"
+  ml_dtypes: "0.7"
   mpi4py: "4"
   test: "unit-multi"
 
@@ -283,7 +285,7 @@
   numpy: "2.3"
   scipy: "1.17"
   optuna: "4"
-  ml_dtypes: "0.5"
+  ml_dtypes: "0.7"
   mpi4py: null
   cython: "3.2"
   cuda-bindings: null
@@ -318,7 +320,7 @@
   numpy: "2.4"
   scipy: "1.16"
   optuna: "4"
-  ml_dtypes: "0.5"
+  ml_dtypes: "0.7"
   mpi4py: null
   cython: "3.2"
   # Test the oldest cuda-bindings minor and the minimum nvmath-python. The
@@ -502,7 +504,7 @@
   numpy: "2.5"
   scipy: "1.18"
   optuna: "5"
-  ml_dtypes: "0.5"
+  ml_dtypes: "0.7"
   mpi4py: null
   cython: "3.2"
   cuda-bindings: "13.5"
@@ -534,6 +536,7 @@
   numpy: "2.4"
   scipy: "1.18"
   python: "3.14t"
+  ml_dtypes: "0.7"
   cuda-bindings: null
   cuda-core: null
   env:CUPY_TEST_RANDOM_SUBSAMPLE: "1"
@@ -644,7 +647,7 @@
   numpy: "2.3"
   scipy: "1.16"
   optuna: "3"
-  ml_dtypes: "0.5"
+  ml_dtypes: "0.7"
   mpi4py: null
   cython: "3.2"
   cuda-bindings: null
@@ -712,7 +715,7 @@
   scipy: "1.16"
   optuna: "4"
   mpi4py: null
-  ml_dtypes: null
+  ml_dtypes: "0.7"
   cython: "3.2"
   # Required by cuda-cccl (null would uninstall them). CuPy itself does not use
   # them in this build.
@@ -745,7 +748,7 @@
   scipy: "1.16"
   optuna: "4"
   mpi4py: null
-  ml_dtypes: null
+  ml_dtypes: "0.7"
   cython: "3.2"
   # Required by cuda-cccl (null would uninstall them). CuPy itself does not use
   # them in this build.

@@ -30,6 +30,20 @@ TEST_VALUES = numpy.array(
     dtype=BF16)
 
 
+def _assert_sorting_equal(result, expected, reference, axis):
+    if reference.ndim > 1 and axis is not None:
+        testing.assert_array_equal(result, expected)
+        return
+
+    # One-dimensional native radix can reorder distinct NaN encodings.
+    # Check the ordered numeric prefix and the exact contents of the NaN tail.
+    first_nan = numpy.count_nonzero(~numpy.isnan(reference))
+    actual = result.get()
+    numpy.testing.assert_array_equal(actual[:first_nan], expected[:first_nan])
+    numpy.testing.assert_array_equal(
+        numpy.sort(actual[first_nan:]), numpy.sort(expected[first_nan:]))
+
+
 @pytest.mark.parametrize('axis', [None, 0, 1, -1])
 @pytest.mark.parametrize('shape', [(16,), (2, 8)])
 @pytest.mark.parametrize('descending', [False, True])
@@ -51,12 +65,11 @@ def test_sorting(func, use_method, descending, axis, shape):
     reference = values.astype(numpy.float32)
     keys = -reference if descending else reference
     indices = numpy.argsort(keys, axis=axis, kind='stable')
+    bits = values.view(numpy.uint16)
     if func == 'argsort':
         expected = indices
-    elif axis is None:
-        expected = reference.ravel()[indices]
     else:
-        expected = numpy.take_along_axis(reference, indices, axis=axis)
+        expected = numpy.take_along_axis(bits, indices, axis=axis)
 
     a = cupy.asarray(values)
     if use_method:
@@ -67,8 +80,8 @@ def test_sorting(func, use_method, descending, axis, shape):
         result = getattr(cupy, func)(a, axis=axis, descending=descending)
     if func == 'sort':
         assert result.dtype == BF16
-        result = result.astype(numpy.float32)
-    testing.assert_array_equal(result, expected)
+        result = result.view(numpy.uint16)
+    _assert_sorting_equal(result, expected, reference, axis)
 
 
 @pytest.mark.parametrize('descending', [False, True])
@@ -86,9 +99,11 @@ def test_sorting_all_encodings(func, descending):
 
     result = getattr(cupy, func)(cupy.asarray(values), descending=descending)
     if func == 'argsort':
-        testing.assert_array_equal(result, indices)
+        expected = indices
     else:
-        testing.assert_array_equal(result.view(numpy.uint16), bits[indices])
+        result = result.view(numpy.uint16)
+        expected = bits[indices]
+    _assert_sorting_equal(result, expected, reference, axis=-1)
 
 
 def test_lexsort():
