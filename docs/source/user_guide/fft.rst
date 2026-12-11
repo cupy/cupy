@@ -96,14 +96,9 @@ FFT plan cache
 
 However, there are occasions when users may *not* want to manage the FFT plans by themselves. Moreover, plans could also be reused internally in CuPy's routines, to which user-managed plans would not be applicable. Therefore, starting CuPy v8 we provide a built-in plan cache, enabled by default. The plan cache is done on a *per device, per thread* basis, and can be retrieved by the :func:`~cupy.fft.config.get_plan_cache` API.
 
-Cached plans are also keyed by the current CUDA stream. Transforms on different
-streams use separate plans and working areas so that concurrent executions do
-not overwrite each other's intermediate results. Using multiple streams can
-therefore increase the number of cached plans and their memory usage; the cache's
-count and memory limits apply across all streams in that device and thread.
-When supplying a plan explicitly, use a separate plan for each concurrent stream.
-Before capturing FFTs in a CUDA Graph, warm up the transforms on the stream that
-will be used for capture.
+Plans are also cached per CUDA stream, so transforms on different streams don't
+share a working area. More streams mean more cached plans, under the same cache
+limits. Before capturing FFTs in a CUDA Graph, run them once on the capture stream.
 
 .. code-block:: python
 

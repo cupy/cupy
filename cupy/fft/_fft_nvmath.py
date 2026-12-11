@@ -558,8 +558,8 @@ def _try_use_nvmath(
     # so fusion only pays off when the plan is cached and reused.
     fused = (divisor != 1 and cache.is_enabled and _supports_lto_callbacks())
 
-    # NOTE: Keep stateful plans stream-local to avoid concurrent plan/workspace
-    # reuse, which is unsafe in CuPy's stream-agnostic cache (cupy/cupy#8079).
+    # NOTE: The key must include the stream so concurrent streams don't share
+    # a plan or workspace (cupy/cupy#8079).
     # Metadata and the divisor identify this built-in callback without
     # resolving code or allocating its scalar on warm hits. Unfused scaling
     # shares the unscaled plan.
