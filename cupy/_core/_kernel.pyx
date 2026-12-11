@@ -8,6 +8,7 @@ import numpy
 import cupy
 from cupy.cuda import compiler
 from cupy import _util
+from cupy._warnings import warn_external
 
 cimport cython  # NOQA
 cimport cpython
@@ -1710,13 +1711,17 @@ cdef class ufunc:
                 specified by the ``out`` argument.
             out (cupy.ndarray): Output array. It outputs to new arrays
                 default.
+            where (cupy.ndarray or bool): Boolean mask, broadcast with the
+                inputs. The ufunc result is written where it is ``True``;
+                elsewhere the output keeps its value. Outputs allocated
+                because ``out`` was not given are left uninitialized there.
             dtype: Data type specifier.
 
         Returns:
             Output array or a tuple of output arrays.
 
         """
-        for arg in args:
+        for arg in (*args, kwargs.get('where')):
             if hasattr(arg, '__cupy_override_elementwise_kernel__'):
                 return arg.__cupy_override_elementwise_kernel__(
                     self, *args, **kwargs)
@@ -1728,9 +1733,18 @@ cdef class ufunc:
         cdef function.Function kern
         cdef int dev_id
         cdef shape_t shape
+        cdef bint skip_launch = False
 
+        out_given = 'out' in kwargs
         out = kwargs.pop('out', None)
-        where = kwargs.pop('_where', None)
+        where = kwargs.pop('where', True)
+        warn_uninitialized = where is not True and not out_given and all(
+            a is None for a in args[self.nin:])
+        if where is None or type(where) in _scalar.scalar_type_set:
+            skip_launch = not where
+            where = True
+        if where is True:
+            where = None
         dtype = kwargs.pop('dtype', None)
         # Note default behavior of casting is 'same_kind' on numpy>=1.10
         casting = kwargs.pop('casting', self._default_casting)
@@ -1743,6 +1757,10 @@ cdef class ufunc:
 
         kargs = KernelArguments.create(
             self.nin, self.nout, args, out, where, True, dev_id, self.name)
+        if warn_uninitialized:
+            warn_external(
+                "'where' used without 'out', expect uninitialized memory in "
+                "output. If this is intentional, use out=None.", UserWarning)
 
         # Keep the original input as the subclass initialization template,
         # before broadcasting replaces it with a view.
@@ -1760,7 +1778,8 @@ cdef class ufunc:
 
         kargs.find_and_apply_shape(None, shape, shape_fixed=False)
 
-        if (self._cutensor_op is not None
+        if (self._cutensor_op is not None and not kargs.has_where
+                and not skip_launch
                 and _accelerator.ACCELERATOR_CUTENSOR in
                 _accelerator._elementwise_accelerators):
             if (self.nin == 2 and self.nout == 1 and
@@ -1793,6 +1812,8 @@ cdef class ufunc:
             return ret
 
         kargs.finalize_scalars(core_in_dtypes)
+        if skip_launch:
+            return ret
 
         _params = self._params_with_where if kargs.has_where else self._params
         shape = _reduce_dims(kargs.args, _params, shape)
@@ -1922,6 +1943,7 @@ def _ufunc_doc_signature_formatter(ufunc, name):
 
     # keyword only args depend on whether this is a gufunc
     kwargs = (
+        ", where=True"
         f", casting='{ufunc._default_casting}'"
         ", dtype=None"
     )

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import warnings
+
 import numpy
 import pytest
 
 import cupy
+import cupy.cuda.cutensor
 from cupy import testing
+from cupy._core import _accelerator
 try:
     from ml_dtypes import bfloat16
 except ImportError:
@@ -299,3 +303,248 @@ class TestUfunc:
         ret = xp.divmod(a, b, out=(None, out1))
         assert ret[1] is out1
         return ret
+
+
+class TestUfuncWhere:
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_binary(self, xp, dtype):
+        a = testing.shaped_arange((4, 5), xp, dtype)
+        b = testing.shaped_reverse_arange((4, 5), xp, dtype)
+        out = xp.zeros((4, 5), dtype)
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=0)
+        ret = xp.add(a, b, out=out, where=where)
+        assert ret is out
+        return ret
+
+    @testing.for_all_dtypes(no_bool=True)
+    @testing.numpy_cupy_allclose(atol=1e-5, rtol=1e-5)
+    def test_unary(self, xp, dtype):
+        a = testing.shaped_arange((4, 5), xp, dtype)
+        out = testing.shaped_reverse_arange((4, 5), xp, dtype)
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=1)
+        return xp.negative(a, out=out, where=where)
+
+    @testing.numpy_cupy_allclose()
+    def test_positional_out(self, xp):
+        a = testing.shaped_arange((4, 5), xp, xp.float64)
+        out = xp.full((4, 5), -1.0)
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=2)
+        return xp.sin(a, out, where=where)
+
+    @testing.numpy_cupy_allclose()
+    def test_multiple_outputs(self, xp):
+        a = testing.shaped_arange((4, 5), xp, xp.float64) + 7
+        out0 = xp.full((4, 5), -1.0)
+        out1 = xp.full((4, 5), -2.0)
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=3)
+        ret = xp.divmod(a, 3.0, out=(out0, out1), where=where)
+        assert ret[0] is out0 and ret[1] is out1
+        return ret
+
+    @testing.numpy_cupy_allclose()
+    def test_broadcast_where(self, xp):
+        a = testing.shaped_arange((4, 5), xp, xp.float32)
+        out = xp.zeros((4, 5), xp.float32)
+        where = xp.array([True, False, True, True, False])
+        return xp.multiply(a, 3, out=out, where=where)
+
+    @testing.numpy_cupy_allclose()
+    def test_where_broadcasts_inputs(self, xp):
+        a = testing.shaped_arange((5,), xp, xp.float64)
+        out = xp.zeros((4, 5))
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=4)
+        return xp.add(a, 1, out=out, where=where)
+
+    def test_where_larger_than_out(self):
+        for xp in (numpy, cupy):
+            a = xp.ones(3)
+            with pytest.raises(ValueError):
+                xp.add(a, 1, out=xp.zeros(3), where=xp.ones((2, 3), bool))
+
+    @pytest.mark.parametrize('where', [
+        True, False, None, numpy.True_, numpy.False_, 1, 0, 0.5, 0j])
+    @testing.numpy_cupy_array_equal()
+    def test_scalar(self, xp, where):
+        a = testing.shaped_arange((4, 5), xp, xp.int32)
+        out = xp.full((4, 5), -1, xp.int32)
+        return xp.add(a, a, out=out, where=where)
+
+    @pytest.mark.parametrize('where', [True, False])
+    def test_scalar_out_of_range(self, where):
+        for xp in (numpy, cupy):
+            a = xp.ones(3, xp.int8)
+            with pytest.raises(OverflowError):
+                xp.add(a, 300, out=xp.zeros(3, xp.int8), where=where)
+
+    @pytest.mark.parametrize('where', [True, False])
+    @testing.numpy_cupy_array_equal()
+    def test_0d_array(self, xp, where):
+        a = testing.shaped_arange((4, 5), xp, xp.int32)
+        out = xp.full((4, 5), -1, xp.int32)
+        return xp.add(a, a, out=out, where=xp.array(where))
+
+    @testing.numpy_cupy_allclose()
+    def test_casting_to_out(self, xp):
+        a = testing.shaped_arange((4, 5), xp, xp.int32)
+        out = xp.full((4, 5), 0.5, xp.float64)
+        where = testing.shaped_random((4, 5), xp, xp.bool_, seed=5)
+        return xp.add(a, a, out=out, where=where)
+
+    @testing.numpy_cupy_array_equal()
+    def test_noncontiguous(self, xp):
+        a = testing.shaped_arange((6, 8), xp, xp.int64)[::2, ::-3]
+        out = xp.full((8, 6), -1, xp.int64).T[::2, :3]
+        where = testing.shaped_random((3, 6), xp, xp.bool_, seed=6)[:, ::2]
+        xp.subtract(a, 1, out=out, where=where)
+        return out
+
+    @testing.numpy_cupy_array_equal()
+    def test_where_overlaps_out(self, xp):
+        m = testing.shaped_random((2 ** 20,), xp, xp.bool_, seed=7)
+        x = testing.shaped_random((2 ** 20,), xp, xp.bool_, seed=8)
+        xp.logical_not(x, out=m[::-1], where=m)
+        return m
+
+    @testing.numpy_cupy_array_equal()
+    def test_zero_size(self, xp):
+        out = xp.zeros((0, 5))
+        return xp.add(out, 1, out=out, where=xp.ones((0, 5), bool))
+
+    @testing.numpy_cupy_allclose()
+    def test_outer(self, xp):
+        a = testing.shaped_arange((2,), xp, xp.float64)
+        b = testing.shaped_arange((3,), xp, xp.float64)
+        out = xp.full((2, 3), -1.0)
+        return xp.add.outer(a, b, out=out, where=xp.array([True, False, True]))
+
+    @testing.for_dtypes('bifdFD')
+    def test_non_bool_where(self, dtype):
+        for xp in (numpy, cupy):
+            a = xp.ones(3)
+            with pytest.raises(TypeError, match="to dtype\\('bool'\\)"):
+                xp.add(a, 1, out=xp.zeros(3), where=xp.ones(3, dtype))
+
+    def test_numpy_where(self):
+        a = cupy.ones(3)
+        with pytest.raises(TypeError, match='Unsupported type'):
+            cupy.add(a, 1, out=cupy.zeros(3), where=numpy.ones(3, bool))
+
+    @testing.with_requires('numpy>=2.4')
+    @pytest.mark.parametrize('kwargs, warns', [
+        ({'where': True}, False),
+        ({'where': False}, True),
+        ({'where': numpy.True_}, True),
+        ({'where': 'mask'}, True),
+        ({'where': 'mask', 'out': None}, False),
+        ({'where': 'mask', 'out': (None,)}, False),
+        ({'where': 'mask', 'out': 'array'}, False),
+    ])
+    def test_where_without_out_warns(self, kwargs, warns):
+        for xp in (numpy, cupy):
+            a = xp.ones(3)
+            kw = dict(kwargs)
+            if kw['where'] == 'mask':
+                kw['where'] = a > 0
+            if kw.get('out') == 'array':
+                kw['out'] = xp.zeros(3)
+            with testing.assert_warns(UserWarning) if warns else \
+                    warnings.catch_warnings():
+                if not warns:
+                    warnings.simplefilter('error')
+                xp.add(a, 1, **kw)
+
+    @testing.with_requires('numpy>=2.4')
+    @pytest.mark.parametrize('out_positional', [False, True])
+    def test_positional_out_warns(self, out_positional):
+        for xp in (numpy, cupy):
+            a = xp.ones(3)
+            out = xp.zeros(3) if out_positional else None
+            if out_positional:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('error')
+                    xp.add(a, 1, out, where=a > 0)
+            else:
+                with testing.assert_warns(UserWarning):
+                    xp.add(a, 1, out, where=a > 0)
+
+    def test_warning_points_to_caller(self):
+        a = cupy.ones(3)
+        with pytest.warns(UserWarning, match="'where' used without") as rec:
+            cupy.add(a, 1, where=a > 0)
+        assert rec[0].filename == __file__
+
+    def test_invalid_arguments_do_not_warn(self):
+        a = cupy.ones(3)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            with pytest.raises(TypeError):
+                cupy.add(a, 1, where=numpy.ones(3, bool))
+            with pytest.raises(TypeError):
+                cupy.add(a, 1, where=a > 0, order='C')
+
+    def test_array_ufunc(self):
+        a = testing.shaped_arange((4, 5), cupy, cupy.float64)
+        out = cupy.full((4, 5), -1.0)
+        where = testing.shaped_random((4, 5), cupy, cupy.bool_, seed=9)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            numpy.add(a, 1, out=out, where=where)
+            numpy.add(a, 1, out=None, where=where)
+        expected = numpy.full((4, 5), -1.0)
+        numpy.add(a.get(), 1, out=expected, where=where.get())
+        testing.assert_array_equal(out, expected)
+
+    def test_array_ufunc_defers_on_foreign_where(self):
+        class Foreign:
+            pass
+
+        with pytest.raises(TypeError, match='NotImplemented'):
+            numpy.add(cupy.ones(3), 1, out=cupy.zeros(3), where=Foreign())
+
+    def test_where_override(self):
+        class Where:
+            def __cupy_override_elementwise_kernel__(
+                    self, kernel, *args, **kwargs):
+                return kernel, args, kwargs
+
+        a = cupy.ones(3)
+        where = Where()
+        kernel, args, kwargs = cupy.add(a, 1, where=where)
+        assert kernel is cupy.add
+        assert args == (a, 1)
+        assert kwargs == {'where': where}
+
+    def test_docstring_signature(self):
+        assert cupy.add.__doc__.startswith(
+            "add(x1, x2, /, out=None, \\*, where=True, ")
+
+    @pytest.mark.thread_unsafe(reason='Accelerator mutation.')
+    @pytest.mark.parametrize('accelerators', [
+        [], pytest.param(['cutensor'], marks=pytest.mark.skipif(
+            not cupy.cuda.cutensor.available,
+            reason='cuTENSOR is not available'))])
+    @pytest.mark.parametrize('where', ['mask', False])
+    @pytest.mark.parametrize('ufunc', ['add', 'multiply', 'subtract'])
+    @testing.for_dtypes('fd')
+    @testing.numpy_cupy_allclose()
+    def test_accelerators(self, xp, dtype, ufunc, where, accelerators):
+        a = testing.shaped_arange((20, 30), xp, dtype)
+        b = testing.shaped_reverse_arange((20, 30), xp, dtype)
+        out = xp.full((20, 30), -1, dtype)
+        if where == 'mask':
+            where = testing.shaped_random((20, 30), xp, xp.bool_, seed=8)
+        old = _accelerator.get_elementwise_accelerators()
+        _accelerator.set_elementwise_accelerators(accelerators)
+        try:
+            return getattr(xp, ufunc)(a, b, out=out, where=where)
+        finally:
+            _accelerator.set_elementwise_accelerators(old)
+
+    def test_fusion_rejects_where(self):
+        @cupy.fuse()
+        def f(x):
+            return cupy.add(x, 1, where=x > 0)
+        with pytest.raises(TypeError):
+            f(cupy.ones(3))
