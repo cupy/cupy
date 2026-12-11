@@ -106,6 +106,9 @@ _cuda_files = [
     'cupy_backends.cuda._softlink',
     'cupy._core._accelerator',
     'cupy._core._carray',
+    'cupy._core._cuda_compute_reduction',
+    'cupy._core._cuda_compute_common',
+    'cupy._core._cuda_compute_scan',
     'cupy._core._cub_reduction',
     'cupy._core._dtype',
     'cupy._core._fusion_kernel',
@@ -143,7 +146,6 @@ _cuda_files = [
     'cupy.cuda.graph',
     'cupy.cuda.texture',
     'cupy.fft._cache',
-    'cupy.fft._callback',
     'cupy.lib._polynomial',
     'cupy._util',
     'cupyx.scipy.ndimage._bbox_slices',
@@ -167,7 +169,7 @@ def get_features(ctx: Context) -> dict[str, Feature]:
         'file': _cuda_files + [
             'cupy_backends.cuda.libs.nvtx',
             'cupy_backends.cuda.libs.cusolver',
-            'cupyx.cusolver',
+            'cupyx._cusolver',
         ],
         'include': [
             'hip/hip_runtime_api.h',
@@ -186,6 +188,7 @@ def get_features(ctx: Context) -> dict[str, Feature]:
             'hiprand',
             'hipsparse',
             'rocfft',
+            'roctracer64',  # cudaProfilerStart/Stop -> roctracer_start/stop
             'roctx64',
             'rocblas',
             'rocsolver',
@@ -194,17 +197,19 @@ def get_features(ctx: Context) -> dict[str, Feature]:
         'check_method': build.check_hip_version,
         'version_method': build.get_hip_version,
     }
+    # With CUDA Python, cuSOLVER is used via nvmath-python, which loads it at
+    # runtime.
     CUDA_cusolver = {
         'name': 'cusolver',
         'required': True,
         'file': [
             'cupy_backends.cuda.libs.cusolver',
-            'cupyx.cusolver',
+            'cupyx._cusolver',
         ],
-        'include': [
+        'include': [] if ctx.use_cuda_python else [
             'cusolverDn.h',
         ],
-        'libraries': [
+        'libraries': [] if ctx.use_cuda_python else [
             'cusolver',
         ],
     }
@@ -239,7 +244,7 @@ def get_features(ctx: Context) -> dict[str, Feature]:
         'name': 'cutensor',
         'file': [
             'cupy_backends.cuda.libs.cutensor',
-            'cupyx.cutensor',
+            'cupyx._cutensor',
         ],
         'include': [
             'cutensor.h',
@@ -247,8 +252,7 @@ def get_features(ctx: Context) -> dict[str, Feature]:
         'libraries': [
             'cutensor',
             'cutensorMg',
-            'cublas',
-        ],
+        ] + ([] if ctx.use_cuda_python else ['cublas']),
         'check_method': build.check_cutensor_version,
         'version_method': build.get_cutensor_version,
     }
@@ -286,6 +290,8 @@ def get_features(ctx: Context) -> dict[str, Feature]:
         'check_method': build.check_jitify_version,
         'version_method': build.get_jitify_version,
     }
+    # The random kernels use the header-only cuRAND device API, so libcurand
+    # is only linked without CUDA Python.
     CUDA_random = {
         'name': 'random',
         'required': True,
@@ -296,9 +302,9 @@ def get_features(ctx: Context) -> dict[str, Feature]:
         ],
         'include': [
         ],
-        'libraries': [
+        'libraries': ([] if ctx.use_cuda_python else [
             'curand',
-        ] + _cudart_static_libs,
+        ]) + _cudart_static_libs,
         'static_libraries': ['cudart_static'],
     }
     HIP_random = {
@@ -438,23 +444,29 @@ class CUDA_cuda(Feature):
         super().__init__(ctx)
         self.name = 'cuda'
         self.required = True
-        self.modules = _cuda_files
+        self.modules = _cuda_files + [
+            'cupy.fft._callback',
+        ]
         self.includes = [
-            'cublas_v2.h',
             'cuda.h',
             'cuda_profiler_api.h',
             'cuda_runtime.h',
             'cufft.h',
+            # Also needed by the cuRAND device API (curand_kernel.h).
             'curand.h',
-            'cusparse.h',
         ]
         self.libraries = (
             # CUDA Runtime
             _cudart_static_libs +
 
             # CUDA Toolkit
-            ['cublas', 'cufft', 'curand', 'cusparse']
+            ['cufft']
         )
+        # With CUDA Python, cuBLAS, cuSPARSE and cuRAND are used via
+        # nvmath-python, which loads them at runtime.
+        if not ctx.use_cuda_python:
+            self.includes += ['cublas_v2.h', 'cusparse.h']
+            self.libraries += ['cublas', 'cusparse', 'curand']
         self.static_libraries = ['cudart_static']
         self._version = self._UNDETERMINED
 

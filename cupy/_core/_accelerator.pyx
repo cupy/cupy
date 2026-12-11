@@ -17,6 +17,10 @@ cdef int _get_accelerator(accelerator) except -1:
         return ACCELERATOR_CUTENSOR
     if accelerator == 'cutensornet':
         return ACCELERATOR_CUTENSORNET
+    if accelerator == 'cuda_compute':
+        return ACCELERATOR_CUDA_COMPUTE
+    if accelerator == 'nvmath':
+        return ACCELERATOR_NVMATH
     raise ValueError('Unknown accelerator: {}'.format(accelerator))
 
 
@@ -49,7 +53,8 @@ def get_routine_accelerators():
 
 cdef _set_default_accelerators():
     cdef str b, accelerator_names = os.getenv(
-        'CUPY_ACCELERATORS', '' if runtime._is_hip_environment else 'cub')
+        'CUPY_ACCELERATORS',
+        '' if runtime._is_hip_environment else 'cub,nvmath')
     cdef list accelerators = [b for b in accelerator_names.split(',') if b]
     set_elementwise_accelerators(accelerators)
     set_reduction_accelerators(accelerators)

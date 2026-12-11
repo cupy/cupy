@@ -16,6 +16,21 @@ from cupy import _util
 import cupyx.scipy.sparse
 
 
+def _is_csr_type(x):
+    """True if x is any CSR sparse (array or matrix)."""
+    return cupyx.scipy.sparse.issparse(x) and x.format == 'csr'
+
+
+def _is_csc_type(x):
+    """True if x is any CSC sparse (array or matrix)."""
+    return cupyx.scipy.sparse.issparse(x) and x.format == 'csc'
+
+
+def _is_csr_or_coo_type(x):
+    """True if x is any CSR or COO sparse (array or matrix)."""
+    return cupyx.scipy.sparse.issparse(x) and x.format in ('csr', 'coo')
+
+
 class MatDescriptor:
 
     def __init__(self, descriptor):
@@ -56,6 +71,113 @@ def _cast_common_type(*xs):
             for x in xs]
 
 
+def _check_int32_indices(a, func_name):
+    """Raise ValueError if CSR/CSC ``a`` has int64 indices.
+
+    Used by legacy cuSPARSE entry points whose backends accept only
+    int32 (csrgeam, csrgemm, csrsm2, csrlsvqr).  ``a`` must already be
+    CSR/CSC; COO has no ``indices`` attribute.  ``func_name`` appears
+    in the error message so it points at the user-facing operation
+    rather than the internal cuSPARSE name.
+    """
+    if a.indices.dtype == _cupy.int64:
+        raise ValueError(
+            f'{func_name} does not support int64 indices '
+            f'(cuSPARSE {func_name} is int32-only)')
+
+
+def _indptr_to_coo(indptr, dtype=None, *, nnz=None):
+    """Expand compressed ``indptr`` to per-nnz major-axis indices.
+
+    Inverse of :func:`_build_indptr`.  ``dtype`` defaults to ``indptr.dtype``.
+
+    Uses ``cupy.repeat(arange(major), diff)`` by default
+    (O(major + nnz) memory, no host sync).  When the major axis
+    dwarfs ``nnz`` the ``arange(major)`` allocation would dominate
+    memory, so the function falls back to a searchsorted-based
+    formula that is O(nnz log major).
+
+    Args:
+        indptr: Compressed major-axis offsets.
+        dtype: Desired output dtype.  Defaults to ``indptr.dtype``.
+        nnz: Optional pre-computed ``int(indptr[-1])``.  When supplied,
+            avoids the otherwise-mandatory D2H sync on the searchsorted
+            path.  Caller must guarantee ``nnz == int(indptr[-1])``.
+    """
+    if dtype is None:
+        dtype = indptr.dtype
+    nrows = indptr.shape[0] - 1
+    # Path selection.  These thresholds are conservative heuristics, not
+    # benchmark-derived constants:
+    #   * 16K (1 << 14) rows: below this the ``arange(major)`` allocation
+    #     is small and searchsorted's extra log factor + host sync isn't
+    #     worth saving.
+    #   * 4x ratio: above 16K, only switch to searchsorted when
+    #     ``major > 4 * nnz``.  The headroom prevents flip-flopping on
+    #     borderline inputs; the asymptotic memory win only matters when
+    #     major is orders of magnitude larger than nnz (motivating case:
+    #     wide CSC produced by transposing a wide CSR with few entries).
+    # Both paths are exercised by ``TestIndptrToCooMemoryOptimization``
+    # in ``test_sparse_int64_indices.py``.
+    if nrows > (1 << 14):
+        if nnz is None:
+            nnz = int(indptr[-1])  # synchronize!
+        if nrows > 4 * max(nnz, 1):
+            arange = _cupy.arange(nnz, dtype=dtype)
+            # ``searchsorted`` returns intp; cast back to ``dtype``.
+            return _cupy.searchsorted(
+                indptr[1:], arange, side='right').astype(dtype, copy=False)
+    return _cupy.repeat(
+        _cupy.arange(nrows, dtype=dtype), _cupy.diff(indptr))
+
+
+def _build_indptr(row_indices, n_rows, dtype):
+    """Build compressed indptr from per-nnz major-axis assignments.
+
+    Mirrors the histogram + prefix-sum recipe used by scipy.sparse,
+    works with both int32 and int64 ``dtype``.
+    """
+    indptr = _cupy.zeros(n_rows + 1, dtype=dtype)
+    _cupy.add.at(indptr[1:], row_indices, 1)
+    _cupy.cumsum(indptr, out=indptr)
+    return indptr
+
+
+def _argsort_major_minor(major, minor, major_count, minor_range):
+    """Return the permutation that sorts entries by ``(major, minor)``.
+
+    Coordinates must lie in ``[0, major_count)`` and ``[0, minor_range)``.
+    Use one radix sort on the int64 key ``major * minor_range + minor``
+    when the shape product fits int64; otherwise fall back to ``lexsort``.
+    """
+    # Python ints keep the bound check from overflowing for NumPy scalars.
+    if int(major_count) * int(minor_range) < (1 << 63):
+        return _cupy.argsort(
+            major.astype(_cupy.int64, copy=False) * minor_range + minor)
+    return _cupy.lexsort(_cupy.stack([minor, major]))
+
+
+def _with_indices_dtype(m, dtype):
+    """Return a CSR/CSC matrix with indices and indptr cast to *dtype*.
+
+    Data array is shared (no copy).  Used to promote int32 index arrays to
+    int64 before calling a cuSPARSE function that requires uniform int64.
+    """
+    # The short-circuit relies on the invariant indices.dtype == indptr.dtype
+    # (enforced by _from_parts and the public constructor).
+    if m.indptr.dtype == dtype:
+        return m
+    # Read private attrs to avoid triggering the lazy property getter
+    # (GPU kernel + D2H sync) when the flags have not been computed.
+    return m.__class__._from_parts(
+        m.data, m.indices.astype(dtype), m.indptr.astype(dtype),
+        m.shape,
+        has_canonical_format=getattr(
+            m, '_has_canonical_format', None),
+        has_sorted_indices=getattr(
+            m, '_has_sorted_indices', None))
+
+
 def _transpose_flag(trans):
     if trans:
         return _cusparse.CUSPARSE_OPERATION_TRANSPOSE
@@ -80,7 +202,6 @@ def _call_cusparse(name, dtype, *args):
 
 _available_cusparse_version = {
     'csrmv': (8000, 11000),
-    'csrmvEx': (8000, 11000),  # TODO(anaruse): failure in cuSparse 11.0
     'csrmm': (8000, 11000),
     'csrmm2': (8000, 11000),
     'csrgeam': (8000, 11000),
@@ -105,8 +226,8 @@ _available_cusparse_version = {
     'csc2csr': (8000, 11000),  # the entity is csr2csc
     'csr2cscEx2': (10200, None),
     'csc2csrEx2': (10200, None),  # the entity is csr2cscEx2
-    'dense2csc': (8000, None),
-    'dense2csr': (8000, None),
+    'dense2csc': (8000, 12000),
+    'dense2csr': (8000, 12000),
     'csr2csr_compress': (8000, None),
     'csrsm2': (9020, 12000),
     'csrilu02': (8000, None),
@@ -114,6 +235,17 @@ _available_cusparse_version = {
     'sparseToDense': (11300, None),
     'spgemm': (11100, None),
     'spsm': (11600, None),  # CUDA 11.3.1
+    'spgeam': (12801, None),  # cuSPARSE 12.8.1+ (CUDA 13.3+)
+    # CUSPARSE-2365 added int64 SpGEMM in CUDA 13.0, but cuSPARSE ships
+    # as version 12.7.9 (12709) for both CUDA 12.7 and 13.0.  The
+    # cuSPARSE version alone cannot distinguish the two, so the spgemm()
+    # dispatch checks CUDA runtime version (>= 13000) directly instead
+    # of using check_availability('spgemm_int64').  This dict entry is
+    # kept as a fallback for a future cuSPARSE version that bumps past
+    # 12709 and also supports int64 SpGEMM.
+    # hipSPARSE entry is (_numpy.inf, None) below -- hipSPARSE spGEMM is
+    # int32-only.
+    'spgemm_int64': (13000, None),
 }
 
 
@@ -121,7 +253,6 @@ _available_hipsparse_version = {
     # For APIs supported by CUDA but not yet by HIP, we still need them here
     # so that our test suite can cover both platforms.
     'csrmv': (305, None),
-    'csrmvEx': (_numpy.inf, None),
     'csrmm': (305, None),
     'csrmm2': (305, None),
     'csrgeam': (305, None),
@@ -151,6 +282,9 @@ _available_hipsparse_version = {
     'sparseToDense': (402, None),
     'spgemm': (_numpy.inf, None),
     'spsm': (50000000, None),
+    # TODO(eriknw): hipSPARSE--update when hipSPARSE adds these
+    'spgeam': (_numpy.inf, None),
+    'spgemm_int64': (_numpy.inf, None),
 }
 
 
@@ -169,7 +303,17 @@ def _get_avail_version_from_spec(x):
 def check_availability(name):
     if not _runtime.is_hip:
         available_version = _available_cusparse_version
-        version = _cusparse.get_build_version()
+        if _cusparse.is_cuda_python_build():
+            # In the CUDA Python build, cusparse is not required at build time;
+            # all symbols are loaded at runtime, so use the runtime version.
+            version = getVersion()
+        else:
+            # Symbol availability is bounded by the runtime cuSPARSE library
+            # (SoftLink resolves at runtime), not the build headers. Cap by
+            # whichever is older so a wheel built against a newer cuSPARSE
+            # (build-once, test-many-runtimes CI) doesn't advertise APIs the
+            # runtime lib doesn't ship (e.g. spGEAM in cuSPARSE 12.8.1+).
+            version = min(_cusparse.get_build_version(), getVersion())
     else:
         available_version = _available_hipsparse_version
         version = _driver.get_build_version()  # = HIP_VERSION
@@ -215,7 +359,8 @@ def csrmv(a, x, y=None, alpha=1, beta=0, transa=False):
     if not check_availability('csrmv'):
         raise RuntimeError('csrmv is not available.')
 
-    assert y is None or y.flags.f_contiguous
+    if y is not None and not y.flags.f_contiguous:
+        raise ValueError('expected F-contiguous array for y')
 
     a_shape = a.shape if not transa else a.shape[::-1]
     if a_shape[1] != len(x):
@@ -237,105 +382,6 @@ def csrmv(a, x, y=None, alpha=1, beta=0, transa=False):
         a.data.data.ptr, a.indptr.data.ptr, a.indices.data.ptr,
         x.data.ptr, beta.data, y.data.ptr)
 
-    return y
-
-
-def csrmvExIsAligned(a, x, y=None):
-    """Check if the pointers of arguments for csrmvEx are aligned or not
-
-    Args:
-        a (cupyx.cusparse.csr_matrix): Matrix A.
-        x (cupy.ndarray): Vector x.
-        y (cupy.ndarray or None): Vector y.
-
-        Check if a, x, y pointers are aligned by 128 bytes as
-        required by csrmvEx.
-
-    Returns:
-        bool:
-        ``True`` if all pointers are aligned.
-        ``False`` if otherwise.
-
-    """
-
-    if a.data.data.ptr % 128 != 0:
-        return False
-    if a.indptr.data.ptr % 128 != 0:
-        return False
-    if a.indices.data.ptr % 128 != 0:
-        return False
-    if x.data.ptr % 128 != 0:
-        return False
-    if y is not None and y.data.ptr % 128 != 0:
-        return False
-    return True
-
-
-def csrmvEx(a, x, y=None, alpha=1, beta=0, merge_path=True):
-    """Matrix-vector product for a CSR-matrix and a dense vector.
-
-    .. math::
-
-       y = \\alpha * A x + \\beta y,
-
-    Args:
-        a (cupyx.cusparse.csr_matrix): Matrix A.
-        x (cupy.ndarray): Vector x.
-        y (cupy.ndarray or None): Vector y. It must be F-contiguous.
-        alpha (float): Coefficient for x.
-        beta (float): Coefficient for y.
-        merge_path (bool): If ``True``, merge path algorithm is used.
-
-        All pointers must be aligned with 128 bytes.
-
-    Returns:
-        cupy.ndarray: Calculated ``y``.
-
-    """
-    if not check_availability('csrmvEx'):
-        raise RuntimeError('csrmvEx is not available.')
-
-    assert y is None or y.flags.f_contiguous
-
-    if a.shape[1] != len(x):
-        raise ValueError('dimension mismatch')
-
-    handle = _device.get_cusparse_handle()
-    m, n = a.shape
-
-    a, x, y = _cast_common_type(a, x, y)
-    dtype = a.dtype
-    if y is None:
-        y = _cupy.zeros(m, dtype)
-
-    datatype = _dtype.to_cuda_dtype(dtype)
-    algmode = _cusparse.CUSPARSE_ALG_MERGE_PATH if \
-        merge_path else _cusparse.CUSPARSE_ALG_NAIVE
-    transa_flag = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
-
-    alpha = _numpy.array(alpha, dtype).ctypes
-    beta = _numpy.array(beta, dtype).ctypes
-
-    assert csrmvExIsAligned(a, x, y)
-
-    bufferSize = _cusparse.csrmvEx_bufferSize(
-        handle, algmode, transa_flag,
-        a.shape[0], a.shape[1], a.nnz, alpha.data, datatype,
-        a._descr.descriptor, a.data.data.ptr, datatype,
-        a.indptr.data.ptr, a.indices.data.ptr,
-        x.data.ptr, datatype, beta.data, datatype,
-        y.data.ptr, datatype, datatype)
-
-    buf = _cupy.empty(bufferSize, 'b')
-    assert buf.data.ptr % 128 == 0
-
-    _cusparse.csrmvEx(
-        handle, algmode, transa_flag,
-        a.shape[0], a.shape[1], a.nnz, alpha.data, datatype,
-        a._descr.descriptor, a.data.data.ptr, datatype,
-        a.indptr.data.ptr, a.indices.data.ptr,
-        x.data.ptr, datatype, beta.data, datatype,
-        y.data.ptr, datatype, datatype, buf.data.ptr)
     return y
 
 
@@ -364,9 +410,12 @@ def csrmm(a, b, c=None, alpha=1, beta=0, transa=False):
     if not check_availability('csrmm'):
         raise RuntimeError('csrmm is not available.')
 
-    assert a.ndim == b.ndim == 2
-    assert b.flags.f_contiguous
-    assert c is None or c.flags.f_contiguous
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError('expected 2-D matrices')
+    if not b.flags.f_contiguous:
+        raise ValueError('expected F-contiguous array for b')
+    if c is not None and not c.flags.f_contiguous:
+        raise ValueError('expected F-contiguous array for c')
 
     a_shape = a.shape if not transa else a.shape[::-1]
     if a_shape[1] != b.shape[0]:
@@ -424,10 +473,14 @@ def csrmm2(a, b, c=None, alpha=1.0, beta=0.0, transa=False, transb=False):
     if not check_availability('csrmm2'):
         raise RuntimeError('csrmm2 is not available.')
 
-    assert a.ndim == b.ndim == 2
-    assert a.has_canonical_format
-    assert b.flags.f_contiguous
-    assert c is None or c.flags.f_contiguous
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError('expected 2-D matrices')
+    if not a.has_canonical_format:
+        raise ValueError('expected canonical format for a')
+    if not b.flags.f_contiguous:
+        raise ValueError('expected F-contiguous array for b')
+    if c is not None and not c.flags.f_contiguous:
+        raise ValueError('expected F-contiguous array for c')
     assert not (transa and transb)
 
     a_shape = a.shape if not transa else a.shape[::-1]
@@ -477,12 +530,16 @@ def csrgeam(a, b, alpha=1, beta=1):
     if not check_availability('csrgeam'):
         raise RuntimeError('csrgeam is not available.')
 
-    if not isinstance(a, cupyx.scipy.sparse.csr_matrix):
-        raise TypeError('unsupported type (actual: {})'.format(type(a)))
-    if not isinstance(b, cupyx.scipy.sparse.csr_matrix):
-        raise TypeError('unsupported type (actual: {})'.format(type(b)))
-    assert a.has_canonical_format
-    assert b.has_canonical_format
+    if not _is_csr_type(a):
+        raise TypeError(f'unsupported type (actual: {type(a)})')
+    if not _is_csr_type(b):
+        raise TypeError(f'unsupported type (actual: {type(b)})')
+    _check_int32_indices(a, 'csrgeam')
+    _check_int32_indices(b, 'csrgeam')
+    if not a.has_canonical_format:
+        raise ValueError('expected canonical format for a')
+    if not b.has_canonical_format:
+        raise ValueError('expected canonical format for b')
     if a.shape != b.shape:
         raise ValueError('inconsistent shapes')
 
@@ -516,10 +573,56 @@ def csrgeam(a, b, alpha=1, beta=1):
         c_descr.descriptor, c_data.data.ptr, c_indptr.data.ptr,
         c_indices.data.ptr)
 
-    c = cupyx.scipy.sparse.csr_matrix(
-        (c_data, c_indices, c_indptr), shape=a.shape)
-    c._has_canonical_format = True
+    return cupyx.scipy.sparse.csr_matrix._from_parts(
+        c_data, c_indices, c_indptr, a.shape,
+        has_canonical_format=True)
+
+
+def _cupy_csr_add(a, b, a_sign=1, b_sign=1):
+    """Add operands with pure CuPy, with each operator sign in ``(-1, 1)``."""
+    assert a_sign in (-1, 1) and b_sign in (-1, 1)
+    a, b = _cast_common_type(a, b)
+    dtype = a.dtype
+    if dtype.kind == 'b':
+        # Match SciPy sparse bool subtraction: coincident True entries cancel.
+        a = a._with_data(a.data.astype(_numpy.int8), copy=False)
+        b = b._with_data(b.data.astype(_numpy.int8), copy=False)
+    c = _cupy_csrgeam_int64(a, b, a_sign, b_sign)
+    if dtype.kind == 'b':
+        c = c._with_data(c.data.astype(dtype), copy=False)
     return c
+
+
+def _cupy_csrgeam_int64(a, b, alpha, beta):
+    # TODO(eriknw): cuSPARSE--remove once SpGEAM ships across all
+    # supported CUDA versions.
+    """Pure-CuPy CSR addition: C = alpha*A + beta*B.
+
+    Uses COO concatenation + sum_duplicates.  O(nnz log nnz).
+    """
+    # Guard shape mismatch like csrgeam2/spgeam do; without this the COO
+    # concatenation below silently drops rows (b's row coords can exceed
+    # a.shape) instead of raising for incompatible operands.
+    if a.shape != b.shape:
+        raise ValueError('inconsistent shapes')
+    idx_dtype = _numpy.result_type(a.indices.dtype, b.indices.dtype)
+    # Negate directly so unsigned subtraction wraps without casting -1.
+    a_data = a.data if alpha == 1 else (
+        -a.data if alpha == -1 else a.data * a.dtype.type(alpha))
+    b_data = b.data if beta == 1 else (
+        -b.data if beta == -1 else b.data * b.dtype.type(beta))
+
+    a_rows = _indptr_to_coo(a.indptr, idx_dtype, nnz=a.nnz)
+    b_rows = _indptr_to_coo(b.indptr, idx_dtype, nnz=b.nnz)
+
+    rows = _cupy.concatenate([a_rows, b_rows])
+    cols = _cupy.concatenate([a.indices, b.indices])
+    data = _cupy.concatenate([a_data, b_data])
+    coo = cupyx.scipy.sparse.coo_matrix._from_parts(
+        data, rows, cols, a.shape)
+    coo.has_canonical_format = False
+    coo.sum_duplicates()
+    return coo.tocsr()
 
 
 def csrgeam2(a, b, alpha=1, beta=1):
@@ -538,15 +641,29 @@ def csrgeam2(a, b, alpha=1, beta=1):
         cupyx.scipy.sparse.csr_matrix: Result matrix.
 
     """
+    if not _is_csr_type(a):
+        raise TypeError(f'unsupported type (actual: {type(a)})')
+    if not _is_csr_type(b):
+        raise TypeError(f'unsupported type (actual: {type(b)})')
+    if _needs_cupy_fallback(_numpy.promote_types(a.dtype, b.dtype)):
+        raise TypeError('csrgeam2 supports only float32, float64, complex64 '
+                        'and complex128 data')
+
+    # TODO(eriknw): cuSPARSE--route int32 through spgeam() too when it
+    # ships in a public release (see 'spgeam' in _available_cusparse_version).
+    if a.indices.dtype == _cupy.int64 or b.indices.dtype == _cupy.int64:
+        if check_availability('spgeam'):
+            return spgeam(a, b, alpha, beta)
+        a, b = _cast_common_type(a, b)
+        return _cupy_csrgeam_int64(a, b, alpha, beta)
+
     if not check_availability('csrgeam2'):
         raise RuntimeError('csrgeam2 is not available.')
 
-    if not isinstance(a, cupyx.scipy.sparse.csr_matrix):
-        raise TypeError('unsupported type (actual: {})'.format(type(a)))
-    if not isinstance(b, cupyx.scipy.sparse.csr_matrix):
-        raise TypeError('unsupported type (actual: {})'.format(type(b)))
-    assert a.has_canonical_format
-    assert b.has_canonical_format
+    if not a.has_canonical_format:
+        raise ValueError('expected canonical format for a')
+    if not b.has_canonical_format:
+        raise ValueError('expected canonical format for b')
     if a.shape != b.shape:
         raise ValueError('inconsistent shapes')
 
@@ -585,9 +702,119 @@ def csrgeam2(a, b, alpha=1, beta=1):
         c_descr.descriptor, c_data.data.ptr, c_indptr.data.ptr,
         c_indices.data.ptr, buff.data.ptr)
 
-    c = cupyx.scipy.sparse.csr_matrix(
-        (c_data, c_indices, c_indptr), shape=a.shape)
-    c._has_canonical_format = True
+    return cupyx.scipy.sparse.csr_matrix._from_parts(
+        c_data, c_indices, c_indptr, a.shape,
+        has_canonical_format=True)
+
+
+def spgeam(a, b, alpha=1, beta=1):
+    """Sparse matrix addition using the Generic API: C = alpha*A + beta*B.
+
+    Uses ``cusparseSpGEAM`` on cuSPARSE 12.8.1+ (CUDA 13.3+).
+    Falls back to ``_cupy_csrgeam_int64`` for int64 or ``csrgeam2``
+    for int32 when unavailable.
+
+    Args:
+        a (cupyx.scipy.sparse.csr_matrix): Sparse matrix A.
+        b (cupyx.scipy.sparse.csr_matrix): Sparse matrix B.
+        alpha (scalar): Coefficient for A.
+        beta (scalar): Coefficient for B.
+
+    Returns:
+        cupyx.scipy.sparse.csr_matrix: Result matrix C.
+
+    """
+    if not _is_csr_type(a):
+        raise TypeError(f'unsupported type (actual: {type(a)})')
+    if not _is_csr_type(b):
+        raise TypeError(f'unsupported type (actual: {type(b)})')
+    if _needs_cupy_fallback(_numpy.promote_types(a.dtype, b.dtype)):
+        raise TypeError('spgeam supports only float32, float64, complex64 '
+                        'and complex128 data')
+
+    if not check_availability('spgeam'):
+        if a.indices.dtype == _cupy.int64 or b.indices.dtype == _cupy.int64:
+            a, b = _cast_common_type(a, b)
+            return _cupy_csrgeam_int64(a, b, alpha, beta)
+        return csrgeam2(a, b, alpha, beta)
+
+    if not a.has_canonical_format:
+        raise ValueError('expected canonical format for a')
+    if not b.has_canonical_format:
+        raise ValueError('expected canonical format for b')
+    if a.shape != b.shape:
+        raise ValueError('inconsistent shapes')
+
+    idx_dtype = _numpy.result_type(a.indices.dtype, b.indices.dtype)
+    a, b = _cast_common_type(a, b)
+    # cuSPARSE requires uniform index dtype across operands; promote any
+    # int32 input to match the common idx_dtype before SpMatDescr.create.
+    # _cast_common_type only promotes data dtype, not indices.
+    a = _with_indices_dtype(a, idx_dtype)
+    b = _with_indices_dtype(b, idx_dtype)
+    m, n = a.shape
+    handle = _device.get_cusparse_handle()
+
+    # Build an empty C with the right index dtype so SpMatDescr carries it.
+    # ``c_indptr`` is zero-initialized so the tight-buffer invariant
+    # (``data.size == int(indptr[-1])``) holds (0 == 0); spGEAM_nnz
+    # below overwrites it.
+    c_indptr = _cupy.zeros(m + 1, dtype=idx_dtype)
+    c = cupyx.scipy.sparse.csr_matrix._from_parts(
+        _cupy.empty(0, a.dtype), _cupy.empty(0, idx_dtype),
+        c_indptr, (m, n))
+
+    mat_a = SpMatDescriptor.create(a)
+    mat_b = SpMatDescriptor.create(b)
+    mat_c = SpMatDescriptor.create(c)
+
+    alpha_arr = _numpy.array(alpha, dtype=a.dtype)
+    beta_arr = _numpy.array(beta, dtype=b.dtype)
+    cuda_dtype = _dtype.to_cuda_dtype(a.dtype)
+    alg = _cusparse.CUSPARSE_SPGEAM_ALG_DEFAULT
+    op = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
+
+    desc = _cusparse.spGEAM_createDescr()
+    try:
+        # Three-stage Generic API call: size the work buffer, compute
+        # the output nnz and indptr, then fill data/indices.
+        buf_size = _cusparse.spGEAM_bufferSize(
+            handle, op, op,
+            alpha_arr.ctypes.data, mat_a.desc,
+            beta_arr.ctypes.data, mat_b.desc,
+            mat_c.desc, cuda_dtype, alg, desc)
+        buf = _cupy.empty(buf_size, _cupy.int8)
+
+        _cusparse.spGEAM_nnz(
+            handle, op, op,
+            alpha_arr.ctypes.data, mat_a.desc,
+            beta_arr.ctypes.data, mat_b.desc,
+            mat_c.desc, cuda_dtype, alg, desc, buf.data.ptr)
+
+        c_num_rows = _numpy.array(0, dtype='int64')
+        c_num_cols = _numpy.array(0, dtype='int64')
+        c_nnz_arr = _numpy.array(0, dtype='int64')
+        _cusparse.spMatGetSize(mat_c.desc, c_num_rows.ctypes.data,
+                               c_num_cols.ctypes.data, c_nnz_arr.ctypes.data)
+        c_nnz = int(c_nnz_arr)  # synchronize!
+
+        c_indices = _cupy.empty(c_nnz, idx_dtype)
+        c_data = _cupy.empty(c_nnz, a.dtype)
+        _cusparse.csrSetPointers(mat_c.desc, c_indptr.data.ptr,
+                                 c_indices.data.ptr, c_data.data.ptr)
+
+        # Reuses ``buf`` from ``spGEAM_nnz`` above.
+        _cusparse.spGEAM(
+            handle, op, op,
+            alpha_arr.ctypes.data, mat_a.desc,
+            beta_arr.ctypes.data, mat_b.desc,
+            mat_c.desc, cuda_dtype, alg, desc, buf.data.ptr)
+    finally:
+        _cusparse.spGEAM_destroyDescr(desc)
+
+    c = cupyx.scipy.sparse.csr_matrix._from_parts(
+        c_data, c_indices, c_indptr, (m, n),
+        has_canonical_format=True)
     return c
 
 
@@ -610,9 +837,14 @@ def csrgemm(a, b, transa=False, transb=False):
     if not check_availability('csrgemm'):
         raise RuntimeError('csrgemm is not available.')
 
-    assert a.ndim == b.ndim == 2
-    assert a.has_canonical_format
-    assert b.has_canonical_format
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError('expected 2-D matrices')
+    _check_int32_indices(a, 'csrgemm')
+    _check_int32_indices(b, 'csrgemm')
+    if not a.has_canonical_format:
+        raise ValueError('expected canonical format for a')
+    if not b.has_canonical_format:
+        raise ValueError('expected canonical format for b')
     a_shape = a.shape if not transa else a.shape[::-1]
     b_shape = b.shape if not transb else b.shape[::-1]
     if a_shape[1] != b_shape[0]:
@@ -654,10 +886,9 @@ def csrgemm(a, b, transa=False, transb=False):
         c_descr.descriptor, c_data.data.ptr, c_indptr.data.ptr,
         c_indices.data.ptr)
 
-    c = cupyx.scipy.sparse.csr_matrix(
-        (c_data, c_indices, c_indptr), shape=(m, n))
-    c._has_canonical_format = True
-    return c
+    return cupyx.scipy.sparse.csr_matrix._from_parts(
+        c_data, c_indices, c_indptr, (m, n),
+        has_canonical_format=True)
 
 
 def csrgemm2(a, b, d=None, alpha=1, beta=1):
@@ -680,20 +911,28 @@ def csrgemm2(a, b, d=None, alpha=1, beta=1):
     if not check_availability('csrgemm2'):
         raise RuntimeError('csrgemm2 is not available.')
 
-    assert a.ndim == b.ndim == 2
-    if not isinstance(a, cupyx.scipy.sparse.csr_matrix):
-        raise TypeError('unsupported type (actual: {})'.format(type(a)))
-    if not isinstance(b, cupyx.scipy.sparse.csr_matrix):
-        raise TypeError('unsupported type (actual: {})'.format(type(b)))
-    assert a.has_canonical_format
-    assert b.has_canonical_format
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError('expected 2-D matrices')
+    if not _is_csr_type(a):
+        raise TypeError(f'unsupported type (actual: {type(a)})')
+    if not _is_csr_type(b):
+        raise TypeError(f'unsupported type (actual: {type(b)})')
+    _check_int32_indices(a, 'csrgemm2')
+    _check_int32_indices(b, 'csrgemm2')
+    if not a.has_canonical_format:
+        raise ValueError('expected canonical format for a')
+    if not b.has_canonical_format:
+        raise ValueError('expected canonical format for b')
     if a.shape[1] != b.shape[0]:
         raise ValueError('mismatched shape')
     if d is not None:
-        assert d.ndim == 2
-        if not isinstance(d, cupyx.scipy.sparse.csr_matrix):
-            raise TypeError('unsupported type (actual: {})'.format(type(d)))
-        assert d.has_canonical_format
+        if d.ndim != 2:
+            raise ValueError('expected 2-D matrix for d')
+        if not _is_csr_type(d):
+            raise TypeError(f'unsupported type (actual: {type(d)})')
+        _check_int32_indices(d, 'csrgemm2')
+        if not d.has_canonical_format:
+            raise ValueError('expected canonical format for d')
         if a.shape[0] != d.shape[0] or b.shape[1] != d.shape[1]:
             raise ValueError('mismatched shape')
         if _runtime.is_hip and _driver.get_build_version() < 402:
@@ -708,60 +947,67 @@ def csrgemm2(a, b, d=None, alpha=1, beta=1):
     else:
         a, b, d = _cast_common_type(a, b, d)
 
+    # try/finally guarantees the descriptor is destroyed even if a
+    # later cuSPARSE call or allocation raises.
     info = _cusparse.createCsrgemm2Info()
-    alpha = _numpy.array(alpha, a.dtype).ctypes
-    null_ptr = 0
-    if d is None:
-        beta_data = null_ptr
-        d_descr = MatDescriptor.create()
-        d_nnz = 0
-        d_data = null_ptr
-        d_indptr = null_ptr
-        d_indices = null_ptr
-    else:
-        beta = _numpy.array(beta, a.dtype).ctypes
-        beta_data = beta.data
-        d_descr = d._descr
-        d_nnz = d.nnz
-        d_data = d.data.data.ptr
-        d_indptr = d.indptr.data.ptr
-        d_indices = d.indices.data.ptr
+    try:
+        alpha = _numpy.array(alpha, a.dtype).ctypes
+        null_ptr = 0
+        if d is None:
+            beta_data = null_ptr
+            d_descr = MatDescriptor.create()
+            d_nnz = 0
+            d_data = null_ptr
+            d_indptr = null_ptr
+            d_indices = null_ptr
+        else:
+            beta = _numpy.array(beta, a.dtype).ctypes
+            beta_data = beta.data
+            d_descr = d._descr
+            d_nnz = d.nnz
+            d_data = d.data.data.ptr
+            d_indptr = d.indptr.data.ptr
+            d_indices = d.indices.data.ptr
 
-    buff_size = _call_cusparse(
-        'csrgemm2_bufferSizeExt', a.dtype,
-        handle, m, n, k, alpha.data, a._descr.descriptor, a.nnz,
-        a.indptr.data.ptr, a.indices.data.ptr, b._descr.descriptor, b.nnz,
-        b.indptr.data.ptr, b.indices.data.ptr, beta_data, d_descr.descriptor,
-        d_nnz, d_indptr, d_indices, info)
-    buff = _cupy.empty(buff_size, _numpy.int8)
+        buff_size = _call_cusparse(
+            'csrgemm2_bufferSizeExt', a.dtype,
+            handle, m, n, k, alpha.data, a._descr.descriptor, a.nnz,
+            a.indptr.data.ptr, a.indices.data.ptr, b._descr.descriptor,
+            b.nnz, b.indptr.data.ptr, b.indices.data.ptr, beta_data,
+            d_descr.descriptor, d_nnz, d_indptr, d_indices, info)
+        buff = _cupy.empty(buff_size, _numpy.int8)
 
-    c_nnz = _numpy.empty((), 'i')
-    _cusparse.setPointerMode(handle, _cusparse.CUSPARSE_POINTER_MODE_HOST)
+        c_nnz = _numpy.empty((), 'i')
+        _cusparse.setPointerMode(
+            handle, _cusparse.CUSPARSE_POINTER_MODE_HOST)
 
-    c_descr = MatDescriptor.create()
-    c_indptr = _cupy.empty(m + 1, 'i')
-    _cusparse.xcsrgemm2Nnz(
-        handle, m, n, k, a._descr.descriptor, a.nnz, a.indptr.data.ptr,
-        a.indices.data.ptr, b._descr.descriptor, b.nnz, b.indptr.data.ptr,
-        b.indices.data.ptr, d_descr.descriptor, d_nnz, d_indptr, d_indices,
-        c_descr.descriptor, c_indptr.data.ptr, c_nnz.ctypes.data, info,
-        buff.data.ptr)
+        c_descr = MatDescriptor.create()
+        c_indptr = _cupy.empty(m + 1, 'i')
+        _cusparse.xcsrgemm2Nnz(
+            handle, m, n, k, a._descr.descriptor, a.nnz,
+            a.indptr.data.ptr, a.indices.data.ptr, b._descr.descriptor,
+            b.nnz, b.indptr.data.ptr, b.indices.data.ptr,
+            d_descr.descriptor, d_nnz, d_indptr, d_indices,
+            c_descr.descriptor, c_indptr.data.ptr, c_nnz.ctypes.data,
+            info, buff.data.ptr)
 
-    c_indices = _cupy.empty(int(c_nnz), 'i')
-    c_data = _cupy.empty(int(c_nnz), a.dtype)
-    _call_cusparse(
-        'csrgemm2', a.dtype,
-        handle, m, n, k, alpha.data, a._descr.descriptor, a.nnz,
-        a.data.data.ptr, a.indptr.data.ptr, a.indices.data.ptr,
-        b._descr.descriptor, b.nnz, b.data.data.ptr, b.indptr.data.ptr,
-        b.indices.data.ptr, beta_data, d_descr.descriptor, d_nnz, d_data,
-        d_indptr, d_indices, c_descr.descriptor, c_data.data.ptr,
-        c_indptr.data.ptr, c_indices.data.ptr, info, buff.data.ptr)
+        c_indices = _cupy.empty(int(c_nnz), 'i')
+        c_data = _cupy.empty(int(c_nnz), a.dtype)
+        _call_cusparse(
+            'csrgemm2', a.dtype,
+            handle, m, n, k, alpha.data, a._descr.descriptor, a.nnz,
+            a.data.data.ptr, a.indptr.data.ptr, a.indices.data.ptr,
+            b._descr.descriptor, b.nnz, b.data.data.ptr,
+            b.indptr.data.ptr, b.indices.data.ptr, beta_data,
+            d_descr.descriptor, d_nnz, d_data, d_indptr, d_indices,
+            c_descr.descriptor, c_data.data.ptr, c_indptr.data.ptr,
+            c_indices.data.ptr, info, buff.data.ptr)
 
-    c = cupyx.scipy.sparse.csr_matrix(
-        (c_data, c_indices, c_indptr), shape=(m, n))
-    c._has_canonical_format = True
-    _cusparse.destroyCsrgemm2Info(info)
+        c = cupyx.scipy.sparse.csr_matrix._from_parts(
+            c_data, c_indices, c_indptr, (m, n),
+            has_canonical_format=True)
+    finally:
+        _cusparse.destroyCsrgemm2Info(info)
     return c
 
 
@@ -781,11 +1027,13 @@ def csr2dense(x, out=None):
         raise RuntimeError('csr2dense is not available.')
 
     dtype = x.dtype
-    assert dtype.char in 'fdFD'
+    if _needs_cupy_fallback(dtype):
+        raise ValueError('unsupported dtype')
     if out is None:
         out = _cupy.empty(x.shape, dtype=dtype, order='F')
     else:
-        assert out.flags.f_contiguous
+        if not out.flags.f_contiguous:
+            raise ValueError('expected F-contiguous array for out')
 
     handle = _device.get_cusparse_handle()
     _call_cusparse(
@@ -813,11 +1061,13 @@ def csc2dense(x, out=None):
         raise RuntimeError('csc2dense is not available.')
 
     dtype = x.dtype
-    assert dtype.char in 'fdFD'
+    if _needs_cupy_fallback(dtype):
+        raise ValueError('unsupported dtype')
     if out is None:
         out = _cupy.empty(x.shape, dtype=dtype, order='F')
     else:
-        assert out.flags.f_contiguous
+        if not out.flags.f_contiguous:
+            raise ValueError('expected F-contiguous array for out')
 
     handle = _device.get_cusparse_handle()
     _call_cusparse(
@@ -836,15 +1086,27 @@ def csrsort(x):
         x (cupyx.scipy.sparse.csr_matrix): A sparse matrix to sort.
 
     """
-    if not check_availability('csrsort'):
-        raise RuntimeError('csrsort is not available.')
-
     nnz = x.nnz
     if nnz == 0:
         return
-    handle = _device.get_cusparse_handle()
     m, n = x.shape
 
+    if x.indices.dtype == _cupy.int64 or _needs_cupy_fallback(x.dtype):
+        # TODO(eriknw): cuSPARSE--remove when xcsrsort supports int64.  The
+        # data-reorder gather (gthr/Gather) is also float/complex-only, so
+        # non-float data takes this pure-CuPy path too.
+        row = _indptr_to_coo(x.indptr, nnz=nnz)
+        # Canonical order sorts by (row, col); col (x.indices) is the minor
+        # coordinate, so its range is n.
+        order = _argsort_major_minor(row, x.indices, m, n)
+        x.indices[:] = x.indices[order]
+        x.data[:] = x.data[order]
+        x.has_sorted_indices = True
+        return
+
+    if not check_availability('csrsort'):
+        raise RuntimeError('csrsort is not available.')
+    handle = _device.get_cusparse_handle()
     buffer_size = _cusparse.xcsrsort_bufferSizeExt(
         handle, m, n, nnz, x.indptr.data.ptr,
         x.indices.data.ptr)
@@ -874,15 +1136,27 @@ def cscsort(x):
         x (cupyx.scipy.sparse.csc_matrix): A sparse matrix to sort.
 
     """
-    if not check_availability('cscsort'):
-        raise RuntimeError('cscsort is not available.')
-
     nnz = x.nnz
     if nnz == 0:
         return
-    handle = _device.get_cusparse_handle()
     m, n = x.shape
 
+    if x.indices.dtype == _cupy.int64 or _needs_cupy_fallback(x.dtype):
+        # TODO(eriknw): cuSPARSE--remove when xcscsort supports int64.  The
+        # data-reorder gather is also float/complex-only, so non-float data
+        # takes this pure-CuPy path too.
+        col = _indptr_to_coo(x.indptr, nnz=nnz)
+        # Canonical order sorts by (col, row); row (x.indices) is the minor
+        # coordinate, so its range is m.
+        order = _argsort_major_minor(col, x.indices, n, m)
+        x.indices[:] = x.indices[order]
+        x.data[:] = x.data[order]
+        x.has_sorted_indices = True
+        return
+
+    if not check_availability('cscsort'):
+        raise RuntimeError('cscsort is not available.')
+    handle = _device.get_cusparse_handle()
     buffer_size = _cusparse.xcscsort_bufferSizeExt(
         handle, m, n, nnz, x.indptr.data.ptr,
         x.indices.data.ptr)
@@ -913,15 +1187,37 @@ def coosort(x, sort_by='r'):
         sort_by (str): Sort the indices by row ('r', default) or column ('c').
 
     """
-    if not check_availability('coosort'):
-        raise RuntimeError('coosort is not available.')
-
     nnz = x.nnz
     if nnz == 0:
         return
-    handle = _device.get_cusparse_handle()
+    if sort_by == 'r' and x.has_canonical_format:
+        return
     m, n = x.shape
 
+    if x.row.dtype == _cupy.int64 or _needs_cupy_fallback(x.dtype):
+        # TODO(eriknw): cuSPARSE--remove when xcoosort supports int64.  The
+        # cuSPARSE data-reorder gather is float/complex + int32-index only,
+        # so bool/integer/16-bit-float data (and int64 indices) permute the
+        # data in pure CuPy here instead.
+        if sort_by == 'r':
+            # (row, col): minor is col, whose range is n.
+            major, minor, major_count, minor_range = x.row, x.col, m, n
+        elif sort_by == 'c':
+            # (col, row): minor is row, whose range is m.
+            major, minor, major_count, minor_range = x.col, x.row, n, m
+        else:
+            raise ValueError("sort_by must be either 'r' or 'c'")
+        order = _argsort_major_minor(major, minor, major_count, minor_range)
+        x.row[:] = x.row[order]
+        x.col[:] = x.col[order]
+        x.data[:] = x.data[order]
+        if sort_by == 'c':
+            x.has_canonical_format = False
+        return
+
+    if not check_availability('coosort'):
+        raise RuntimeError('coosort is not available.')
+    handle = _device.get_cusparse_handle()
     buffer_size = _cusparse.xcoosort_bufferSizeExt(
         handle, m, n, nnz, x.row.data.ptr, x.col.data.ptr)
     buf = _cupy.empty(buffer_size, 'b')
@@ -939,49 +1235,58 @@ def coosort(x, sort_by='r'):
     else:
         raise ValueError("sort_by must be either 'r' or 'c'")
 
-    if x.dtype.char != '?':
-        if check_availability('gthr'):
-            _call_cusparse(
-                'gthr', x.dtype,
-                handle, nnz, data_orig.data.ptr, x.data.data.ptr,
-                P.data.ptr, _cusparse.CUSPARSE_INDEX_BASE_ZERO)
-        else:
-            desc_x = SpVecDescriptor.create(P, x.data)
-            desc_y = DnVecDescriptor.create(data_orig)
-            _cusparse.gather(handle, desc_y.desc, desc_x.desc)
+    # Only float/complex data reaches here (bool and the other non-'fdFD'
+    # dtypes took the pure-CuPy branch above), so the gather always runs.
+    if check_availability('gthr'):
+        _call_cusparse(
+            'gthr', x.dtype,
+            handle, nnz, data_orig.data.ptr, x.data.data.ptr,
+            P.data.ptr, _cusparse.CUSPARSE_INDEX_BASE_ZERO)
+    else:
+        desc_x = SpVecDescriptor.create(P, x.data)
+        desc_y = DnVecDescriptor.create(data_orig)
+        _cusparse.gather(handle, desc_y.desc, desc_x.desc)
 
-    if sort_by == 'c':  # coo is sorted by row first
-        x._has_canonical_format = False
+    if sort_by == 'c':  # coo canonical order is row-major
+        x.has_canonical_format = False
 
 
 def coo2csr(x):
-    handle = _device.get_cusparse_handle()
-    m = x.shape[0]
+    m = int(x.shape[0])
     nnz = x.nnz
+    idx_dtype = x.row.dtype
     if nnz == 0:
-        indptr = _cupy.zeros(m + 1, 'i')
+        indptr = _cupy.zeros(m + 1, dtype=idx_dtype)
+    elif idx_dtype == _cupy.int64:
+        # TODO(eriknw): cuSPARSE--remove when xcoo2csr supports int64
+        indptr = _build_indptr(x.row, m, idx_dtype)
     else:
-        indptr = _cupy.empty(m + 1, 'i')
+        handle = _device.get_cusparse_handle()
+        indptr = _cupy.empty(m + 1, dtype=idx_dtype)
         _cusparse.xcoo2csr(
             handle, x.row.data.ptr, nnz, m,
             indptr.data.ptr, _cusparse.CUSPARSE_INDEX_BASE_ZERO)
-    return cupyx.scipy.sparse.csr_matrix(
-        (x.data, x.col, indptr), shape=x.shape)
+    return cupyx.scipy.sparse.csr_matrix._from_parts(
+        x.data, x.col, indptr, x.shape)
 
 
 def coo2csc(x):
-    handle = _device.get_cusparse_handle()
-    n = x.shape[1]
+    n = int(x.shape[1])
     nnz = x.nnz
+    idx_dtype = x.col.dtype
     if nnz == 0:
-        indptr = _cupy.zeros(n + 1, 'i')
+        indptr = _cupy.zeros(n + 1, dtype=idx_dtype)
+    elif idx_dtype == _cupy.int64:
+        # TODO(eriknw): cuSPARSE--remove when xcoo2csr supports int64
+        indptr = _build_indptr(x.col, n, idx_dtype)
     else:
-        indptr = _cupy.empty(n + 1, 'i')
+        handle = _device.get_cusparse_handle()
+        indptr = _cupy.empty(n + 1, dtype=idx_dtype)
         _cusparse.xcoo2csr(
             handle, x.col.data.ptr, nnz, n,
             indptr.data.ptr, _cusparse.CUSPARSE_INDEX_BASE_ZERO)
-    return cupyx.scipy.sparse.csc_matrix(
-        (x.data, x.row, indptr), shape=x.shape)
+    return cupyx.scipy.sparse.csc_matrix._from_parts(
+        x.data, x.row, indptr, x.shape)
 
 
 def csr2coo(x, data, indices):
@@ -996,22 +1301,113 @@ def csr2coo(x, data, indices):
         cupyx.scipy.sparse.coo_matrix: A converted matrix.
 
     """
-    if not check_availability('csr2coo'):
-        raise RuntimeError('csr2coo is not available.')
-
-    handle = _device.get_cusparse_handle()
-    m = x.shape[0]
+    m = int(x.shape[0])
     nnz = x.nnz
-    row = _cupy.empty(nnz, 'i')
-    _cusparse.xcsr2coo(
-        handle, x.indptr.data.ptr, nnz, m, row.data.ptr,
-        _cusparse.CUSPARSE_INDEX_BASE_ZERO)
-    # data and indices did not need to be copied already
-    return cupyx.scipy.sparse.coo_matrix(
-        (data, (row, indices)), shape=x.shape)
+    idx_dtype = x.indptr.dtype
+
+    if idx_dtype == _cupy.int64:
+        # TODO(eriknw): cuSPARSE--remove when xcsr2coo supports int64
+        row = _indptr_to_coo(x.indptr, nnz=nnz)
+    else:
+        if not check_availability('csr2coo'):
+            raise RuntimeError('csr2coo is not available.')
+        handle = _device.get_cusparse_handle()
+        row = _cupy.empty(nnz, idx_dtype)
+        _cusparse.xcsr2coo(
+            handle, x.indptr.data.ptr, nnz, m, row.data.ptr,
+            _cusparse.CUSPARSE_INDEX_BASE_ZERO)
+    # Preserve has_canonical_format: a canonical CSR (sorted column
+    # indices within each row, no duplicates) expands to row-major
+    # lexicographic COO order, which is exactly the COO canonical form.
+    # Read the cached flag directly to avoid triggering the lazy GPU
+    # kernel on the source; uncached/False both fall through to False.
+    A = cupyx.scipy.sparse.coo_matrix._from_parts(
+        data, row, indices, x.shape,
+        has_canonical_format=bool(
+            getattr(x, '_has_canonical_format', False)))
+    return A
+
+
+def _needs_cupy_fallback(dtype):
+    """Whether a value dtype needs fallback from the standard cuSPARSE paths.
+
+    The native paths guarded here accept float32/float64/complex64/complex128.
+    """
+    return _numpy.dtype(dtype).char not in 'fdFD'
+
+
+def _transpose_needs_cupy(x):
+    """Whether a CSR<->CSC transpose must use the pure-CuPy fallback.
+
+    cuSPARSE's ``Csr2cscEx2`` (and legacy ``csr2csc``) support only
+    float/complex data with int32 indices, so both int64 indices and a
+    non-float (e.g. ``bool`` or integer) data dtype must route through the
+    dtype-agnostic :func:`_cupy_transpose_compressed`.
+    """
+    return x.indices.dtype == _cupy.int64 or _needs_cupy_fallback(x.dtype)
+
+
+def _cupy_transpose_compressed(x, output_cls, out_dim):
+    """Pure-CuPy CSR<->CSC transpose (int64 indices or non-float data).
+
+    Uses ``_build_indptr`` plus a single composite-key radix argsort and is
+    dtype-agnostic (it only gathers/reorders the data, never operating on
+    the value dtype).  It is the fallback whenever cuSPARSE's float-only,
+    int32-only ``Csr2cscEx2`` cannot be used: no Generic API CSR<->CSC
+    transpose accepts 64-bit indices (newer sparse Generic APIs such as
+    SpGEAM are addition, not transpose), and cuSPARSE has no bool support
+    at all.  For int64 this runs a few times slower than the int32
+    ``cusparseCsr2cscEx2`` path.
+
+    Args:
+        x: Input compressed sparse matrix.
+        output_cls: Output class (csc_matrix or csr_matrix).
+        out_dim: Size of the output's major axis (n for CSC, m for CSR).
+    """
+    # TODO(eriknw): cuSPARSE--remove when a Generic API CSR<->CSC
+    # function ships.
+    nnz = x.nnz
+    idx_dtype = x.indices.dtype
+
+    if nnz == 0:
+        return output_cls._from_parts(
+            _cupy.empty(0, x.dtype),
+            _cupy.empty(0, idx_dtype),
+            _cupy.zeros(out_dim + 1, idx_dtype),
+            x.shape,
+            has_sorted_indices=True)
+
+    out_indptr = _build_indptr(x.indices, out_dim, idx_dtype)
+    expanded = _indptr_to_coo(x.indptr, nnz=x.nnz)
+
+    # Canonical order sorts by (output major, output minor): x.indices is the
+    # output major and ``expanded`` (the input's major per entry) is the
+    # output minor, so the input's major count is the output's minor range.
+    in_major = x.indptr.size - 1
+    order = _argsort_major_minor(x.indices, expanded, out_dim, in_major)
+
+    # Propagate has_canonical_format only when known True: a canonical
+    # input transposes to a canonical output (the sort guarantees ordering;
+    # output has duplicates iff input did).  False/None are not
+    # propagated -- the sort may make a non-canonical input canonical
+    # in the output, so we let the lazy getter recompute.  Read the
+    # private attr to avoid triggering ``x``'s lazy kernel ourselves.
+    canonical = getattr(x, '_has_canonical_format', None)
+    return output_cls._from_parts(
+        x.data[order], expanded[order], out_indptr, x.shape,
+        has_canonical_format=True if canonical else None,
+        has_sorted_indices=True)
 
 
 def csr2csc(x):
+    if _transpose_needs_cupy(x):
+        # TODO(eriknw): cuSPARSE--int64 indices need a Generic API
+        # CSR<->CSC function (absent as of CUDA 13.2 / dev); non-float
+        # (bool) data has no cuSPARSE support at all.  Both use the
+        # dtype-agnostic pure-CuPy fallback.
+        return _cupy_transpose_compressed(
+            x, cupyx.scipy.sparse.csc_matrix, int(x.shape[1]))
+
     if not check_availability('csr2csc'):
         raise RuntimeError('csr2csc is not available.')
 
@@ -1031,11 +1427,16 @@ def csr2csc(x):
             data.data.ptr, indices.data.ptr, indptr.data.ptr,
             _cusparse.CUSPARSE_ACTION_NUMERIC,
             _cusparse.CUSPARSE_INDEX_BASE_ZERO)
-    return cupyx.scipy.sparse.csc_matrix(
-        (data, indices, indptr), shape=x.shape)
+    return cupyx.scipy.sparse.csc_matrix._from_parts(
+        data, indices, indptr, x.shape)
 
 
 def csr2cscEx2(x):
+    if _transpose_needs_cupy(x):
+        # TODO(eriknw): cuSPARSE--see csr2csc above (int64 / bool gap)
+        return _cupy_transpose_compressed(
+            x, cupyx.scipy.sparse.csc_matrix, int(x.shape[1]))
+
     if not check_availability('csr2cscEx2'):
         raise RuntimeError('csr2cscEx2 is not available.')
 
@@ -1061,8 +1462,8 @@ def csr2cscEx2(x):
             handle, m, n, nnz, x.data.data.ptr, x.indptr.data.ptr,
             x.indices.data.ptr, data.data.ptr, indptr.data.ptr,
             indices.data.ptr, x_dtype, action, ibase, algo, buffer.data.ptr)
-    return cupyx.scipy.sparse.csc_matrix(
-        (data, indices, indptr), shape=x.shape)
+    return cupyx.scipy.sparse.csc_matrix._from_parts(
+        data, indices, indptr, x.shape)
 
 
 def csc2coo(x, data, indices):
@@ -1077,21 +1478,33 @@ def csc2coo(x, data, indices):
         cupyx.scipy.sparse.coo_matrix: A converted matrix.
 
     """
-    handle = _device.get_cusparse_handle()
-    n = x.shape[1]
+    n = int(x.shape[1])
     nnz = x.nnz
-    col = _cupy.empty(nnz, 'i')
-    _cusparse.xcsr2coo(
-        handle, x.indptr.data.ptr, nnz, n, col.data.ptr,
-        _cusparse.CUSPARSE_INDEX_BASE_ZERO)
-    # data and indices did not need to be copied already
-    return cupyx.scipy.sparse.coo_matrix(
-        (data, (indices, col)), shape=x.shape)
+    idx_dtype = x.indptr.dtype
+
+    if idx_dtype == _cupy.int64:
+        # TODO(eriknw): cuSPARSE--remove when xcsr2coo supports int64
+        col = _indptr_to_coo(x.indptr, nnz=nnz)
+    else:
+        handle = _device.get_cusparse_handle()
+        col = _cupy.empty(nnz, idx_dtype)
+        _cusparse.xcsr2coo(
+            handle, x.indptr.data.ptr, nnz, n, col.data.ptr,
+            _cusparse.CUSPARSE_INDEX_BASE_ZERO)
+    A = cupyx.scipy.sparse.coo_matrix._from_parts(
+        data, indices, col, x.shape)
+    A.has_canonical_format = False
+    return A
 
 
 def csc2csr(x):
+    if _transpose_needs_cupy(x):
+        # TODO(eriknw): cuSPARSE--see csr2csc above (int64 / bool gap)
+        return _cupy_transpose_compressed(
+            x, cupyx.scipy.sparse.csr_matrix, int(x.shape[0]))
+
     if not check_availability('csc2csr'):
-        raise RuntimeError('csr2csc is not available.')
+        raise RuntimeError('csc2csr is not available.')
 
     handle = _device.get_cusparse_handle()
     m, n = x.shape
@@ -1109,11 +1522,16 @@ def csc2csr(x):
             data.data.ptr, indices.data.ptr, indptr.data.ptr,
             _cusparse.CUSPARSE_ACTION_NUMERIC,
             _cusparse.CUSPARSE_INDEX_BASE_ZERO)
-    return cupyx.scipy.sparse.csr_matrix(
-        (data, indices, indptr), shape=x.shape)
+    return cupyx.scipy.sparse.csr_matrix._from_parts(
+        data, indices, indptr, x.shape)
 
 
 def csc2csrEx2(x):
+    if _transpose_needs_cupy(x):
+        # TODO(eriknw): cuSPARSE--see csr2csc above (int64 / bool gap)
+        return _cupy_transpose_compressed(
+            x, cupyx.scipy.sparse.csr_matrix, int(x.shape[0]))
+
     if not check_availability('csc2csrEx2'):
         raise RuntimeError('csc2csrEx2 is not available.')
 
@@ -1139,8 +1557,8 @@ def csc2csrEx2(x):
             handle, n, m, nnz, x.data.data.ptr, x.indptr.data.ptr,
             x.indices.data.ptr, data.data.ptr, indptr.data.ptr,
             indices.data.ptr, x_dtype, action, ibase, algo, buffer.data.ptr)
-    return cupyx.scipy.sparse.csr_matrix(
-        (data, indices, indptr), shape=x.shape)
+    return cupyx.scipy.sparse.csr_matrix._from_parts(
+        data, indices, indptr, x.shape)
 
 
 def dense2csc(x):
@@ -1156,7 +1574,8 @@ def dense2csc(x):
     if not check_availability('dense2csc'):
         raise RuntimeError('dense2csc is not available.')
 
-    assert x.ndim == 2
+    if x.ndim != 2:
+        raise ValueError('expected 2-D matrix')
     x = _cupy.asfortranarray(x)
     nnz = _numpy.empty((), dtype='i')
     handle = _device.get_cusparse_handle()
@@ -1179,10 +1598,9 @@ def dense2csc(x):
         handle, m, n, descr.descriptor,
         x.data.ptr, m, nnz_per_col.data.ptr,
         data.data.ptr, indices.data.ptr, indptr.data.ptr)
-    # Note that a descriptor is recreated
-    csc = cupyx.scipy.sparse.csc_matrix((data, indices, indptr), shape=x.shape)
-    csc._has_canonical_format = True
-    return csc
+    return cupyx.scipy.sparse.csc_matrix._from_parts(
+        data, indices, indptr, x.shape,
+        has_canonical_format=True)
 
 
 def dense2csr(x):
@@ -1198,7 +1616,8 @@ def dense2csr(x):
     if not check_availability('dense2csr'):
         raise RuntimeError('dense2csr is not available.')
 
-    assert x.ndim == 2
+    if x.ndim != 2:
+        raise ValueError('expected 2-D matrix')
     x = _cupy.asfortranarray(x)
     nnz = _numpy.empty((), dtype='i')
     handle = _device.get_cusparse_handle()
@@ -1225,17 +1644,17 @@ def dense2csr(x):
         handle, m, n, descr.descriptor,
         x.data.ptr, m, nnz_per_row.data.ptr,
         data.data.ptr, indptr.data.ptr, indices.data.ptr)
-    # Note that a descriptor is recreated
-    csr = cupyx.scipy.sparse.csr_matrix((data, indices, indptr), shape=x.shape)
-    csr._has_canonical_format = True
-    return csr
+    return cupyx.scipy.sparse.csr_matrix._from_parts(
+        data, indices, indptr, x.shape,
+        has_canonical_format=True)
 
 
 def csr2csr_compress(x, tol):
     if not check_availability('csr2csr_compress'):
         raise RuntimeError('csr2csr_compress is not available.')
 
-    assert x.dtype.char in 'fdFD'
+    if _needs_cupy_fallback(x.dtype):
+        raise ValueError('unsupported dtype')
 
     handle = _device.get_cusparse_handle()
     m, n = x.shape
@@ -1255,8 +1674,8 @@ def csr2csr_compress(x, tol):
         x.nnz, nnz_per_row.data.ptr, data.data.ptr, indices.data.ptr,
         indptr.data.ptr, tol)
 
-    return cupyx.scipy.sparse.csr_matrix(
-        (data, indices, indptr), shape=x.shape)
+    return cupyx.scipy.sparse.csr_matrix._from_parts(
+        data, indices, indptr, x.shape)
 
 
 def _dtype_to_IndexType(dtype):
@@ -1296,7 +1715,8 @@ class SpMatDescriptor(BaseDescriptor):
 
     @classmethod
     def create(cls, a):
-        assert cupyx.scipy.sparse.issparse(a)
+        if not cupyx.scipy.sparse.issparse(a):
+            raise TypeError('expected sparse matrix')
         rows, cols = a.shape
         idx_base = _cusparse.CUSPARSE_INDEX_BASE_ZERO
         cuda_dtype = _dtype.to_cuda_dtype(a.dtype)
@@ -1306,23 +1726,30 @@ class SpMatDescriptor(BaseDescriptor):
                 a.data.data.ptr, _dtype_to_IndexType(a.indptr.dtype),
                 _dtype_to_IndexType(a.indices.dtype), idx_base, cuda_dtype)
             get = _cusparse.csrGet
+            # Keep backing arrays alive, e.g. sum_duplicates() would
+            # replace them.
+            owning_arrs = (a.data, a.indices, a.indptr)
         elif a.format == 'coo':
             desc = _cusparse.createCoo(
                 rows, cols, a.nnz, a.row.data.ptr, a.col.data.ptr,
                 a.data.data.ptr, _dtype_to_IndexType(a.row.dtype),
                 idx_base, cuda_dtype)
             get = _cusparse.cooGet
+            owning_arrs = (a.data, a.row, a.col)
         elif a.format == 'csc':
             desc = _cusparse.createCsc(
                 rows, cols, a.nnz, a.indptr.data.ptr, a.indices.data.ptr,
                 a.data.data.ptr, _dtype_to_IndexType(a.indptr.dtype),
                 _dtype_to_IndexType(a.indices.dtype), idx_base, cuda_dtype)
             get = None
+            owning_arrs = (a.data, a.indices, a.indptr)
         else:
             raise ValueError('csr, csc and coo format are supported '
                              '(actual: {}).'.format(a.format))
         destroy = _cusparse.destroySpMat
-        return SpMatDescriptor(desc, get, destroy)
+        descriptor = SpMatDescriptor(desc, get, destroy)
+        descriptor._owning_arrs = owning_arrs
+        return descriptor
 
     def set_attribute(self, attribute, data):
         _cusparse.spMatSetAttribute(self.desc, attribute, data)
@@ -1358,8 +1785,10 @@ class DnMatDescriptor(BaseDescriptor):
 
     @classmethod
     def create(cls, a):
-        assert a.ndim == 2
-        assert a.flags.f_contiguous
+        if a.ndim != 2:
+            raise ValueError('expected 2-D matrix')
+        if not a.flags.f_contiguous:
+            raise ValueError('expected F-contiguous array')
         rows, cols = a.shape
         ld = rows
         cuda_dtype = _dtype.to_cuda_dtype(a.dtype)
@@ -1392,20 +1821,20 @@ def spmv(a, x, y=None, alpha=1, beta=0, transa=False):
     if not check_availability('spmv'):
         raise RuntimeError('spmv is not available.')
 
-    if isinstance(a, cupyx.scipy.sparse.csc_matrix):
+    if _is_csc_type(a):
         aT = a.T
-        if not isinstance(aT, cupyx.scipy.sparse.csr_matrix):
+        if not _is_csr_type(aT):
             msg = 'aT must be csr_matrix (actual: {})'.format(type(aT))
             raise TypeError(msg)
         a = aT
         transa = not transa
-    if not isinstance(a, (cupyx.scipy.sparse.csr_matrix,
-                          cupyx.scipy.sparse.coo_matrix)):
-        raise TypeError('unsupported type (actual: {})'.format(type(a)))
+    if not _is_csr_or_coo_type(a):
+        raise TypeError(f'unsupported type (actual: {type(a)})')
     a_shape = a.shape if not transa else a.shape[::-1]
     if a_shape[1] != len(x):
         raise ValueError('dimension mismatch')
-    assert a.has_canonical_format
+    if not a.has_canonical_format:
+        raise ValueError('expected canonical format')
 
     m, n = a_shape
     a, x, y = _cast_common_type(a, x, y)
@@ -1466,25 +1895,28 @@ def spmm(a, b, c=None, alpha=1, beta=0, transa=False, transb=False):
     if not check_availability('spmm'):
         raise RuntimeError('spmm is not available.')
 
-    assert a.ndim == b.ndim == 2
-    assert b.flags.f_contiguous
-    assert c is None or c.flags.f_contiguous
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError('expected 2-D matrices')
+    if not b.flags.f_contiguous:
+        raise ValueError('expected F-contiguous array for b')
+    if c is not None and not c.flags.f_contiguous:
+        raise ValueError('expected F-contiguous array for c')
 
-    if isinstance(a, cupyx.scipy.sparse.csc_matrix):
+    if _is_csc_type(a):
         aT = a.T
-        if not isinstance(aT, cupyx.scipy.sparse.csr_matrix):
+        if not _is_csr_type(aT):
             msg = 'aT must be csr_matrix (actual: {})'.format(type(aT))
             raise TypeError(msg)
         a = aT
         transa = not transa
-    if not isinstance(a, (cupyx.scipy.sparse.csr_matrix,
-                          cupyx.scipy.sparse.coo_matrix)):
-        raise TypeError('unsupported type (actual: {})'.format(type(a)))
+    if not _is_csr_or_coo_type(a):
+        raise TypeError(f'unsupported type (actual: {type(a)})')
     a_shape = a.shape if not transa else a.shape[::-1]
     b_shape = b.shape if not transb else b.shape[::-1]
     if a_shape[1] != b_shape[0]:
         raise ValueError('dimension mismatch')
-    assert a.has_canonical_format
+    if not a.has_canonical_format:
+        raise ValueError('expected canonical format for a')
 
     m, k = a_shape
     _, n = b_shape
@@ -1566,8 +1998,8 @@ def csrsm2(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False,
     if not check_availability('csrsm2'):
         raise RuntimeError('csrsm2 is not available.')
 
-    if not (cupyx.scipy.sparse.isspmatrix_csr(a) or
-            cupyx.scipy.sparse.isspmatrix_csc(a)):
+    if not (cupyx.scipy.sparse.issparse(a)
+            and a.format in ('csr', 'csc')):
         raise ValueError('a must be CSR or CSC sparse matrix')
     if not isinstance(b, _cupy.ndarray):
         raise ValueError('b must be cupy.ndarray')
@@ -1577,6 +2009,7 @@ def csrsm2(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False,
         raise ValueError('invalid shape')
     if a.dtype != b.dtype:
         raise TypeError('dtype mismatch')
+    _check_int32_indices(a, 'csrsm2')
 
     if lower is True:
         fill_mode = _cusparse.CUSPARSE_FILL_MODE_LOWER
@@ -1633,12 +2066,13 @@ def csrsm2(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False,
     else:
         raise ValueError('Unknown transa (actual: {})'.format(transa))
 
-    if cupyx.scipy.sparse.isspmatrix_csc(a):
+    if _is_csc_type(a):
         if transa == _cusparse.CUSPARSE_OPERATION_CONJUGATE_TRANSPOSE:
             raise ValueError('If matrix is CSC format and complex dtype,'
                              'transa must not be \'H\'')
         a = a.T
-        assert cupyx.scipy.sparse.isspmatrix_csr(a)
+        if not _is_csr_type(a):
+            raise TypeError('expected CSR matrix after transpose')
         transa = 1 - transa
         fill_mode = 1 - fill_mode
 
@@ -1660,24 +2094,31 @@ def csrsm2(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False,
     a_desc.set_mat_index_base(_cusparse.CUSPARSE_INDEX_BASE_ZERO)
     a_desc.set_mat_fill_mode(fill_mode)
     a_desc.set_mat_diag_type(diag_type)
+    # try/finally guarantees the descriptor is destroyed even if a
+    # later cuSPARSE call or allocation raises.
     info = _cusparse.createCsrsm2Info()
-    ws_size = helper(handle, algo, transa, transb, m, nrhs, a.nnz,
-                     alpha.ctypes.data, a_desc.descriptor, a.data.data.ptr,
-                     a.indptr.data.ptr, a.indices.data.ptr, b.data.ptr, ldb,
-                     info, policy)
-    ws = _cupy.empty((ws_size,), dtype=_numpy.int8)
+    try:
+        ws_size = helper(handle, algo, transa, transb, m, nrhs, a.nnz,
+                         alpha.ctypes.data, a_desc.descriptor,
+                         a.data.data.ptr, a.indptr.data.ptr,
+                         a.indices.data.ptr, b.data.ptr, ldb, info,
+                         policy)
+        ws = _cupy.empty((ws_size,), dtype=_numpy.int8)
 
-    analysis(handle, algo, transa, transb, m, nrhs, a.nnz, alpha.ctypes.data,
-             a_desc.descriptor, a.data.data.ptr, a.indptr.data.ptr,
-             a.indices.data.ptr, b.data.ptr, ldb, info, policy, ws.data.ptr)
+        analysis(handle, algo, transa, transb, m, nrhs, a.nnz,
+                 alpha.ctypes.data, a_desc.descriptor, a.data.data.ptr,
+                 a.indptr.data.ptr, a.indices.data.ptr, b.data.ptr, ldb,
+                 info, policy, ws.data.ptr)
 
-    solve(handle, algo, transa, transb, m, nrhs, a.nnz, alpha.ctypes.data,
-          a_desc.descriptor, a.data.data.ptr, a.indptr.data.ptr,
-          a.indices.data.ptr, b.data.ptr, ldb, info, policy, ws.data.ptr)
+        solve(handle, algo, transa, transb, m, nrhs, a.nnz,
+              alpha.ctypes.data, a_desc.descriptor, a.data.data.ptr,
+              a.indptr.data.ptr, a.indices.data.ptr, b.data.ptr, ldb,
+              info, policy, ws.data.ptr)
 
-    # without sync we'd get either segfault or cuda context error
-    _stream.get_current_stream().synchronize()
-    _cusparse.destroyCsrsm2Info(info)
+        # without sync we'd get either segfault or cuda context error
+        _stream.get_current_stream().synchronize()
+    finally:
+        _cusparse.destroyCsrsm2Info(info)
 
 
 def csrilu02(a, level_info=False):
@@ -1696,10 +2137,11 @@ def csrilu02(a, level_info=False):
     if not check_availability('csrilu02'):
         raise RuntimeError('csrilu02 is not available.')
 
-    if not cupyx.scipy.sparse.isspmatrix_csr(a):
+    if not _is_csr_type(a):
         raise TypeError('a must be CSR sparse matrix')
     if a.shape[0] != a.shape[1]:
         raise ValueError('invalid shape (a.shape: {})'.format(a.shape))
+    _check_int32_indices(a, 'csrilu02')
 
     if level_info is False:
         policy = _cusparse.CUSPARSE_SOLVE_POLICY_NO_LEVEL
@@ -1730,25 +2172,32 @@ def csrilu02(a, level_info=False):
     desc = MatDescriptor.create()
     desc.set_mat_type(_cusparse.CUSPARSE_MATRIX_TYPE_GENERAL)
     desc.set_mat_index_base(_cusparse.CUSPARSE_INDEX_BASE_ZERO)
+    # try/finally guarantees the descriptor is destroyed even on
+    # the zero-pivot raises below.
     info = _cusparse.createCsrilu02Info()
-    ws_size = helper(handle, m, nnz, desc.descriptor, a.data.data.ptr,
-                     a.indptr.data.ptr, a.indices.data.ptr, info)
-    ws = _cupy.empty((ws_size,), dtype=_numpy.int8)
-    position = _numpy.empty((1,), dtype=_numpy.int32)
-
-    analysis(handle, m, nnz, desc.descriptor, a.data.data.ptr,
-             a.indptr.data.ptr, a.indices.data.ptr, info, policy, ws.data.ptr)
     try:
-        check(handle, info, position.ctypes.data)
-    except Exception:
-        raise ValueError('a({0},{0}) is missing'.format(position[0]))
+        ws_size = helper(handle, m, nnz, desc.descriptor, a.data.data.ptr,
+                         a.indptr.data.ptr, a.indices.data.ptr, info)
+        ws = _cupy.empty((ws_size,), dtype=_numpy.int8)
+        position = _numpy.empty((1,), dtype=_numpy.int32)
 
-    solve(handle, m, nnz, desc.descriptor, a.data.data.ptr,
-          a.indptr.data.ptr, a.indices.data.ptr, info, policy, ws.data.ptr)
-    try:
-        check(handle, info, position.ctypes.data)
-    except Exception:
-        raise ValueError('u({0},{0}) is zero'.format(position[0]))
+        analysis(handle, m, nnz, desc.descriptor, a.data.data.ptr,
+                 a.indptr.data.ptr, a.indices.data.ptr, info, policy,
+                 ws.data.ptr)
+        try:
+            check(handle, info, position.ctypes.data)
+        except Exception:
+            raise ValueError('a({0},{0}) is missing'.format(position[0]))
+
+        solve(handle, m, nnz, desc.descriptor, a.data.data.ptr,
+              a.indptr.data.ptr, a.indices.data.ptr, info, policy,
+              ws.data.ptr)
+        try:
+            check(handle, info, position.ctypes.data)
+        except Exception:
+            raise ValueError('u({0},{0}) is zero'.format(position[0]))
+    finally:
+        _cusparse.destroyCsrilu02Info(info)
 
 
 def denseToSparse(x, format='csr'):
@@ -1766,8 +2215,10 @@ def denseToSparse(x, format='csr'):
     if not check_availability('denseToSparse'):
         raise RuntimeError('denseToSparse is not available.')
 
-    assert x.ndim == 2
-    assert x.dtype.char in 'fdFD'
+    if x.ndim != 2:
+        raise ValueError('expected 2-D matrix')
+    if _needs_cupy_fallback(x.dtype):
+        raise ValueError('unsupported dtype')
     x = _cupy.asfortranarray(x)
     desc_x = DnMatDescriptor.create(x)
     if format == 'csr':
@@ -1800,14 +2251,14 @@ def denseToSparse(x, format='csr'):
         indptr = y.indptr
         indices = _cupy.empty(nnz, 'i')
         data = _cupy.empty(nnz, x.dtype)
-        y = cupyx.scipy.sparse.csr_matrix((data, indices, indptr),
-                                          shape=x.shape)
+        y = cupyx.scipy.sparse.csr_matrix._from_parts(
+            data, indices, indptr, x.shape)
     elif format == 'csc':
         indptr = y.indptr
         indices = _cupy.empty(nnz, 'i')
         data = _cupy.empty(nnz, x.dtype)
-        y = cupyx.scipy.sparse.csc_matrix((data, indices, indptr),
-                                          shape=x.shape)
+        y = cupyx.scipy.sparse.csc_matrix._from_parts(
+            data, indices, indptr, x.shape)
     elif format == 'coo':
         row = _cupy.zeros(nnz, 'i')
         col = _cupy.zeros(nnz, 'i')
@@ -1819,7 +2270,12 @@ def denseToSparse(x, format='csr'):
     desc_y = SpMatDescriptor.create(y)
     _cusparse.denseToSparse_convert(handle, desc_x.desc,
                                     desc_y.desc, algo, buff.data.ptr)
-    y._has_canonical_format = True
+    # COO uses ``has_canonical_format`` (no leading underscore) as its
+    # plain attribute -- writing ``_has_canonical_format`` would set a
+    # different attribute and the result would not be marked canonical.
+    # CSR/CSC have a property and the public name dispatches to the
+    # setter, which also propagates ``_has_sorted_indices = True``.
+    y.has_canonical_format = True
     return y
 
 
@@ -1839,12 +2295,15 @@ def sparseToDense(x, out=None):
         raise RuntimeError('sparseToDense is not available.')
 
     dtype = x.dtype
-    assert dtype.char in 'fdFD'
+    if _needs_cupy_fallback(dtype):
+        raise ValueError('unsupported dtype')
     if out is None:
         out = _cupy.zeros(x.shape, dtype=dtype, order='F')
     else:
-        assert out.flags.f_contiguous
-        assert out.dtype == dtype
+        if not out.flags.f_contiguous:
+            raise ValueError('expected F-contiguous array for out')
+        if out.dtype != dtype:
+            raise ValueError('out dtype mismatch')
 
     desc_x = SpMatDescriptor.create(x)
     desc_out = DnMatDescriptor.create(out)
@@ -1861,6 +2320,243 @@ def sparseToDense(x, out=None):
                             desc_out.desc, algo, buff.data.ptr)
 
     return out
+
+
+class SpSMDescriptor(BaseDescriptor):
+
+    @classmethod
+    def create(cls):
+        desc = _cusparse.spSM_createDescr()
+        return SpSMDescriptor(desc, None, _cusparse.spSM_destroyDescr)
+
+
+class _SpSM:
+    """Sparse triangular solver with reusable analysis (cusparseSpSM).
+
+    Solves ``op(a) * x = alpha * op(b)`` for ``x``, where ``a`` is a sparse
+    triangular matrix. The cusparseSpSM analysis phase depends only on
+    ``a``, the operations, and the shape/layout of ``b`` -- not on the
+    values of ``b`` -- and typically dominates the cost of a one-shot
+    solve. This class runs the analysis at the first solve, and again only
+    when the shape/layout of ``b`` changes, so that repeated solves against
+    the same matrix pay for it once (see #8580).
+
+    Args:
+        a (cupyx.scipy.sparse.csr_matrix, cupyx.scipy.sparse.csc_matrix or
+            cupyx.scipy.sparse.coo_matrix): Sparse matrix with dimension
+            ``(M, M)``. Must not be modified (values or sparsity) while
+            this object is in use.
+        lower (bool):
+            True: ``a`` is lower triangle matrix.
+            False: ``a`` is upper triangle matrix.
+        unit_diag (bool):
+            True: diagonal part of ``a`` has unit elements.
+            False: diagonal part of ``a`` has non-unit elements.
+        transa (bool or str): True, False, 'N', 'T' or 'H'.
+            'N' or False: op(a) == ``a``.
+            'T' or True: op(a) == ``a.T``.
+            'H': op(a) == ``a.conj().T``.
+    """
+
+    def __init__(self, a, lower=True, unit_diag=False, transa=False):
+        if not check_availability('spsm'):
+            raise RuntimeError('spsm is not available.')
+
+        # Canonicalise transa
+        if transa is False:
+            transa = 'N'
+        elif transa is True:
+            transa = 'T'
+        elif transa not in 'NTH':
+            raise ValueError(f'Unknown transa (actual: {transa})')
+
+        # Check A's type and sparse format
+        if _is_csr_type(a):
+            pass
+        elif _is_csc_type(a):
+            if transa == 'N':
+                a = a.T
+                transa = 'T'
+            elif transa == 'T':
+                a = a.T
+                transa = 'N'
+            elif transa == 'H':
+                a = a.conj().T
+                transa = 'N'
+            lower = not lower
+        elif cupyx.scipy.sparse.issparse(a) and a.format == 'coo':
+            pass
+        else:
+            raise ValueError('a must be CSR, CSC or COO sparse matrix')
+        if not a.has_canonical_format:
+            raise ValueError('expected canonical format for a')
+        if a.shape[0] != a.shape[1]:
+            raise ValueError('mismatched shape')
+
+        # Check dtype
+        dtype = a.dtype
+        if _needs_cupy_fallback(dtype):
+            raise TypeError('Invalid dtype (actual: {})'.format(dtype))
+
+        # Prepare fill mode
+        if lower is True:
+            fill_mode = _cusparse.CUSPARSE_FILL_MODE_LOWER
+        elif lower is False:
+            fill_mode = _cusparse.CUSPARSE_FILL_MODE_UPPER
+        else:
+            raise ValueError('Unknown lower (actual: {})'.format(lower))
+
+        # Prepare diag type
+        if unit_diag is False:
+            diag_type = _cusparse.CUSPARSE_DIAG_TYPE_NON_UNIT
+        elif unit_diag is True:
+            diag_type = _cusparse.CUSPARSE_DIAG_TYPE_UNIT
+        else:
+            raise ValueError('Unknown unit_diag (actual: {})'.format(
+                unit_diag))
+
+        # Prepare op_a
+        if transa == 'N':
+            op_a = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
+        elif transa == 'T':
+            op_a = _cusparse.CUSPARSE_OPERATION_TRANSPOSE
+        else:  # transa == 'H'
+            if dtype.char in 'fd':
+                op_a = _cusparse.CUSPARSE_OPERATION_TRANSPOSE
+            else:
+                op_a = _cusparse.CUSPARSE_OPERATION_CONJUGATE_TRANSPOSE
+
+        # Keep a reference to ``a`` (including any CSC->CSR view created
+        # above): the cuSPARSE descriptor stores raw device pointers.
+        self._a = a
+        self._dtype = dtype
+        self._op_a = op_a
+        self._mat_a = SpMatDescriptor.create(a)
+
+        # Specify Lower|Upper fill mode
+        self._mat_a.set_attribute(_cusparse.CUSPARSE_SPMAT_FILL_MODE,
+                                  fill_mode)
+
+        # Specify Unit|Non-Unit diagonal type
+        self._mat_a.set_attribute(_cusparse.CUSPARSE_SPMAT_DIAG_TYPE,
+                                  diag_type)
+
+        # Analysis state, built at the first solve and rebuilt only when
+        # the shape/layout of ``b`` changes.
+        self._key = None
+        self._spsm_descr = None
+        self._buff = None
+        self._mat_b = None
+        self._mat_c = None
+
+    def solve(self, b, alpha=1.0):
+        """Solves the system for one or several right-hand sides.
+
+        Args:
+            b (cupy.ndarray): Dense matrix with dimension ``(M)`` or
+                ``(M, K)``.
+            alpha (float or complex): Coefficient. Taken per solve rather
+                than per object: cuSPARSE only needs it to scale the
+                right-hand side, and the analysis does not depend on it.
+
+        Returns:
+            cupy.ndarray: Solution ``x`` (F-contiguous for a matrix ``b``).
+        """
+        # Check B's ndim
+        if b.ndim == 1:
+            is_b_vector = True
+            b = b.reshape(-1, 1)
+        elif b.ndim == 2:
+            is_b_vector = False
+        else:
+            raise ValueError('b.ndim must be 1 or 2')
+
+        # Check shapes ('a' is square: checked in __init__)
+        a = self._a
+        if a.shape[0] != b.shape[0]:
+            raise ValueError('mismatched shape')
+
+        # Check dtypes
+        if self._dtype != b.dtype:
+            raise TypeError('dtype mismatch')
+
+        # Prepare op_b
+        if b._f_contiguous:
+            op_b = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
+        elif b._c_contiguous:
+            if not _runtime.is_hip and b.shape[1] > 1 and getVersion() < 12200:
+                # cuSPARSE < 12.2.0 stages an internal row-major copy of C in
+                # the workspace when B is transposed relative to C, and reads
+                # it before writing, propagating stale NaNs from the workspace.
+                b = _cupy.asfortranarray(b)
+                op_b = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
+            else:
+                b = b.T
+                op_b = _cusparse.CUSPARSE_OPERATION_TRANSPOSE
+        else:
+            raise ValueError('b must be F-contiguous or C-contiguous.')
+
+        # Allocate space for matrix C. Note that it is known cusparseSpSM
+        # requires the output matrix zero initialized.
+        m, _ = a.shape
+        if op_b == _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE:
+            _, n = b.shape
+        else:
+            n, _ = b.shape
+        c_shape = m, n
+        c = _cupy.zeros(c_shape, dtype=self._dtype, order='f')
+
+        handle = _device.get_cusparse_handle()
+        cuda_dtype = _dtype.to_cuda_dtype(self._dtype)
+        algo = _cusparse.CUSPARSE_SPSM_ALG_DEFAULT
+        # Held in a local until the solve returns: the pointer is read by
+        # cuSPARSE, so it must outlive the calls below.
+        alpha_p = _numpy.array(alpha, dtype=self._dtype).ctypes
+
+        key = (n, op_b)
+        if key != self._key:
+            # (Re)run the analysis for this right-hand-side shape/layout.
+            self._key = None
+            self._spsm_descr = None
+            mat_b = DnMatDescriptor.create(b)
+            mat_c = DnMatDescriptor.create(c)
+            spsm_descr = SpSMDescriptor.create()
+
+            # Allocate the workspace needed by the succeeding phases
+            buff_size = _cusparse.spSM_bufferSize(
+                handle, self._op_a, op_b, alpha_p.data, self._mat_a.desc,
+                mat_b.desc, mat_c.desc, cuda_dtype, algo, spsm_descr.desc)
+            buff = _cupy.empty(buff_size, dtype=_cupy.int8)
+
+            # Perform the analysis phase
+            _cusparse.spSM_analysis(
+                handle, self._op_a, op_b, alpha_p.data, self._mat_a.desc,
+                mat_b.desc, mat_c.desc, cuda_dtype, algo, spsm_descr.desc,
+                buff.data.ptr)
+
+            self._mat_b = mat_b
+            self._mat_c = mat_c
+            self._spsm_descr = spsm_descr
+            self._buff = buff
+            self._key = key
+        else:
+            # Same shape/layout as the analysed system: only the values of
+            # B and C change. cusparseDnMatSetValues is the documented way
+            # to rebind them without re-running the analysis.
+            _cusparse.dnMatSetValues(self._mat_b.desc, b.data.ptr)
+            _cusparse.dnMatSetValues(self._mat_c.desc, c.data.ptr)
+
+        # Executes the solve phase
+        _cusparse.spSM_solve(
+            handle, self._op_a, op_b, alpha_p.data, self._mat_a.desc,
+            self._mat_b.desc, self._mat_c.desc, cuda_dtype, algo,
+            self._spsm_descr.desc, self._buff.data.ptr)
+
+        # Reshape back if B was a vector
+        if is_b_vector:
+            c = c.reshape(-1)
+
+        return c
 
 
 def spsm(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False):
@@ -1882,147 +2578,91 @@ def spsm(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False):
             'T' or True: op(a) == ``a.T``.
             'H': op(a) == ``a.conj().T``.
     """
-    if not check_availability('spsm'):
-        raise RuntimeError('spsm is not available.')
+    return _SpSM(a, lower=lower, unit_diag=unit_diag,
+                 transa=transa).solve(b, alpha=alpha)
 
-    # Canonicalise transa
-    if transa is False:
-        transa = 'N'
-    elif transa is True:
-        transa = 'T'
-    elif transa not in 'NTH':
-        raise ValueError(f'Unknown transa (actual: {transa})')
 
-    # Check A's type and sparse format
-    if cupyx.scipy.sparse.isspmatrix_csr(a):
-        pass
-    elif cupyx.scipy.sparse.isspmatrix_csc(a):
-        if transa == 'N':
-            a = a.T
-            transa = 'T'
-        elif transa == 'T':
-            a = a.T
-            transa = 'N'
-        elif transa == 'H':
-            a = a.conj().T
-            transa = 'N'
-        lower = not lower
-    elif cupyx.scipy.sparse.isspmatrix_coo(a):
-        pass
-    else:
-        raise ValueError('a must be CSR, CSC or COO sparse matrix')
-    assert a.has_canonical_format
+def _needs_cupy_spgemm(a, b):
+    # int64 indices or a non-float value dtype must route through the
+    # pure-CuPy SpGEMM fallbacks: cuSPARSE csrgemm/csrgemm2 are
+    # int32/float-only and native SpGEMM lacks integer compute types.
+    return (
+        a.indices.dtype == _cupy.int64
+        or b.indices.dtype == _cupy.int64
+        or _needs_cupy_fallback(_numpy.promote_types(a.dtype, b.dtype)))
 
-    # Check B's ndim
-    if b.ndim == 1:
-        is_b_vector = True
-        b = b.reshape(-1, 1)
-    elif b.ndim == 2:
-        is_b_vector = False
-    else:
-        raise ValueError('b.ndim must be 1 or 2')
 
-    # Check shapes
-    if not (a.shape[0] == a.shape[1] == b.shape[0]):
+def _cupy_spgemm_int64(a, b, alpha):
+    # TODO(eriknw): cuSPARSE--removable once all supported CUDA versions have
+    # native int64 SpGEMM.  Verified working on CUDA 13.0+ (native is
+    # ~14x faster).  Keep as fallback for CUDA < 13.0.
+    """Pure-CuPy sort-merge SpGEMM: C = alpha * A * B.
+
+    Fallback for unsupported value/index dtypes.
+    Expands all (i,j,a*b) products into COO, then sum_duplicates.
+    O(P log P) time, O(P + nnz_C) space, where P = total products.
+    """
+    if a.shape[1] != b.shape[0]:
         raise ValueError('mismatched shape')
+    # Bool operands stay bool: the product ``a*b`` is a logical AND and the
+    # bool ``sum_duplicates`` ORs coincident products, so a cell is True iff
+    # any product is -- exact for any overlap count.  (Casting to int8 like
+    # csrgeam does would overflow: 256 True products wrap to int8(0) -> a
+    # spurious False; csrgeam is safe only because add sums at most 2 values.)
+    idx_dtype = _cupy.int64
+    # The int64 expand below is internal; the output should keep the
+    # operands' index dtype (a int32-indexed product stays int32 like the
+    # native path) unless the result is too large to fit.
+    out_idx_dtype = _numpy.result_type(a.indices.dtype, b.indices.dtype)
+    # Normalise both operands to int64 (no copy if already int64).
+    a_indices = a.indices.astype(idx_dtype, copy=False)
+    a_indptr = a.indptr.astype(idx_dtype, copy=False)
+    b_indices = b.indices.astype(idx_dtype, copy=False)
+    b_indptr = b.indptr.astype(idx_dtype, copy=False)
 
-    # Check dtypes
-    dtype = a.dtype
-    if dtype.char not in 'fdFD':
-        raise TypeError('Invalid dtype (actual: {})'.format(dtype))
-    if dtype != b.dtype:
-        raise TypeError('dtype mismatch')
+    m = a.shape[0]
+    n = b.shape[1]
 
-    # Prepare fill mode
-    if lower is True:
-        fill_mode = _cusparse.CUSPARSE_FILL_MODE_LOWER
-    elif lower is False:
-        fill_mode = _cusparse.CUSPARSE_FILL_MODE_UPPER
-    else:
-        raise ValueError('Unknown lower (actual: {})'.format(lower))
+    # Number of B-row-k entries accessible from each nonzero of A at column k.
+    b_row_len = _cupy.diff(b_indptr)              # shape (K,)
+    products_per_a = b_row_len[a_indices]         # shape (a.nnz,)
+    total_products = int(products_per_a.sum())  # synchronize!
 
-    # Prepare diag type
-    if unit_diag is False:
-        diag_type = _cusparse.CUSPARSE_DIAG_TYPE_NON_UNIT
-    elif unit_diag is True:
-        diag_type = _cusparse.CUSPARSE_DIAG_TYPE_UNIT
-    else:
-        raise ValueError('Unknown unit_diag (actual: {})'.format(unit_diag))
+    if total_products == 0:
+        return cupyx.scipy.sparse.csr_matrix._from_parts(
+            _cupy.empty(0, a.dtype),
+            _cupy.empty(0, out_idx_dtype),
+            _cupy.zeros(m + 1, out_idx_dtype),
+            (m, n))
 
-    # Prepare op_a
-    if transa == 'N':
-        op_a = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
-    elif transa == 'T':
-        op_a = _cusparse.CUSPARSE_OPERATION_TRANSPOSE
-    else:  # transa == 'H'
-        if dtype.char in 'fd':
-            op_a = _cusparse.CUSPARSE_OPERATION_TRANSPOSE
-        else:
-            op_a = _cusparse.CUSPARSE_OPERATION_CONJUGATE_TRANSPOSE
+    a_src = _cupy.repeat(
+        _cupy.arange(a.nnz, dtype=idx_dtype), products_per_a)
+    # b_offset: position within each B row (grouped arange)
+    cum_prod = _cupy.zeros(a.nnz + 1, dtype=idx_dtype)
+    _cupy.cumsum(products_per_a, out=cum_prod[1:])
+    b_offset = (
+        _cupy.arange(total_products, dtype=idx_dtype) - cum_prod[a_src])
+    del cum_prod
 
-    # Prepare op_b
-    if b._f_contiguous:
-        op_b = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
-    elif b._c_contiguous:
-        if _cusparse.get_build_version() < 11701:  # earlier than CUDA 11.6
-            raise ValueError('b must be F-contiguous.')
-        b = b.T
-        op_b = _cusparse.CUSPARSE_OPERATION_TRANSPOSE
-    else:
-        raise ValueError('b must be F-contiguous or C-contiguous.')
+    # Expand A indptr -> row index for each A nonzero.
+    a_rows = _indptr_to_coo(a_indptr, nnz=a.nnz)
 
-    # Allocate space for matrix C. Note that it is known cusparseSpSM requires
-    # the output matrix zero initialized.
-    m, _ = a.shape
-    if op_b == _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE:
-        _, n = b.shape
-    else:
-        n, _ = b.shape
-    c_shape = m, n
-    c = _cupy.zeros(c_shape, dtype=a.dtype, order='f')
+    # Gather the (output_row, output_col, value) triple for each product.
+    a_col_k = a_indices[a_src]                       # column of A = row of B
+    b_row_start = b_indptr[a_col_k]                  # start pos in B arrays
+    b_col_pos = b_row_start + b_offset
+    c_cols = b_indices[b_col_pos]
+    c_rows = a_rows[a_src]
+    c_vals = a.data[a_src] * b.data[b_col_pos]
+    del a_src, b_offset, b_col_pos, a_rows, a_col_k  # free P-sized temporaries
+    if alpha != 1:
+        c_vals = c_vals * c_vals.dtype.type(alpha)
 
-    # Prepare descriptors and other parameters
-    handle = _device.get_cusparse_handle()
-    mat_a = SpMatDescriptor.create(a)
-    mat_b = DnMatDescriptor.create(b)
-    mat_c = DnMatDescriptor.create(c)
-    spsm_descr = _cusparse.spSM_createDescr()
-    alpha = _numpy.array(alpha, dtype=c.dtype).ctypes
-    cuda_dtype = _dtype.to_cuda_dtype(c.dtype)
-    algo = _cusparse.CUSPARSE_SPSM_ALG_DEFAULT
-
-    try:
-        # Specify Lower|Upper fill mode
-        mat_a.set_attribute(_cusparse.CUSPARSE_SPMAT_FILL_MODE, fill_mode)
-
-        # Specify Unit|Non-Unit diagonal type
-        mat_a.set_attribute(_cusparse.CUSPARSE_SPMAT_DIAG_TYPE, diag_type)
-
-        # Allocate the workspace needed by the succeeding phases
-        buff_size = _cusparse.spSM_bufferSize(
-            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
-            mat_c.desc, cuda_dtype, algo, spsm_descr)
-        buff = _cupy.empty(buff_size, dtype=_cupy.int8)
-
-        # Perform the analysis phase
-        _cusparse.spSM_analysis(
-            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
-            mat_c.desc, cuda_dtype, algo, spsm_descr, buff.data.ptr)
-
-        # Executes the solve phase
-        _cusparse.spSM_solve(
-            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
-            mat_c.desc, cuda_dtype, algo, spsm_descr, buff.data.ptr)
-
-        # Reshape back if B was a vector
-        if is_b_vector:
-            c = c.reshape(-1)
-
-        return c
-
-    finally:
-        # Destroy matrix/vector descriptors
-        _cusparse.spSM_destroyDescr(spsm_descr)
+    # Merge products with the same (row, col) position.
+    coo = cupyx.scipy.sparse.coo_matrix._from_parts(
+        c_vals, c_rows, c_cols, shape=(m, n))
+    coo.sum_duplicates()
+    return coo.tocsr()
 
 
 def spgemm(a, b, alpha=1):
@@ -2040,30 +2680,68 @@ def spgemm(a, b, alpha=1):
         cupyx.scipy.sparse.csr_matrix
 
     """
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError('expected 2-D matrices')
+    if not _is_csr_type(a):
+        raise TypeError(f'unsupported type (actual: {type(a)})')
+    if not _is_csr_type(b):
+        raise TypeError(f'unsupported type (actual: {type(b)})')
+    if _needs_cupy_fallback(_numpy.promote_types(a.dtype, b.dtype)):
+        raise TypeError('spgemm supports only float32, float64, complex64 '
+                        'and complex128 data')
+
+    # TODO(eriknw): cuSPARSE--remove pure-CuPy fallback when all supported CUDA
+    # versions have native int64 SpGEMM.  Native int64 SpGEMM is ~14x
+    # faster and within 1.6x of int32 (verified on CUDA 13.0+).
+    # cuSPARSE 12.7.9 ships with both CUDA 12.7 and 13.0 but only
+    # CUDA 13.0+ supports int64 SpGEMM (CUSPARSE-2365), so we check
+    # the CUDA runtime version rather than check_availability().
+    # Mixed int32/int64 inputs: upcast to int64, prefer cuSPARSE.
+    if a.indices.dtype == _cupy.int64 or b.indices.dtype == _cupy.int64:
+        if a.shape[1] != b.shape[0]:
+            raise ValueError('mismatched shape')
+        _native_int64 = (
+            not _runtime.is_hip
+            and _runtime.runtimeGetVersion() >= 13000
+            and check_availability('spgemm')
+        ) or check_availability('spgemm_int64')
+        if _native_int64:
+            # Native int64 available: cuSPARSE requires uniform index
+            # dtype, so upcast any int32 operand to int64 before falling
+            # through to the regular cuSPARSE path below.
+            a = _with_indices_dtype(a, _cupy.int64)
+            b = _with_indices_dtype(b, _cupy.int64)
+        else:
+            a, b = _cast_common_type(a, b)
+            return _cupy_spgemm_int64(a, b, alpha)
+
     if not check_availability('spgemm'):
         raise RuntimeError('spgemm is not available.')
 
-    assert a.ndim == b.ndim == 2
-    if not isinstance(a, cupyx.scipy.sparse.csr_matrix):
-        raise TypeError('unsupported type (actual: {})'.format(type(a)))
-    if not isinstance(b, cupyx.scipy.sparse.csr_matrix):
-        raise TypeError('unsupported type (actual: {})'.format(type(b)))
-    assert a.has_canonical_format
-    assert b.has_canonical_format
+    if not a.has_canonical_format:
+        raise ValueError('expected canonical format for a')
+    if not b.has_canonical_format:
+        raise ValueError('expected canonical format for b')
     if a.shape[1] != b.shape[0]:
         raise ValueError('mismatched shape')
 
     m, k = a.shape
     _, n = b.shape
+    idx_dtype = _numpy.result_type(a.indices.dtype, b.indices.dtype)
     a, b = _cast_common_type(a, b)
     c_shape = (m, n)
-    c = cupyx.scipy.sparse.csr_matrix((c_shape), dtype=a.dtype)
+    c_empty_indptr = _cupy.zeros(m + 1, dtype=idx_dtype)
+    # Use _from_parts to preserve int64 index dtype -- the public
+    # constructor would downcast empty int64 arrays to int32 via
+    # check_contents, causing cuSPARSE to reject mixed index types.
+    c = cupyx.scipy.sparse.csr_matrix._from_parts(
+        _cupy.empty(0, a.dtype), _cupy.empty(0, idx_dtype),
+        c_empty_indptr, c_shape)
 
     handle = _device.get_cusparse_handle()
     mat_a = SpMatDescriptor.create(a)
     mat_b = SpMatDescriptor.create(b)
     mat_c = SpMatDescriptor.create(c)
-    spgemm_descr = _cusparse.spGEMM_createDescr()
     op_a = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
     op_b = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
     alpha = _numpy.array(alpha, dtype=c.dtype).ctypes
@@ -2072,62 +2750,75 @@ def spgemm(a, b, alpha=1):
     algo = _cusparse.CUSPARSE_SPGEMM_DEFAULT
     null_ptr = 0
 
+    # Wrap the descriptor lifecycle in try/finally so an error in any
+    # of the spGEMM_compute / spMatGetSize / csrSetPointers /
+    # spGEMM_copy calls below cannot leak ``spgemm_descr``.
+    # ``mat_a/b/c`` rely on ``BaseDescriptor.__del__`` for cleanup.
+    spgemm_descr = _cusparse.spGEMM_createDescr()
     try:
-        # Analyze the matrices A and B to understand the memory requirement
-        buff1_size = _cusparse.spGEMM_workEstimation(
-            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc, beta.data,
-            mat_c.desc, cuda_dtype, algo, spgemm_descr, 0, null_ptr)
-        buff1 = _cupy.empty(buff1_size, _cupy.int8)
-        _cusparse.spGEMM_workEstimation(
-            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc, beta.data,
-            mat_c.desc, cuda_dtype, algo, spgemm_descr, buff1_size,
-            buff1.data.ptr)
+        try:
+            # Analyze the matrices A and B to understand the memory
+            # requirement
+            buff1_size = _cusparse.spGEMM_workEstimation(
+                handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
+                beta.data, mat_c.desc, cuda_dtype, algo, spgemm_descr,
+                0, null_ptr)
+            buff1 = _cupy.empty(buff1_size, _cupy.int8)
+            _cusparse.spGEMM_workEstimation(
+                handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
+                beta.data, mat_c.desc, cuda_dtype, algo, spgemm_descr,
+                buff1_size, buff1.data.ptr)
 
-    except _cusparse.CuSparseError as cse:
-        # If the memory required is too high and cuSPARSE >= 12.0, fall back
-        # to ALG2
-        if getVersion() < 12000:
-            raise cse
-        algo = _cusparse.CUSPARSE_SPGEMM_ALG2
-        buff1_size = _cusparse.spGEMM_workEstimation(
-            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc, beta.data,
-            mat_c.desc, cuda_dtype, algo, spgemm_descr, 0, null_ptr)
-        buff1 = _cupy.empty(buff1_size, _cupy.int8)
-        _cusparse.spGEMM_workEstimation(
-            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc, beta.data,
-            mat_c.desc, cuda_dtype, algo, spgemm_descr, buff1_size,
-            buff1.data.ptr)
+        except _cusparse.CuSparseError as cse:
+            # If the memory required is too high and cuSPARSE >= 12.0,
+            # fall back to ALG2.
+            if getVersion() < 12000:
+                raise cse
+            algo = _cusparse.CUSPARSE_SPGEMM_ALG2
+            buff1_size = _cusparse.spGEMM_workEstimation(
+                handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
+                beta.data, mat_c.desc, cuda_dtype, algo, spgemm_descr,
+                0, null_ptr)
+            buff1 = _cupy.empty(buff1_size, _cupy.int8)
+            _cusparse.spGEMM_workEstimation(
+                handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
+                beta.data, mat_c.desc, cuda_dtype, algo, spgemm_descr,
+                buff1_size, buff1.data.ptr)
 
-    # Compute the intermediate product of A and B
-    buff2_size = _cusparse.spGEMM_compute(
-        handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc, beta.data,
-        mat_c.desc, cuda_dtype, algo, spgemm_descr, 0, null_ptr)
-    buff2 = _cupy.empty(buff2_size, _cupy.int8)
-    _cusparse.spGEMM_compute(
-        handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc, beta.data,
-        mat_c.desc, cuda_dtype, algo, spgemm_descr, buff2_size, buff2.data.ptr)
+        # Compute the intermediate product of A and B
+        buff2_size = _cusparse.spGEMM_compute(
+            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
+            beta.data, mat_c.desc, cuda_dtype, algo, spgemm_descr, 0,
+            null_ptr)
+        buff2 = _cupy.empty(buff2_size, _cupy.int8)
+        _cusparse.spGEMM_compute(
+            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
+            beta.data, mat_c.desc, cuda_dtype, algo, spgemm_descr,
+            buff2_size, buff2.data.ptr)
 
-    # Prepare the arrays for matrix C
-    c_num_rows = _numpy.array(0, dtype='int64')
-    c_num_cols = _numpy.array(0, dtype='int64')
-    c_nnz = _numpy.array(0, dtype='int64')
-    _cusparse.spMatGetSize(mat_c.desc, c_num_rows.ctypes.data,
-                           c_num_cols.ctypes.data, c_nnz.ctypes.data)
-    assert c_shape[0] == int(c_num_rows)
-    assert c_shape[1] == int(c_num_cols)
-    c_nnz = int(c_nnz)
-    c_indptr = c.indptr
-    c_indices = _cupy.empty(c_nnz, 'i')
-    c_data = _cupy.empty(c_nnz, c.dtype)
-    _cusparse.csrSetPointers(mat_c.desc, c_indptr.data.ptr, c_indices.data.ptr,
-                             c_data.data.ptr)
+        # Prepare the arrays for matrix C
+        c_num_rows = _numpy.array(0, dtype='int64')
+        c_num_cols = _numpy.array(0, dtype='int64')
+        c_nnz = _numpy.array(0, dtype='int64')
+        _cusparse.spMatGetSize(mat_c.desc, c_num_rows.ctypes.data,
+                               c_num_cols.ctypes.data, c_nnz.ctypes.data)
+        assert c_shape[0] == int(c_num_rows)
+        assert c_shape[1] == int(c_num_cols)
+        c_nnz = int(c_nnz)
+        c_indptr = c.indptr
+        c_indices = _cupy.empty(c_nnz, idx_dtype)
+        c_data = _cupy.empty(c_nnz, c.dtype)
+        _cusparse.csrSetPointers(
+            mat_c.desc, c_indptr.data.ptr, c_indices.data.ptr,
+            c_data.data.ptr)
 
-    # Copy the final product to the matrix C
-    _cusparse.spGEMM_copy(
-        handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc, beta.data,
-        mat_c.desc, cuda_dtype, algo, spgemm_descr)
-    c = cupyx.scipy.sparse.csr_matrix((c_data, c_indices, c_indptr),
-                                      shape=c_shape)
-
-    _cusparse.spGEMM_destroyDescr(spgemm_descr)
+        # Copy the final product to the matrix C
+        _cusparse.spGEMM_copy(
+            handle, op_a, op_b, alpha.data, mat_a.desc, mat_b.desc,
+            beta.data, mat_c.desc, cuda_dtype, algo, spgemm_descr)
+        c = cupyx.scipy.sparse.csr_matrix._from_parts(
+            c_data, c_indices, c_indptr, c_shape,
+            has_canonical_format=True, has_sorted_indices=True)
+    finally:
+        _cusparse.spGEMM_destroyDescr(spgemm_descr)
     return c

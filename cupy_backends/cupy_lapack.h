@@ -3,19 +3,15 @@
 
 #include <type_traits>
 
-#if !defined(CUPY_NO_CUDA) && !defined(CUPY_USE_HIP)
-
-#include "cuda/cupy_cusolver.h"
-
-#elif defined(CUPY_USE_HIP) // #if !defined(CUPY_NO_CUDA) && !defined(CUPY_USE_HIP)
+#ifdef CUPY_USE_HIP
 
 #include "hip/cupy_rocsolver.h"
 
-#else // #if !defined(CUPY_NO_CUDA) && !defined(CUPY_USE_HIP)
+#else
 
-#include "stub/cupy_cusolver.h"
+#include "cuda/cupy_cusolver.h"
 
-#endif // #if !defined(CUPY_NO_CUDA) && !defined(CUPY_USE_HIP)
+#endif
 
 
 #if !defined(CUPY_USE_HIP)
@@ -43,7 +39,7 @@ int gesvd_loop(
      * 2. the workspace is reused in the loop
      */
 
-    cusolverStatus_t status;
+    cusolverStatus_t status = static_cast<cusolverStatus_t>(0);
     int k = (m<n?m:n);
     typedef typename std::conditional<(std::is_same<T, float>::value) || (std::is_same<T, cuComplex>::value), float,
                                       /* double or cuDoubleComplex */ double>::type real_type;
@@ -98,7 +94,7 @@ int geqrf_loop(
      * 2. the workspace is reused in the loop
      */
 
-    cusolverStatus_t status;
+    cusolverStatus_t status = static_cast<cusolverStatus_t>(0);
     int k = (m<n?m:n);
     T* A = reinterpret_cast<T*>(a_ptr);
     T* Tau = reinterpret_cast<T*>(tau_ptr);
@@ -206,7 +202,7 @@ int orgqr_loop(
      * 2. the workspace is reused in the loop
      */
 
-    cusolverStatus_t status;
+    cusolverStatus_t status = static_cast<cusolverStatus_t>(0);
     T* A = reinterpret_cast<T*>(a_ptr);
     const T* Tau = reinterpret_cast<const T*>(tau_ptr);
     T* Work = reinterpret_cast<T*>(w_ptr);

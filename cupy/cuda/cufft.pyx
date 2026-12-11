@@ -6,6 +6,7 @@ from libcpp cimport vector
 from cupy_backends.cuda._softlink cimport SoftLink
 
 import threading
+import warnings
 
 import numpy
 
@@ -25,27 +26,30 @@ cdef F_cufftXtSetJITCallback _cufftXtSetJITCallback
 
 # ****************** SoftLink utilities ******************
 
+# NOTE: Need a mutex to safely init the callback and the owner _L
+cdef cython.pymutex _init_mutex
 cdef SoftLink _L = None
 
 cdef inline void initialize() except *:
     global _L
-    if _L is not None:
-        return
-    _L = _initialize()
+    with _init_mutex:
+        if _L is not None:
+            return
+        _L = _initialize_locked()
 
-cdef SoftLink _initialize():
-    _L = _get_softlink()
-
+cdef SoftLink _initialize_locked():
     global _cufftXtSetJITCallback
+    cdef SoftLink L = _get_softlink()
+
     if CUPY_CUDA_VERSION < 13000:
         # __cufftXtSetJITCallback_12_7
-        _cufftXtSetJITCallback = <F_cufftXtSetJITCallback>_L.get(
+        _cufftXtSetJITCallback = <F_cufftXtSetJITCallback>L.get(
             'XtSetJITCallback_12_7')
     else:
-        _cufftXtSetJITCallback = <F_cufftXtSetJITCallback>_L.get(
+        _cufftXtSetJITCallback = <F_cufftXtSetJITCallback>L.get(
             'XtSetJITCallback')
 
-    return _L
+    return L
 
 cdef SoftLink _get_softlink():
     cdef int runtime_version
@@ -252,7 +256,7 @@ cdef _reorder_buffers(Handle plan, intptr_t xtArr, list xtArr_buffer):
     cdef list temp_xtArr_buffer
 
     arr = <XtArray*>xtArr
-    nGPUs = len(xtArr_buffer)
+    nGPUs = <int>(len(xtArr_buffer))
     assert nGPUs == arr.descriptor.nGPUs
 
     # allocate another buffer to prepare for order conversion
@@ -298,7 +302,7 @@ cdef _XtMalloc(list gpus, list sizes, XtSubFormat fmt):
     cdef int i, nGPUs
     cdef size_t size
 
-    nGPUs = len(gpus)
+    nGPUs = <int>(len(gpus))
     assert nGPUs == len(sizes)
     xtArr_desc = <XtArrayDesc*>PyMem_Malloc(sizeof(XtArrayDesc))
     xtArr = <XtArray*>PyMem_Malloc(sizeof(XtArray))
@@ -335,9 +339,41 @@ cdef _XtFree(intptr_t ptr):
     PyMem_Free(xtArr)
 
 
+cdef _warn_plan_instantiation_deprecated(str name):
+    # nvmath.fft does not support ROCm, so plans are only deprecated on CUDA.
+    if runtime.is_hip:
+        return
+    # Deprecated CuPy 14.3, 2026-10-19
+    warnings.warn(
+        f'Direct instantiation of cupy.cuda.cufft.{name} is deprecated. '
+        'Use nvmath.fft.FFT instead. (deprecated in CuPy 14.3)',
+        DeprecationWarning)
+
+
 cdef class Plan1d:
+    """A one-dimensional cuFFT plan.
+
+    .. deprecated:: 14.3
+        Direct instantiation is deprecated on CUDA.
+        CUDA users should use :class:`nvmath.fft.FFT` instead.
+    """
+
     def __init__(self, int nx, int fft_type, int batch, *,
                  devices=None, out=None, intptr_t prealloc_plan=0):
+        _warn_plan_instantiation_deprecated('Plan1d')
+        self._init(nx, fft_type, batch, devices=devices, out=out,
+                   prealloc_plan=prealloc_plan)
+
+    @staticmethod
+    def _create(int nx, int fft_type, int batch, *,
+                devices=None, out=None, intptr_t prealloc_plan=0):
+        cdef Plan1d plan = Plan1d.__new__(Plan1d)
+        plan._init(nx, fft_type, batch, devices=devices, out=out,
+                   prealloc_plan=prealloc_plan)
+        return plan
+
+    cdef _init(self, int nx, int fft_type, int batch,
+               devices, out, intptr_t prealloc_plan):
         cdef Handle plan
         cdef bint use_multi_gpus = 0 if devices is None else 1
         cdef int result
@@ -432,7 +468,7 @@ cdef class Plan1d:
             raise ValueError('Currently for multiple GPUs only C2C and Z2Z are'
                              ' supported.')
         if isinstance(devices, (tuple, list)):
-            nGPUs = len(devices)
+            nGPUs = <int>(len(devices))
             for i in range(nGPUs):
                 gpus.push_back(devices[i])
         elif isinstance(devices, int):
@@ -604,7 +640,7 @@ cdef class Plan1d:
 
         if isinstance(a, cupy.ndarray) or isinstance(a, numpy.ndarray):
             if self.xtArr == 0 and self.xtArr_buffer is None:
-                nGPUs = len(self.gpus)
+                nGPUs = <int>(len(self.gpus))
 
                 # this is the rule for distributing the workload
                 if self.batch > 1:
@@ -671,7 +707,7 @@ cdef class Plan1d:
         ptr = self.xtArr
         arr = <XtArray*>ptr
         xtArr_buffer = self.xtArr_buffer
-        nGPUs = len(self.gpus)
+        nGPUs = <int>(len(self.gpus))
         share = self.batch_share
 
         if action == 'scatter':
@@ -805,11 +841,85 @@ cdef class Plan1d:
                     out.dtype, dtype))
 
 
+# The output shape and dtype are not part of the cuFFT plan itself, so they
+# are derived from the transform type and the requested output length.
+cdef dict _R2C_OUTPUT_DTYPES = {
+    numpy.dtype(numpy.float32): numpy.dtype(numpy.complex64),
+    numpy.dtype(numpy.float64): numpy.dtype(numpy.complex128),
+}
+cdef dict _C2R_OUTPUT_DTYPES = {
+    complex_dtype: real_dtype
+    for real_dtype, complex_dtype in _R2C_OUTPUT_DTYPES.items()
+}
+
+
+def _get_output_shape_and_dtype(a, int fft_type, last_axis, out_size):
+    """Shape and dtype of the result of transforming ``a``.
+
+    ``last_axis`` and ``out_size`` are ignored for C2C transforms.
+    """
+    shape = list(a.shape)
+    if fft_type == CUFFT_C2C or fft_type == CUFFT_Z2Z:
+        dtype = a.dtype
+    elif fft_type == CUFFT_R2C or fft_type == CUFFT_D2Z:
+        shape[last_axis] = out_size
+        dtype = _R2C_OUTPUT_DTYPES[a.dtype]
+    elif fft_type == CUFFT_C2R or fft_type == CUFFT_Z2D:
+        shape[last_axis] = out_size
+        dtype = _C2R_OUTPUT_DTYPES[a.dtype]
+    else:
+        raise ValueError('unsupported cuFFT type: {}'.format(fft_type))
+    return tuple(shape), dtype
+
+
+def _check_output_array(a, out, int fft_type, last_axis, out_size):
+    expected_shape, expected_dtype = _get_output_shape_and_dtype(
+        a, fft_type, last_axis, out_size)
+    if out.shape != expected_shape:
+        raise ValueError('output shape mismatch')
+    if out.dtype != expected_dtype:
+        raise ValueError('output dtype mismatch')
+    if not ((out.flags.f_contiguous == a.flags.f_contiguous) and
+            (out.flags.c_contiguous == a.flags.c_contiguous)):
+        raise ValueError('output contiguity mismatch')
+
+
 cdef class PlanNd:
+    """A multidimensional cuFFT plan.
+
+    .. deprecated:: 14.3
+        Direct instantiation is deprecated on CUDA.
+        CUDA users should use :class:`nvmath.fft.FFT` instead.
+    """
+
     def __init__(self, object shape, object inembed, int istride,
                  int idist, object onembed, int ostride, int odist,
-                 int fft_type, int batch, str order, int last_axis, last_size,
+                 int fft_type, int batch,
+                 # order, last_axis, and last_size accepted for API stability
+                 str order=None, last_axis=None, last_size=None,
                  *, intptr_t prealloc_plan=0):
+        _warn_plan_instantiation_deprecated('PlanNd')
+        self._init(shape, inembed, istride, idist, onembed, ostride, odist,
+                   fft_type, batch, order, last_axis, last_size,
+                   prealloc_plan=prealloc_plan)
+
+    @staticmethod
+    def _create(object shape, object inembed, int istride,
+                int idist, object onembed, int ostride, int odist,
+                int fft_type, int batch,
+                str order=None, last_axis=None, last_size=None,
+                *, intptr_t prealloc_plan=0):
+        cdef PlanNd plan = PlanNd.__new__(PlanNd)
+        plan._init(shape, inembed, istride, idist, onembed, ostride, odist,
+                   fft_type, batch, order, last_axis, last_size,
+                   prealloc_plan=prealloc_plan)
+        return plan
+
+    cdef _init(self, object shape, object inembed, int istride,
+               int idist, object onembed, int ostride, int odist,
+               int fft_type, int batch,
+               str order, last_axis, last_size,
+               intptr_t prealloc_plan):
         cdef Handle plan
         cdef size_t work_size
         cdef int ndim, result
@@ -822,7 +932,7 @@ cdef class PlanNd:
         cdef intptr_t ptr
 
         self.handle = <intptr_t>0
-        ndim = len(shape)
+        ndim = <int>(len(shape))
 
         if inembed is None:
             inembed_ptr = NULL  # ignore istride and use default strides
@@ -880,10 +990,22 @@ cdef class PlanNd:
 
         self.shape = tuple(shape)
         self.fft_type = <Type>fft_type
+        self._plan_key = (
+            self.shape,
+            None if inembed is None else tuple(inembed),
+            istride,
+            idist,
+            None if onembed is None else tuple(onembed),
+            ostride,
+            odist,
+            fft_type,
+            batch,
+        )
         self.work_area = work_area
-        self.order = order  # either 'C' or 'F'
-        self.last_axis = last_axis  # ignored for C2C
-        self.last_size = last_size  # = None (and ignored) for C2C
+        # Copied over for API stability, users are unlikely to access these
+        self.order = order
+        self.last_axis = last_axis
+        self.last_size = last_size
 
     def __dealloc__(self):
         cdef Handle plan = <Handle>self.handle
@@ -926,55 +1048,30 @@ cdef class PlanNd:
         else:
             raise ValueError
 
-    def _output_dtype_and_shape(self, a):
-        shape = list(a.shape)
-        if self.fft_type == CUFFT_C2C:
-            dtype = numpy.complex64
-        elif self.fft_type == CUFFT_R2C:
-            shape[self.last_axis] = self.last_size
-            dtype = numpy.complex64
-        elif self.fft_type == CUFFT_C2R:
-            shape[self.last_axis] = self.last_size
-            dtype = numpy.float32
-        elif self.fft_type == CUFFT_Z2Z:
-            dtype = numpy.complex128
-        elif self.fft_type == CUFFT_D2Z:
-            shape[self.last_axis] = self.last_size
-            dtype = numpy.complex128
-        else:  # CUFFT_Z2D
-            shape[self.last_axis] = self.last_size
-            dtype = numpy.float64
-        return tuple(shape), dtype
+    cdef _require_output_metadata(self):
+        # get/check_output_array() may require last_axis and last_size.
+        if self.fft_type in (CUFFT_C2C, CUFFT_Z2Z):
+            return  # last_axis and last_size are unused for C2C
+        if self.last_axis is None or self.last_size is None:
+            raise RuntimeError(
+                'The output shape of an R2C/C2R transform cannot be derived '
+                'from the plan; pass `last_axis` and `last_size` to the '
+                'constructor or allocate the output yourself. '
+                'Note that the plan object may be deprecated in the future, '
+                'we suggest using `nvmath.fft.FFT` instead.')
 
     def get_output_array(self, a, order='C'):
-        shape, dtype = self._output_dtype_and_shape(a)
+        # For backwards compatibility only.
+        self._require_output_metadata()
+        shape, dtype = _get_output_shape_and_dtype(
+            a, self.fft_type, self.last_axis, self.last_size)
         return cupy.empty(shape, dtype, order=order)
 
     def check_output_array(self, a, out):
-        if out is a:
-            # TODO(leofang): think about in-place transforms for C2R & R2C
-            return
-        if self.fft_type in (CUFFT_C2C, CUFFT_Z2Z):
-            if out.shape != a.shape:
-                raise ValueError('output shape mismatch')
-            if out.dtype != a.dtype:
-                raise ValueError('output dtype mismatch')
-        else:
-            if out.ndim != a.ndim:
-                raise ValueError('output dimension mismatch')
-            for i, size in enumerate(out.shape):
-                if (i != self.last_axis and size != a.shape[i]) or \
-                   (i == self.last_axis and size != self.last_size):
-                    raise ValueError('output shape is incorrecct')
-            if self.fft_type in (CUFFT_R2C, CUFFT_D2Z):
-                if out.dtype != cupy.dtype(a.dtype.char.upper()):
-                    raise ValueError('output dtype is unexpected')
-            else:  # CUFFT_C2R or CUFFT_Z2D
-                if out.dtype != cupy.dtype(a.dtype.char.lower()):
-                    raise ValueError('output dtype is unexpected')
-        if not ((out.flags.f_contiguous == a.flags.f_contiguous) and
-                (out.flags.c_contiguous == a.flags.c_contiguous)):
-            raise ValueError('output contiguity mismatch')
+        # For backwards compatibility only.
+        self._require_output_metadata()
+        _check_output_array(
+            a, out, self.fft_type, self.last_axis, self.last_size)
 
 
 # TODO(leofang): Unify with PlanND?!
@@ -1000,7 +1097,7 @@ cdef class XtPlanNd:
         cdef long long int* onembed_ptr
 
         self.handle = <intptr_t>0
-        ndim = len(shape)
+        ndim = <int>(len(shape))
 
         if inembed is None:
             inembed_ptr = NULL  # ignore istride and use default strides

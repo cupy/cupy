@@ -6,11 +6,13 @@ import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import warnings
 
+import cupy._core.core as _core  # for include-directory helpers
 from cupy.cuda import device
 from cupy.cuda import function
 from cupy.cuda._compiler_cache import (
@@ -23,12 +25,15 @@ from cupy_backends.cuda.api import runtime
 from cupy_backends.cuda.libs import nvrtc
 from cupy import _environment
 from cupy import _util
+from cupy._core import _header_cache_keys
 
 
 _cuda_hip_version = driver.get_build_version()
 
 
 _nvrtc_version = None
+
+
 _win32 = sys.platform.startswith('win32')
 _rdc_flags = ('--device-c', '-dc', '-rdc=true',
               '--relocatable-device-code=true')
@@ -176,12 +181,6 @@ def _get_nvrtc_version():
     return _nvrtc_version
 
 
-@_util.memoize()
-def _get_cupy_cache_key():
-    from cupy._core import core
-    return core.CUPY_CACHE_KEY
-
-
 # Known archs for Tegra/Jetson/Xavier/etc
 _tegra_archs = ('32', '53', '62', '72', '87')
 
@@ -200,17 +199,6 @@ def _get_max_compute_capability():
         nvrtc_max_compute_capability = '121'
 
     return nvrtc_max_compute_capability
-
-
-@_util.memoize()
-def _get_extra_include_dir_opts():
-    major, minor = _get_nvrtc_version()
-    return tuple(
-        f'-I{d}'
-        for d in _environment._get_include_dir_from_conda_or_wheel(
-            major, minor
-        )
-    )
 
 
 @_util.memoize(for_each_device=True)
@@ -302,9 +290,8 @@ def _jitify_prep(source, options, cu_path):
     # TODO(leofang): refactor this?
     global _jitify_header_source_map_populated
     if not _jitify_header_source_map_populated:
-        from cupy._core import core
         jitify._init_module()
-        jitify._add_sources(core._get_header_source_map())
+        jitify._add_sources(_core._get_header_source_map())
         _jitify_header_source_map_populated = True
 
     # jitify requires the 1st line to be the program name
@@ -444,6 +431,10 @@ def compile_using_nvcc(source, options=(), arch=None,
     cmd = _nvcc.split()
     cmd.append(arch_str)
 
+    if _win32:
+        # CCCL requires MSVC's standard-conforming preprocessor.
+        cmd += ['-Xcompiler', '/Zc:preprocessor']
+
     with tempfile.TemporaryDirectory() as root_dir:
         first_part = filename.split('.')[0]
 
@@ -550,10 +541,90 @@ def _preprocess(source, options, arch, backend):
 _empty_file_preprocess_cache: dict = {}
 
 
+# Cache entries for modules built with ``name_expressions`` store the mangled
+# names NVRTC produced ahead of the cubin.  Layout, little-endian::
+#
+#     magic   8 bytes    _cache_payload_magic
+#     count   uint32     number of mangled names
+#     names   count x (uint32 byte length + UTF-8 bytes)
+#     cubin   remainder of the payload
+#
+# The names are ordered by ``sorted(name_expressions)``, which is the order
+# the cache key is built from, so the association itself is not stored.  The
+# leading byte is non-ASCII so the header cannot be mistaken for a cubin
+# (ELF, ``\x7fELF``) or for PTX, which is stored as text.
+#
+# _cache_payload_version goes into the cache key, which keeps these entries
+# in a keyspace of their own. Header keys do not otherwise track changes to
+# the cache payload format:
+# without the tag, a CuPy that predates this format could find a payload
+# where it expects a bare cubin and fail with CUDA_ERROR_INVALID_IMAGE.
+# Bump it whenever the layout above changes.
+_cache_payload_magic = b'\x93CUPYNE\x00'
+_cache_payload_version = 1
+
+
+def _encode_cache_payload(mangled_names: list, cubin: bytes) -> bytes:
+    """Prepend mangled names to a cubin for storage in the kernel cache.
+
+    Args:
+        mangled_names (list of str): Mangled names, ordered by the
+            corresponding ``sorted(name_expressions)``.
+        cubin (bytes): The compiled kernel binary data.
+
+    Returns:
+        bytes: The cache payload.
+    """
+    parts = [_cache_payload_magic, struct.pack('<I', len(mangled_names))]
+    for mangled_name in mangled_names:
+        encoded = mangled_name.encode('utf-8')
+        parts.append(struct.pack('<I', len(encoded)))
+        parts.append(encoded)
+    parts.append(cubin)
+    return b''.join(parts)
+
+
+def _decode_cache_payload(payload: bytes, count: int):
+    """Split a cache payload into its mangled names and the cubin.
+
+    Args:
+        payload (bytes): Bytes as returned by the cache backend.
+        count (int): Number of mangled names expected, i.e. the length of
+            the ``name_expressions`` being looked up.
+
+    Returns:
+        tuple or None: ``(mangled_names, cubin)``, or None if the payload
+            is not in this format or does not hold exactly *count* names.
+    """
+    if not payload.startswith(_cache_payload_magic):
+        return None
+    pos = len(_cache_payload_magic)
+    if len(payload) < pos + 4:
+        return None
+    stored_count = struct.unpack_from('<I', payload, pos)[0]
+    pos += 4
+    # A mismatch means the key collided with a different set of name
+    # expressions; treat it as a miss rather than mapping them by position.
+    if stored_count != count:
+        return None
+    mangled_names = []
+    for _ in range(stored_count):
+        if len(payload) < pos + 4:
+            return None
+        size = struct.unpack_from('<I', payload, pos)[0]
+        pos += 4
+        if len(payload) < pos + size:
+            return None
+        mangled_names.append(payload[pos:pos + size].decode('utf-8'))
+        pos += size
+    return mangled_names, payload[pos:]
+
+
 def _compile_module_with_cache(
-        source, options=(), *, arch=None, extra_source=None,
+        source, options=(), *, arch=None,
         backend='nvrtc', enable_cooperative_groups=False,
-        name_expressions=None, log_stream=None, jitify=False, to_ltoir=False):
+        name_expressions=None, log_stream=None, jitify=False, to_ltoir=False,
+        use_bundled_headers=False, use_toolkit_headers=False):
 
     if enable_cooperative_groups:
         if runtime.is_hip:
@@ -572,39 +643,28 @@ def _compile_module_with_cache(
     if runtime.is_hip:
         backend = 'hiprtc' if backend == 'nvrtc' else 'hipcc'
         return _compile_with_cache_hip(
-            source, options, arch, extra_source, backend,
-            name_expressions, log_stream, cache_in_memory)
+            source, options, arch, backend,
+            name_expressions, log_stream, cache_in_memory,
+            use_bundled_headers=use_bundled_headers,
+            use_toolkit_headers=use_toolkit_headers)
     else:
         return _compile_with_cache_cuda(
-            source, options, arch, extra_source, backend,
+            source, options, arch, backend,
             enable_cooperative_groups, name_expressions, log_stream,
-            cache_in_memory, jitify, to_ltoir)
+            cache_in_memory, jitify, to_ltoir,
+            use_bundled_headers=use_bundled_headers,
+            use_toolkit_headers=use_toolkit_headers)
 
 
 def _compile_with_cache_cuda(
-        source, options, arch, extra_source=None, backend='nvrtc',
+        source, options, arch, backend='nvrtc',
         enable_cooperative_groups=False, name_expressions=None,
-        log_stream=None, cache_in_memory=False, jitify=False, to_ltoir=False):
-    # NVRTC does not use extra_source. extra_source is used for cache key.
+        log_stream=None, cache_in_memory=False, jitify=False, to_ltoir=False,
+        *, use_bundled_headers=False, use_toolkit_headers=False):
     global _empty_file_preprocess_cache
 
     if arch is None:
         arch = _get_arch()
-
-    # TODO(leofang): consider move --device-as-default-execution-space
-    # (-default-device) to here to avoid double definition error
-    options += ('-ftz=true',)
-
-    if to_ltoir:
-        options += ('-dlto',)
-
-    if enable_cooperative_groups:
-        # `cooperative_groups` requires relocatable device code.
-        options += ('--device-c',)
-
-    # TODO(leofang): check if this works for LTO IR
-    if _get_bool_env_variable('CUPY_CUDA_COMPILE_WITH_DEBUG', False):
-        options += ('--device-debug', '--generate-line-info')
 
     is_jitify_requested = ('-DCUPY_USE_JITIFY' in options)
     if jitify and not is_jitify_requested:
@@ -618,38 +678,72 @@ def _compile_with_cache_cuda(
     if jitify and backend != 'nvrtc':
         raise ValueError('jitify only works with NVRTC')
 
-    options += _get_extra_include_dir_opts()
+    header_cache_key = _header_cache_keys.get_cache_key(
+        source, options, jitify=jitify)
+    if use_toolkit_headers:
+        options = _core.add_runtime_include_dirs(options)
+
+    options += ('-ftz=true',)
+    if to_ltoir:
+        options += ('-dlto',)
+    if _get_bool_env_variable('CUPY_CUDA_COMPILE_WITH_DEBUG', False):
+        options += ('--device-debug', '--generate-line-info')
+
     # TODO(leofang): technically we shouldn't use _get_nvrtc_version here if
     # the backend is not nvrtc
-    env = ((arch, options, _get_nvrtc_version(), backend)
+    env = ((arch, options, _get_nvrtc_version(), backend, use_bundled_headers)
            + _get_arch_for_options_for_nvrtc(arch))
+    # Bundled headers are content-hashed independently of their install path.
+    if use_bundled_headers:
+        options = _core.add_cupy_include_dirs(options)
     base = _empty_file_preprocess_cache.get(env, None)
     if base is None:
         # This is for checking NVRTC/NVCC compiler internal version
         base = _preprocess('', options, arch, backend)
         _empty_file_preprocess_cache[env] = base
 
-    key_src = '%s %s %s %s %s' % (
-        env, base, source, extra_source, _get_cupy_cache_key())
-    key_src = key_src.encode('utf-8')
+    key_src = (str(env), base, header_cache_key, source)
+
+    if name_expressions:
+        # Include name_expressions in the cache key so different template
+        # instantiations get separate cache entries.  The separator is NUL
+        # rather than a comma because name expressions contain commas
+        # themselves, e.g. "kernel<float, double>".  The version tag keeps
+        # these entries disjoint from those of a CuPy that stores a bare
+        # cubin here; see _cache_payload_version.
+        key_src += ('ne%d' % _cache_payload_version,
+                    *sorted(name_expressions))
     # In the case of generating LTO IRs, we pass them around as chunks of
     # bytes, so the filename extension is arbitrary
-    name = _hash_hexdigest(key_src) + ('.ltoir' if to_ltoir else '.cubin')
+    name = _hash_hexdigest(*key_src) + ('.ltoir' if to_ltoir else '.cubin')
 
     if not to_ltoir:
         mod = function.Module()
 
     if not cache_in_memory:
-        # Read from cache using global backend
-        # We force recompiling to retrieve C++ mangled names if so desired.
-        if not name_expressions:
-            cubin = _kernel_cache_backend.load(name)
-            if cubin is not None:
-                if to_ltoir:
-                    return cubin
-                else:
+        payload = _kernel_cache_backend.load(name)
+        if payload is not None:
+            if to_ltoir:
+                return payload
+            elif name_expressions:
+                # Mangling erases typedefs and enumerator names, so the
+                # user's name expressions cannot be recovered from the
+                # cubin.  Use the mangled names recorded at compile time
+                # instead, ordered like the sorted name expressions the
+                # cache key was built from.
+                decoded = _decode_cache_payload(
+                    payload, len(name_expressions))
+                if decoded is not None:
+                    mangled_names, cubin = decoded
                     mod.load(cubin)
+                    mod._set_mapping(
+                        dict(zip(sorted(name_expressions), mangled_names)))
                     return mod
+                # Not a payload we can use (e.g. written by an older
+                # CuPy); fall through and recompile.
+            else:
+                mod.load(payload)
+                return mod
     else:
         # Enforce compiling -- the resulting kernel will be cached elsewhere,
         # so we do nothing
@@ -685,7 +779,12 @@ def _compile_with_cache_cuda(
 
     if not cache_in_memory:
         # Write to cache using global backend
-        _kernel_cache_backend.save(name, cubin, source)
+        if name_expressions and not to_ltoir:
+            payload = _encode_cache_payload(
+                [mod.mapping[ne] for ne in sorted(name_expressions)], cubin)
+        else:
+            payload = cubin
+        _kernel_cache_backend.save(name, payload, source)
     else:
         # we don't do any disk I/O
         pass
@@ -877,7 +976,7 @@ def _preprocess_hiprtc(source, options):
 _hip_extra_source = None
 
 
-def _convert_to_hip_source(source, extra_source, is_hiprtc):
+def _convert_to_hip_source(source, is_hiprtc):
     if not is_hiprtc:
         return '#include <hip/hip_runtime.h>\n' + source
     if _cuda_hip_version >= 40400000:
@@ -891,12 +990,11 @@ def _convert_to_hip_source(source, extra_source, is_hiprtc):
     # headers (as of ROCm 3.5.0), so we must prepend all CuPy's headers
     global _hip_extra_source
     if _hip_extra_source is None:
-        if extra_source is not None:
-            extra_source = extra_source.split('\n')
-            extra_source = [line for line in extra_source if (
-                not line.startswith('#include')
-                and not line.startswith('#pragma once'))]
-            _hip_extra_source = extra_source = '\n'.join(extra_source)
+        extra_source = _core._get_header_source().split('\n')
+        extra_source = [line for line in extra_source if (
+            not line.startswith('#include')
+            and not line.startswith('#pragma once'))]
+        _hip_extra_source = '\n'.join(extra_source)
 
     source = source.split('\n')
     source = [line for line in source if not line.startswith('#include')]
@@ -907,11 +1005,16 @@ def _convert_to_hip_source(source, extra_source, is_hiprtc):
 
 
 # TODO(leofang): evaluate if this can be merged with _compile_with_cache_cuda()
-def _compile_with_cache_hip(source, options, arch, extra_source,
+def _compile_with_cache_hip(source, options, arch,
                             backend='hiprtc', name_expressions=None,
                             log_stream=None, cache_in_memory=False,
-                            use_converter=True):
+                            use_converter=True, *, use_bundled_headers=False,
+                            use_toolkit_headers=False):
     global _empty_file_preprocess_cache
+
+    header_cache_key = _header_cache_keys.get_cache_key(source, options)
+    if use_toolkit_headers:
+        options = _core.add_runtime_include_dirs(options)
 
     # TODO(leofang): this might be possible but is currently undocumented
     if _is_cudadevrt_needed(options):
@@ -942,10 +1045,12 @@ def _compile_with_cache_hip(source, options, arch, extra_source,
         # https://github.com/ROCm-Developer-Tools/HIP/blob/rocm-4.0.0/rocclr/hip_device.cpp#L202
         arch = device.Device().compute_capability
     if use_converter:
-        source = _convert_to_hip_source(source, extra_source,
-                                        is_hiprtc=(backend == 'hiprtc'))
+        source = _convert_to_hip_source(
+            source, is_hiprtc=(backend == 'hiprtc'))
 
-    env = (arch, options, _get_nvrtc_version(), backend)
+    env = (arch, options, _get_nvrtc_version(), backend, use_bundled_headers)
+    if use_bundled_headers:
+        options = _core.add_cupy_include_dirs(options)
     base = _empty_file_preprocess_cache.get(env, None)
     if base is None:
         # This is for checking HIPRTC/HIPCC compiler internal version
@@ -955,9 +1060,8 @@ def _compile_with_cache_hip(source, options, arch, extra_source,
             base = _preprocess_hipcc('', options)
         _empty_file_preprocess_cache[env] = base
 
-    key_src = '%s %s %s %s' % (env, base, source, extra_source)
-    key_src = key_src.encode('utf-8')
-    name = _hash_hexdigest(key_src) + '.hsaco'
+    key_src = (str(env), base, header_cache_key, source)
+    name = _hash_hexdigest(*key_src) + '.hsaco'
 
     mod = function.Module()
 

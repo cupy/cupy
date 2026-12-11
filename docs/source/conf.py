@@ -367,8 +367,14 @@ autosummary_generate = True
 intersphinx_mapping = {
     'python': ('https://docs.python.org/3/', None),
     'numpy': ('https://numpy.org/doc/stable/', None),
-    'scipy': ('https://docs.scipy.org/doc/scipy/', None),
+    # static.scipy.org mirrors objects.inv but not HTML, so use it only
+    # for the inventory; links must resolve to docs.scipy.org.
+    'scipy': (
+        'https://docs.scipy.org/doc/scipy/',
+        'https://static.scipy.org/doc/scipy/objects.inv',
+    ),
     'numba': ('https://numba.readthedocs.io/en/stable', None),
+    'nvmath': ('https://docs.nvidia.com/cuda/nvmath-python/latest/', None),
     'cuquantum': ('https://docs.nvidia.com/cuda/cuquantum/latest', None),
     # blocked by data-apis/array-api#428
     #'array-api': ('https://data-apis.org/array-api/2021.12/', None),

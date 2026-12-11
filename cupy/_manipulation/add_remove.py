@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from typing import NamedTuple
-
 import numpy
 
 import cupy
 import math
 from cupy import _core
+from cupy._warnings import warn_external
 
 
 def delete(arr, indices, axis=None):
@@ -34,25 +34,41 @@ def delete(arr, indices, axis=None):
     .. seealso:: :func:`numpy.delete`.
     """
 
+    if not isinstance(arr, cupy.ndarray):
+        raise ValueError('delete(): arr must be a cupy.ndarray')
+
     if axis is None:
-
-        arr = arr.ravel()
-
-        if isinstance(indices, cupy.ndarray) and indices.dtype == cupy.bool_:
-            return arr[~indices]
-
-        mask = cupy.ones(arr.size, dtype=bool)
-        mask[indices] = False
-        return arr[mask]
-
+        if arr.ndim != 1:
+            arr = arr.ravel()
+        axis = 0
     else:
+        axis = _core.internal._normalize_axis_index(axis, arr.ndim)
 
-        if isinstance(indices, cupy.ndarray) and indices.dtype == cupy.bool_:
-            return cupy.compress(~indices, arr, axis=axis)
+    size = arr.shape[axis]
+    if not (
+            isinstance(indices, slice) or (
+                isinstance(indices, (int, numpy.integer))
+                and not isinstance(indices, bool)
+            )):
+        # NOTE(seberg): Delete is a utility function, but we could optimize
+        # it for slices and scalar integers (that are not bools).
+        # NumPy specializes slices, integers and boolean arrays.
+        idx_arr = cupy.asarray(indices)
+        if idx_arr.dtype == cupy.bool_:
+            if idx_arr.ndim != 1 or idx_arr.shape[0] != size:
+                raise ValueError(
+                    'boolean array argument indices to delete must be one '
+                    f'dimensional and match the axis length of {size}')
+            if arr.ndim == 1:
+                return arr[~idx_arr]
 
-        mask = cupy.ones(arr.shape[axis], dtype=bool)
-        mask[indices] = False
-        return cupy.compress(mask, arr, axis=axis)
+        # Use array unless it is e.g. an empty lists that indexing accepts.
+        if idx_arr.size != 0:
+            indices = idx_arr
+
+    mask = cupy.ones(size, dtype=cupy.bool_)
+    mask[indices,] = False
+    return cupy.compress(mask, arr, axis=axis)
 
 
 # TODO(okuta): Implement insert
@@ -83,12 +99,47 @@ def append(arr, values, axis=None):
     .. seealso:: :func:`numpy.append`
     """
     # TODO(asi1024): Implement fast path for scalar inputs.
-    arr = cupy.asarray(arr)
-    values = cupy.asarray(values)
+    arr_arr = cupy.asarray(arr)
+    val_arr = cupy.asarray(values)
     if axis is None:
-        return _core.concatenate_method(
-            (arr.ravel(), values.ravel()), 0).ravel()
-    return _core.concatenate_method((arr, values), axis)
+        res = _core.concatenate_method(
+            (arr_arr.ravel(), val_arr.ravel()), 0).ravel()
+
+        scalar_promotion = False
+        if type(arr) in {int, float, complex}:
+            lhs_promote = arr
+            scalar_promotion = True
+        else:
+            lhs_promote = arr_arr.dtype
+
+        if type(values) in {int, float, complex}:
+            rhs_promote = values
+            scalar_promotion = True
+        else:
+            rhs_promote = val_arr.dtype
+
+        if scalar_promotion:
+            # To align with NumPy, the scalar should use weak promotion
+            # in the future.
+            dtype = numpy.result_type(lhs_promote, rhs_promote)
+            if dtype == res.dtype:
+                return res
+            # NOTE(seberg): This is unfortunate, but hopefully niche enough...
+            # NumPy allows scalars in concatenate, so it points there.
+            # We don't, so this needs to ask users to use `np.float32(val)` or
+            # `arr.dtype.type(val)` if they prefer the future behavior.
+            # Warning added/Deprecated CuPy 14.3 (NumPy 2.6).
+            warn_external(
+                "append() with a Python scalar will not convert the scalar "
+                f"to an array first and will return dtype {dtype} in the "
+                "future which may change results or error for "
+                "out-of-bounds values.\n"
+                "Please convert the scalar to your desired type to avoid "
+                "this warning.", FutureWarning,
+                stacklevel=2)
+        return res
+
+    return _core.concatenate_method((arr_arr, val_arr), axis)
 
 
 _resize_kernel = _core.ElementwiseKernel(

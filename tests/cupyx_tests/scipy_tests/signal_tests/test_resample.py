@@ -94,6 +94,25 @@ class TestResample:
         return (scp.signal.resample(fsig, num, domain='freq'),
                 scp.signal.resample(tsig, num, domain='time'))
 
+    @pytest.mark.parametrize("shape,axis", [
+        pytest.param((64,), -1, id="1D"),
+        pytest.param((20, 50), 0, id="2D-axis0"),
+        pytest.param((20, 50), 1, id="2D-axis1"),
+        pytest.param((20, 50), -1, id="2D-axis-neg"),
+    ])
+    @pytest.mark.parametrize("order", ["C", "F"])
+    @pytest.mark.parametrize(
+        'dtype', ['float32', 'float64', 'complex64', 'complex128'])
+    @testing.numpy_cupy_allclose(scipy_name='scp', atol=1e-7)
+    def test_strides(self, xp, scp, shape, axis, order, dtype):
+        arr = xp.linspace(0, 1, int(np.prod(shape)), dtype=dtype)
+        arr = arr.reshape(shape, order=order)
+        # Pass an explicit same-dtype window: the default firwin design is
+        # float64, and CuPy's upfirdn promotes with the filter dtype while
+        # SciPy can preserve float32/complex64.
+        window = xp.asarray([0.25, 0.5, 0.25], dtype=dtype)
+        return scp.signal.resample_poly(arr, 1, 2, axis=axis, window=window)
+
     @pytest.mark.parametrize('nx', (1, 2, 3, 5, 8))
     @pytest.mark.parametrize('ny', (1, 2, 3, 5, 8))
     @pytest.mark.parametrize('dtype', ('float', 'complex'))
@@ -124,14 +143,24 @@ class TestResample:
         y = scp.signal.resample_poly(x, 1, 2, window=h, padtype=padtype)
         return y
 
-    @pytest.mark.parametrize('padtype', padtype_options)
-    @pytest.mark.parametrize('dtype', [cupy.float32, cupy.float64])
+    @pytest.mark.parametrize('dtype', [
+        'float16', 'float32', 'float64',
+        # SciPy < 1.15.3 returns complex128 (scipy/scipy#22684)
+        pytest.param('complex64',
+                     marks=testing.with_requires('scipy>=1.15.3')),
+        'complex128',
+        # SciPy < 1.15 casts the filter to int32, which zeroes it
+        # (scipy/scipy#21686)
+        pytest.param('int32', marks=testing.with_requires('scipy>=1.15')),
+    ])
+    @pytest.mark.parametrize('up, down', [(1, 2), (3, 2), (5, 1)])
     @testing.numpy_cupy_allclose(scipy_name='scp', atol=1e-5, rtol=1e-5)
-    @pytest.mark.skip(reason='cval and mode is not supported on upfirdn')
-    def test_output_match_dtype(self, padtype, dtype, xp, scp):
+    def test_output_match_dtype(self, dtype, up, down, xp, scp):
         # Test that the dtype of x is preserved per issue #14733
-        x = xp.arange(10, dtype=dtype)
-        y = scp.signal.resample_poly(x, 1, 2, padtype=padtype)
+        # (SciPy also loops over padtype, but upfirdn only supports the
+        # default 'constant' with no cval)
+        x = testing.shaped_arange((10,), xp, dtype)
+        y = scp.signal.resample_poly(x, up, down)
         return y
 
     @pytest.mark.parametrize(
@@ -363,7 +392,7 @@ class TestDecimate:
         x_out = scp.signal.decimate(x, 30, ftype='fir')
         return x_out
 
-    @testing.with_requires('scipy>=1.10')
+    @testing.with_requires('scipy')
     @testing.numpy_cupy_allclose(scipy_name='scp', atol=5e-5, rtol=5e-5)
     def test_long_float32(self, xp, scp):
         # regression: gh-15072.  With 32-bit float and either lfilter
@@ -371,7 +400,7 @@ class TestDecimate:
         x = scp.signal.decimate(xp.ones(10_000, dtype=np.float32), 10)
         return x
 
-    @testing.with_requires('scipy>=1.10')
+    @testing.with_requires('scipy')
     @testing.numpy_cupy_allclose(scipy_name='scp')
     def test_float16_upcast(self, xp, scp):
         # float16 must be upcast to float64

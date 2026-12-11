@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import functools
+import gc
 import pickle
 import sys
+import weakref
 
 import numpy
 import pytest
@@ -144,7 +146,7 @@ class TestCsrmm2:
     'dtype': [numpy.float32, numpy.float64, numpy.complex64, numpy.complex128],
     'shape': [(3, 4), (4, 3)]
 }))
-@testing.with_requires('scipy>=1.2.0')
+@testing.with_requires('scipy')
 class TestCsrgeam:
 
     alpha = 0.5
@@ -277,7 +279,7 @@ class TestCsrgemm:
     'dtype': [numpy.float32, numpy.float64, numpy.complex64, numpy.complex128],
     'shape': [(2, 3, 4), (4, 3, 2)]
 }))
-@testing.with_requires('scipy>=1.2.0')
+@testing.with_requires('scipy')
 class TestCsrgemm2:
 
     alpha = 0.5
@@ -373,7 +375,7 @@ class TestCsrgemm2InvalidCases:
     'dtype': [numpy.float32, numpy.float64, numpy.complex64, numpy.complex128],
     'shape': [(2, 3, 4), (4, 3, 2), (100000, 100000, 50)]
 }))
-@testing.with_requires('scipy>=1.2.0')
+@testing.with_requires('scipy')
 class TestSpgemm:
 
     alpha = 0.5
@@ -503,51 +505,6 @@ class TestCsrmv:
         assert y is z
         testing.assert_array_almost_equal(y, expect)
 
-    def test_csrmvEx_aligned(self):
-        if not cusparse.check_availability('csrmvEx'):
-            pytest.skip('csrmvEx is not available')
-        a = sparse.csr_matrix(self.a)
-        x = cupy.array(self.x, order='f')
-
-        assert cusparse.csrmvExIsAligned(a, x)
-
-    def test_csrmvEx_not_aligned(self):
-        if not cusparse.check_availability('csrmvEx'):
-            pytest.skip('csrmvEx is not available')
-        a = sparse.csr_matrix(self.a)
-        tmp = cupy.array(numpy.hstack([self.x, self.y]), order='f')
-        x = tmp[0:len(self.x)]
-        y = tmp[len(self.x):]
-        assert not cusparse.csrmvExIsAligned(a, x, y)
-
-    def test_csrmvEx(self):
-        if not cusparse.check_availability('csrmvEx'):
-            pytest.skip('csrmvEx is not available')
-        if self.transa:
-            # no support for transa
-            return
-
-        a = sparse.csr_matrix(self.a)
-        x = cupy.array(self.x, order='f')
-        y = cusparse.csrmvEx(a, x, alpha=self.alpha)
-        expect = self.alpha * self.op_a.dot(self.x)
-        testing.assert_array_almost_equal(y, expect)
-
-    def test_csrmvEx_with_y(self):
-        if not cusparse.check_availability('csrmvEx'):
-            pytest.skip('csrmvEx is not available')
-        if self.transa:
-            # no support for transa
-            return
-        a = sparse.csr_matrix(self.a)
-        x = cupy.array(self.x, order='f')
-        y = cupy.array(self.y, order='f')
-        z = cusparse.csrmvEx(
-            a, x, y=y, alpha=self.alpha, beta=self.beta)
-        expect = self.alpha * self.op_a.dot(self.x) + self.beta * self.y
-        assert y is z
-        testing.assert_array_almost_equal(y, expect)
-
 
 @testing.with_requires('scipy')
 class TestCoosort:
@@ -581,50 +538,67 @@ class TestCoosort:
         testing.assert_array_almost_equal(self.a.data[argsort], a.data)
 
 
+class TestCoosortBool:
+
+    @pytest.mark.parametrize('sort_by', ['r', 'c'])
+    @pytest.mark.parametrize('index_dtype', [numpy.int32, numpy.int64])
+    def test_coosort(self, sort_by, index_dtype):
+        row = numpy.array([1, 0, 1, 0], dtype=index_dtype)
+        col = numpy.array([0, 1, 1, 0], dtype=index_dtype)
+        # Stored False entries expose a missing data permutation.
+        data = numpy.array([True, False, True, False])
+        order = numpy.lexsort(
+            (col, row) if sort_by == 'r' else (row, col))
+        x = sparse.coo_matrix._from_parts(
+            cupy.asarray(data), cupy.asarray(row), cupy.asarray(col), (2, 2))
+
+        cusparse.coosort(x, sort_by=sort_by)
+
+        for actual, original in zip(
+                (x.row, x.col, x.data), (row, col, data)):
+            testing.assert_array_equal(actual, original[order])
+
+
 @testing.with_requires('scipy')
 class TestCsrsort:
 
-    @pytest.fixture(autouse=True)
-    def setUp(self):
+    def test_csrsort(self):
         if not cusparse.check_availability('csrsort'):
             pytest.skip('csrsort is not available')
 
-        self.a = scipy.sparse.random(
+        a = scipy.sparse.random(
             1, 1000, density=0.9, dtype=numpy.float32, format='csr')
-        numpy.random.shuffle(self.a.indices)
-        self.a.has_sorted_indices = False
+        numpy.random.shuffle(a.indices)
+        a.has_sorted_indices = False
 
-    def test_csrsort(self):
-        a = sparse.csr_matrix(self.a)
-        cusparse.csrsort(a)
+        b = sparse.csr_matrix(a)
+        cusparse.csrsort(b)
 
-        self.a.sort_indices()
-        testing.assert_array_equal(self.a.indptr, a.indptr)
-        testing.assert_array_equal(self.a.indices, a.indices)
-        testing.assert_array_almost_equal(self.a.data, a.data)
+        a.sort_indices()
+        testing.assert_array_equal(a.indptr, b.indptr)
+        testing.assert_array_equal(a.indices, b.indices)
+        testing.assert_array_almost_equal(a.data, b.data)
 
 
 @testing.with_requires('scipy')
 class TestCscsort:
 
-    @pytest.fixture(autouse=True)
-    def setUp(self):
+    def test_cscsort(self):
         if not cusparse.check_availability('cscsort'):
             pytest.skip('cscsort is not available')
 
-        self.a = scipy.sparse.random(
+        a = scipy.sparse.random(
             1000, 1, density=0.9, dtype=numpy.float32, format='csc')
-        numpy.random.shuffle(self.a.indices)
-        self.a.has_sorted_indices = False
+        numpy.random.shuffle(a.indices)
+        a.has_sorted_indices = False
 
-    def test_cscsort(self):
-        a = sparse.csc_matrix(self.a)
-        cusparse.cscsort(a)
+        b = sparse.csc_matrix(a)
+        cusparse.cscsort(b)
 
-        self.a.sort_indices()
-        testing.assert_array_equal(self.a.indptr, a.indptr)
-        testing.assert_array_equal(self.a.indices, a.indices)
-        testing.assert_array_almost_equal(self.a.data, a.data)
+        a.sort_indices()
+        testing.assert_array_equal(a.indptr, b.indptr)
+        testing.assert_array_equal(a.indices, b.indices)
+        testing.assert_array_almost_equal(a.data, b.data)
 
 
 @testing.parameterize(*testing.product({
@@ -633,7 +607,7 @@ class TestCscsort:
     'shape': [(3, 2), (4, 3)],
     'format': ['csr', 'csc', 'coo'],
 }))
-@testing.with_requires('scipy>=1.2.0')
+@testing.with_requires('scipy')
 class TestSpmv:
 
     alpha = 0.5
@@ -735,7 +709,7 @@ class TestErrorSpmv:
     'dims': [(2, 3, 4), (3, 4, 2)],
     'format': ['csr', 'csc', 'coo'],
 }))
-@testing.with_requires('scipy>=1.2.0')
+@testing.with_requires('scipy')
 class TestSpmm:
 
     alpha = 0.5
@@ -843,12 +817,12 @@ class TestErrorSpmm:
 
         a = sparse.csr_matrix(self.a)
         b = cupy.array(self.b, order='f')
-        with pytest.raises(AssertionError):
+        with pytest.raises(ValueError):
             cusparse.spmm(a, b.T)
 
         a = sparse.csr_matrix(self.a)
         b = cupy.array(self.b)
-        with pytest.raises(AssertionError):
+        with pytest.raises(ValueError):
             cusparse.spmm(a, b)
 
         a = sparse.csr_matrix(self.a)
@@ -1053,6 +1027,37 @@ class TestSparseMatrixConversion:
         testing.assert_array_equal(x.todense(), y)
 
 
+@testing.with_requires('scipy')
+class TestSpMatDescriptorOwnership:
+    # A descriptor stores raw device pointers into the matrix's arrays, and
+    # sparse matrices are mutable: a structure change rebinds a.data /
+    # a.indices / a.indptr, so the descriptor has to own what it points at.
+
+    @pytest.mark.parametrize('fmt', ['csr', 'csc', 'coo'])
+    def test_descriptor_keeps_arrays_alive(self, fmt):
+        a = sparse.random(200, 200, density=0.05, format=fmt,
+                          dtype=numpy.float64)
+        arrs = ((a.data, a.row, a.col) if fmt == 'coo'
+                else (a.data, a.indices, a.indptr))
+        owners = [weakref.ref(x) for x in arrs]
+        desc = cusparse.SpMatDescriptor.create(a)
+        del a, arrs
+        gc.collect()
+        assert all(o() is not None for o in owners)
+        del desc
+        gc.collect()
+        assert all(o() is None for o in owners)
+
+    def test_unsupported_format_still_raises_value_error(self):
+        # The ownership bookkeeping reads format-specific attributes, so
+        # it must not turn an unsupported format into AttributeError.
+        offsets = cupy.array([0], dtype=numpy.int32)
+        data = cupy.ones((1, 20), dtype=numpy.float64)
+        a = sparse.dia_matrix((data, offsets), shape=(20, 20))
+        with pytest.raises(ValueError):
+            cusparse.SpMatDescriptor.create(a)
+
+
 @pytest.mark.parametrize('dims', [(3, 4), (4, 3), (3, None)])
 @pytest.mark.parametrize(
     'dtype', [cupy.float32, cupy.float64, cupy.complex64, cupy.complex128])
@@ -1083,6 +1088,9 @@ class TestSpsm:
         else:
             diag = numpy.diag(numpy.random.uniform(0.1, 1, m).astype(dtype))
         a = a - numpy.diag(a.diagonal()) + diag
+
+        # Avoid SciPy future warning to move to returning arrays:
+        a = scipy.sparse.csr_matrix(a)
 
         if lower:
             a = scipy.sparse.tril(a)
@@ -1120,10 +1128,6 @@ class TestSpsm:
     def test_spsm(self, lower, unit_diag, transa, b_order, dtype, format):
         if not cusparse.check_availability('spsm'):
             pytest.skip('spsm is not available')
-        if not runtime.is_hip and _cusparse.get_build_version() < 11701:
-            # earlier than CUDA 11.6
-            if b_order == 'c':
-                pytest.skip("Older CUDA has a bug")
         if runtime.is_hip:
             if format == 'coo' or b_order == 'c':
                 pytest.skip('may be buggy or not supported')
@@ -1148,3 +1152,134 @@ class TestSpsm:
         else:
             tol = 1e-12
         testing.assert_allclose(lhs, rhs, rtol=tol, atol=tol)
+
+    def test_spsm_reuse(self, lower, unit_diag, transa, b_order, dtype,
+                        format):
+        # Solves after the first reuse the cached analysis (#8580); each
+        # must see the values of its own right-hand side.
+        if not cusparse.check_availability('spsm'):
+            pytest.skip('spsm is not available')
+        if runtime.is_hip:
+            if format == 'coo' or b_order == 'c':
+                pytest.skip('may be buggy or not supported')
+        a = self.sparse_matrix(self.a)
+        solver = cusparse._SpSM(
+            a, lower=lower, unit_diag=unit_diag, transa=transa)
+
+        if transa == 'N':
+            op_a = self.op_a
+        elif transa == 'T':
+            op_a = self.op_a.T
+        else:
+            op_a = self.op_a.conj().T
+
+        if dtype in (cupy.float32, cupy.complex64):
+            tol = 1e-5
+        else:
+            tol = 1e-12
+
+        for k in range(3):
+            op_b = (k + 1) * self.op_b
+            b = cupy.array(op_b, order=b_order)
+            c = solver.solve(b, alpha=self.alpha)
+            lhs = op_a.dot(c.get())
+            testing.assert_allclose(
+                lhs, self.alpha * op_b, rtol=tol, atol=tol)
+
+
+@testing.with_requires('scipy')
+class TestSpsmNanWorkspace:
+
+    @pytest.mark.parametrize(
+        'dtype',
+        [cupy.float32, cupy.float64, cupy.complex64, cupy.complex128])
+    @pytest.mark.parametrize('transa', ['N', 'T', 'H'])
+    def test_spsm_c_order_dirty_workspace(self, monkeypatch, dtype, transa):
+        if not cusparse.check_availability('spsm'):
+            pytest.skip('spsm is not available')
+        if runtime.is_hip:
+            pytest.skip('C-order b not supported on HIP')
+        if transa == 'H' and dtype in (cupy.float32, cupy.float64):
+            pytest.skip('conjugate transpose not distinct for real dtypes')
+
+        m, n = 10, 4
+        a_np = numpy.tril(numpy.ones((m, m), dtype=dtype))
+        a_sp = scipy.sparse.csr_matrix(a_np)
+        a_cp = sparse.csr_matrix(a_sp)
+        b_np = numpy.ones((m, n), dtype=dtype, order='C')
+        b_cp = cupy.array(b_np, order='C')
+
+        orig_empty = cupy.empty
+
+        def dirty_empty(shape, dtype=float, order='C'):
+            arr = orig_empty(shape, dtype=dtype, order=order)
+            arr.view(cupy.uint8).fill(0xFF)
+            return arr
+
+        monkeypatch.setattr(cusparse._cupy, 'empty', dirty_empty)
+        c = cusparse.spsm(a_cp, b_cp, lower=True, transa=transa)
+
+        op_a = {'N': a_sp, 'T': a_sp.T, 'H': a_sp.conj().T}[transa]
+        tol = 1e-5 if dtype in (cupy.float32, cupy.complex64) else 1e-12
+        testing.assert_allclose(op_a.dot(c.get()), b_np, rtol=tol, atol=tol)
+
+    def test_spsm_c_order_reuse_after_nan(self):
+        if not cusparse.check_availability('spsm'):
+            pytest.skip('spsm is not available')
+        if runtime.is_hip:
+            pytest.skip('C-order b not supported on HIP')
+
+        m, n = 10, 4
+        dtype = cupy.complex128
+        a_np = numpy.tril(numpy.ones((m, m), dtype=dtype))
+        a_sp = scipy.sparse.csr_matrix(a_np)
+        a_cp = sparse.csr_matrix(a_sp)
+
+        solver = cusparse._SpSM(a_cp, lower=True, transa='N')
+        b_nan = cupy.full(
+            (m, n), numpy.nan + 1j * numpy.nan, dtype=dtype, order='C')
+        solver.solve(b_nan)
+
+        b_np = numpy.full((m, n), 2.0 + 1.0j, dtype=dtype, order='C')
+        c = solver.solve(cupy.array(b_np, order='C'))
+        testing.assert_allclose(
+            a_sp.dot(c.get()), b_np, rtol=1e-12, atol=1e-12)
+
+
+class TestCheckAvailabilityVersionSkew:
+    # Regression for the wheel-based CI: a wheel built against a newer
+    # cuSPARSE (e.g. CUDA 13.3 in the build stage) is tested against an
+    # older runtime cuSPARSE (e.g. CUDA 13.0). SoftLink resolves symbols
+    # at runtime, so check_availability must not advertise APIs that the
+    # runtime library does not expose.
+
+    _API = '__test_version_skew__'
+    _THRESHOLD = 12801
+
+    @pytest.fixture(autouse=True)
+    def _register(self, monkeypatch):
+        table = dict(cusparse._available_cusparse_version)
+        table[self._API] = (self._THRESHOLD, None)
+        monkeypatch.setattr(
+            cusparse, '_available_cusparse_version', table)
+        # Force the classic (non-cuda-python) branch; the cuda-python
+        # branch already uses runtime and is unaffected by this fix.
+        monkeypatch.setattr(
+            _cusparse, 'is_cuda_python_build', lambda: False,
+            raising=False)
+        cupy.clear_memo()
+        yield
+        cupy.clear_memo()
+
+    @pytest.mark.parametrize('build,runtime_,expected', [
+        (12801, 12801, True),   # both meet threshold
+        (12602, 12602, False),  # both below
+        (12602, 12801, False),  # build too old (already correct before fix)
+        (12801, 12602, False),  # newer wheel on older runtime -- the bug
+    ])
+    def test_min_of_build_and_runtime(
+            self, monkeypatch, build, runtime_, expected):
+        monkeypatch.setattr(
+            _cusparse, 'get_build_version', lambda: build)
+        monkeypatch.setattr(cusparse, 'getVersion', lambda: runtime_)
+        assert cusparse.check_availability(self._API) is expected

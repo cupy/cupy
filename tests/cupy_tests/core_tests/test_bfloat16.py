@@ -30,6 +30,136 @@ TEST_VALUES = numpy.array(
     dtype=BF16)
 
 
+@pytest.mark.parametrize('axis', [None, 0, 1, -1])
+@pytest.mark.parametrize('shape', [(16,), (2, 8)])
+@pytest.mark.parametrize('descending', [False, True])
+@pytest.mark.parametrize('use_method', [False, True])
+@pytest.mark.parametrize('func', ['sort', 'argsort'])
+def test_sorting(func, use_method, descending, axis, shape):
+    if axis == 1 and len(shape) == 1:
+        pytest.skip('axis out of bounds')
+    if use_method and func == 'sort' and axis is None:
+        pytest.skip('ndarray.sort requires an integer axis')
+
+    # Include duplicate values, signed zeros, NaNs of both signs, and values
+    # outside float16's range. Use float32 as the reference so NumPy's sorting
+    # order for ml_dtypes does not affect the expected NaN placement.
+    values = numpy.array([
+        numpy.nan, 3, -0., 1e30, -numpy.inf, 3, numpy.inf, 0.,
+        -numpy.nan, -1e30, 1e-30, -1e-30, -2, 3, numpy.nan, 0.,
+    ], dtype=BF16).reshape(shape)
+    reference = values.astype(numpy.float32)
+    keys = -reference if descending else reference
+    indices = numpy.argsort(keys, axis=axis, kind='stable')
+    if func == 'argsort':
+        expected = indices
+    elif axis is None:
+        expected = reference.ravel()[indices]
+    else:
+        expected = numpy.take_along_axis(reference, indices, axis=axis)
+
+    a = cupy.asarray(values)
+    if use_method:
+        result = getattr(a, func)(axis=axis, descending=descending)
+        if func == 'sort':
+            result = a
+    else:
+        result = getattr(cupy, func)(a, axis=axis, descending=descending)
+    if func == 'sort':
+        assert result.dtype == BF16
+        result = result.astype(numpy.float32)
+    testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('descending', [False, True])
+@pytest.mark.parametrize('func', ['sort', 'argsort'])
+def test_sorting_all_encodings(func, descending):
+    # Cover every encoding twice, including signaling/quiet NaNs of both
+    # signs, their payloads, infinities, subnormals, and signed zero. Check
+    # original bits so canonicalizing values instead of keys cannot pass.
+    bits = numpy.tile(numpy.arange(65536, dtype=numpy.uint16), 2)
+    numpy.random.default_rng(0).shuffle(bits)
+    values = bits.view(BF16)
+    reference = values.astype(numpy.float32)
+    keys = -reference if descending else reference
+    indices = numpy.argsort(keys, kind='stable')
+
+    result = getattr(cupy, func)(cupy.asarray(values), descending=descending)
+    if func == 'argsort':
+        testing.assert_array_equal(result, indices)
+    else:
+        testing.assert_array_equal(result.view(numpy.uint16), bits[indices])
+
+
+def test_lexsort():
+    keys = numpy.array([
+        [3, 1, 2, 1, numpy.nan, -numpy.inf, 1, numpy.inf],
+        [0, 0, 0, 0, numpy.nan, 0, 0, numpy.nan],
+    ], dtype=BF16)
+    expected = numpy.lexsort(keys.astype(numpy.float32))
+    testing.assert_array_equal(cupy.lexsort(cupy.asarray(keys)), expected)
+
+
+@pytest.mark.parametrize('shape', [(0,), (2, 0), (0, 3), (1,)])
+@pytest.mark.parametrize('func', ['sort', 'argsort'])
+def test_sorting_empty_or_singleton(shape, func):
+    a = cupy.zeros(shape, dtype=BF16)
+    result = getattr(cupy, func)(a)
+    assert result.shape == shape
+    assert result.dtype == (
+        BF16 if func == 'sort' else numpy.dtype(numpy.intp))
+    testing.assert_array_equal(result.astype(numpy.float32),
+                               numpy.zeros(shape, dtype=numpy.float32))
+
+
+@pytest.mark.parametrize('side', ['left', 'right'])
+@pytest.mark.parametrize('use_sorter', [False, True])
+@pytest.mark.parametrize('query_dtype', [BF16, numpy.float32, numpy.int32])
+def test_searchsorted(side, use_sorter, query_dtype):
+    values = TEST_VALUES.astype(numpy.float32)
+    queries = numpy.array([-10, -1, 0, 1, 2, 10], dtype=query_dtype)
+    if query_dtype != numpy.int32:
+        queries = numpy.concatenate([
+            queries, numpy.array([numpy.nan, -numpy.inf, numpy.inf],
+                                 dtype=query_dtype)])
+    sorter = numpy.argsort(values, kind='stable') if use_sorter else None
+    if not use_sorter:
+        values = numpy.sort(values)
+    expected = numpy.searchsorted(values, queries.astype(numpy.float32),
+                                  side=side, sorter=sorter)
+    result = cupy.searchsorted(
+        cupy.asarray(values.astype(BF16)), cupy.asarray(queries), side=side,
+        sorter=None if sorter is None else cupy.asarray(sorter))
+    testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('right', [False, True])
+@pytest.mark.parametrize('decreasing', [False, True])
+def test_digitize(right, decreasing):
+    bins = numpy.array([-numpy.inf, -1, 0, 0, 1, numpy.inf], dtype=BF16)
+    if decreasing:
+        bins = bins[::-1].copy()
+    expected = numpy.digitize(TEST_VALUES.astype(numpy.float32),
+                              bins.astype(numpy.float32), right=right)
+    result = cupy.digitize(cupy.asarray(TEST_VALUES), cupy.asarray(bins),
+                           right=right)
+    testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize('func', ['partition', 'argpartition'])
+@pytest.mark.parametrize('size', [16, 20000])
+def test_partition(func, size):
+    # Exercise both the Thrust fallback and the partial-selection kernels.
+    values = numpy.random.default_rng(0).normal(size=size).astype(BF16)
+    a = cupy.asarray(values)
+    result = getattr(cupy, func)(a, 5)
+    if func == 'argpartition':
+        result = a[result]
+    expected = numpy.sort(values.astype(numpy.float32))[:6]
+    testing.assert_array_equal(
+        cupy.sort(result[:6]).astype(numpy.float32), expected)
+
+
 @pytest.mark.parametrize("start,stop,step", [
     (0, 10, 1),
     (0, 10, 2),
@@ -56,6 +186,8 @@ def test_arange(xp, start, stop, step):
     # Misc:
     'cbrt', 'square', 'fabs', 'sign', 'reciprocal',
 ])
+@pytest.mark.filterwarnings(  # Fix deprecated in 2.5 (use trunc)
+    'ignore:numpy.fix is deprecated:DeprecationWarning')
 @numpy.errstate(all='ignore')
 @testing.numpy_cupy_allclose(rtol=TOL, atol=TOL)
 def test_unary(xp, func):
@@ -165,9 +297,12 @@ def test_ldexp(xp):
     # Make size large enough that float32 compute type should matter
     ((10, 20_000), (20_000, 10)),
     ((30_000,), (30_000,)),
+    # Batched matmul:
+    ((2, 10, 20_000), (2, 20_000, 10)),
+    # Broadcast batched matmul (`_mat_ptrs` + `sgemmBatched`):
+    ((1, 10, 20_000), (2, 20_000, 10)),
 ])
 @testing.numpy_cupy_allclose(rtol=TOL, atol=TOL)
-@pytest.mark.skipif(runtime.is_hip, reason="Matrix version crashed CI.")
 def test_matmul(xp, shapes):
     shape_a, shape_b = shapes
     a = testing.shaped_arange(shape_a, xp, dtype=BF16)
@@ -225,6 +360,47 @@ def test_reductions_large(xp, func, data):
     return res
 
 
+@pytest.mark.parametrize('func', ['var', 'std'])
+@testing.numpy_cupy_allclose(rtol=2 * TOL, atol=2 * TOL)
+def test_var_std(xp, func):
+    # Same as reduction test above, but with larger tolerance.
+    a = xp.asarray(TEST_VALUES.reshape(3, 4))
+    with numpy.errstate(all='ignore'):
+        return getattr(xp, func)(a)
+
+
+@pytest.mark.parametrize('func', ['cumsum', 'cumprod'])
+@testing.numpy_cupy_allclose(rtol=TOL, atol=TOL)
+def test_scan(xp, func):
+    a = xp.asarray(TEST_VALUES.reshape(3, 4))
+    with numpy.errstate(all='ignore'):
+        return getattr(xp, func)(a)
+
+
+@pytest.mark.parametrize('func', ['var', 'std'])
+@testing.numpy_cupy_allclose(rtol=2 * TOL, atol=2 * TOL)
+def test_var_std_large(xp, func):
+    # Check float32 compute type (same as above but with larger tolerance).
+    a = xp.asarray(numpy.arange(1, 10_000), dtype=BF16)
+    if xp == numpy:
+        a = a.astype(numpy.float32)
+        res = getattr(xp, func)(a).astype(BF16)
+    else:
+        res = getattr(xp, func)(a)
+    return res
+
+
+@pytest.mark.parametrize('func', ['var', 'std'])
+def test_var_std_out(func):
+    # Using `out=` does not change computation precision.
+    a = cupy.arange(10_000, dtype=BF16)
+    no_out = getattr(cupy, func)(a)
+    out = cupy.empty((), dtype=BF16)
+    ret = getattr(cupy, func)(a, out=out)
+    assert ret is out
+    cupy.testing.assert_array_equal(out, no_out)
+
+
 @pytest.mark.parametrize('from_dtype', [
     numpy.float16, numpy.float32, numpy.float64, numpy.int8, numpy.int32])
 @testing.numpy_cupy_allclose(rtol=TOL, atol=TOL)
@@ -245,19 +421,64 @@ def test_astype_from_bfloat16(xp, to_dtype):
     return a.astype(to_dtype)
 
 
+# Values that double-round through float32, plus rounding boundaries.
+ROUNDING_VALUES = [
+    (numpy.float64, 1.0 + 2.0**-8 + 2.0**-26, 0x3f81),
+    (numpy.float64, numpy.nextafter(1.01171875, 0.0), 0x3f81),
+    (numpy.float64, 1.0 + 2.0**-8, 0x3f80),
+    (numpy.float64, 127.5 * 2.0**-133, 0x0080),
+    (numpy.float64, numpy.nextafter(2.0**-134, numpy.inf), 0x0001),
+    (numpy.float64, numpy.nextafter(
+        (2.0 - 2.0**-8) * 2.0**127, 0.0), 0x7f7f),
+    (numpy.float64, -(1.0 + 2.0**-8 + 2.0**-26), 0xbf81),
+    (numpy.int32, 16842753, 0x4b81),
+    (numpy.uint32, 16842753, 0x4b81),
+    (numpy.int64, 16973823, 0x4b81),
+    (numpy.uint64, 16973823, 0x4b81),
+    (numpy.int64, -16973823, 0xcb81),
+    (numpy.int32, -16973823, 0xcb81),
+    (numpy.int64, 16973824, 0x4b82),
+    (numpy.int32, -(2**31), 0xcf00),
+    (numpy.uint32, 2**32 - 1, 0x4f80),
+    (numpy.int64, -(2**63), 0xdf00),
+    (numpy.uint64, 2**64 - 1, 0x5f80),
+]
+
+
+@pytest.mark.parametrize('source_dtype, value, expected', ROUNDING_VALUES)
+def test_astype_to_bfloat16_rounding(source_dtype, value, expected):
+    a = cupy.asarray(numpy.array([value], dtype=source_dtype))
+    result = a.astype(BF16)
+    assert int(result.view(cupy.uint16).get()[0]) == expected
+
+
 @pytest.mark.parametrize('func', [
     lambda x: x + ml_dtypes.bfloat16(numpy.inf),
     lambda x: x + x,
     lambda x: cupy.sqrt(x),
     lambda x: x.astype(numpy.float32),
     lambda x: x + ml_dtypes.bfloat16(2),
-    lambda x: x.sum(),
+    lambda x: cupy.sum(x),  # prefer cupy.sum as attr only works for new path
 ])
-def test_fusion_basic(func):
+@pytest.mark.parametrize('old_fusion', [True, False])
+def test_fusion_basic(func, old_fusion):
     # NOTE(seberg): As of writing v14.0 no attempt made for old-fusion.
     arr = cupy.asarray(TEST_VALUES)
     expected = func(arr)
+    count = 0
 
-    fused = cupy._core.new_fusion.Fusion(func, 'bf16_fuse_test')
+    def count_calls(x):
+        nonlocal count
+        count += 1
+        return func(x)
+
+    if old_fusion:
+        fused = cupy._core.fusion.Fusion(count_calls, 'bf16_fuse_test')
+    else:
+        fused = cupy._core.new_fusion.Fusion(count_calls, 'bf16_fuse_test')
+
     actual = fused(arr)
+    # If old-fusion doesn't work, it would try again with new fusion and
+    # count_calls would be called twice, so ensure that isn't the case.
+    assert count == 1
     cupy.testing.assert_allclose(actual, expected, rtol=TOL, atol=TOL)

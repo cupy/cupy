@@ -220,13 +220,47 @@ class TestGUFuncDtype:
     @testing.for_all_dtypes(name='dtype_o', no_bool=True, no_complex=True)
     def test_dtypes(self, dtype_i, dtype_o):
         x = testing.shaped_arange((2, 3, 4, 5), dtype=dtype_i)
-        if numpy.can_cast(dtype_o, x.dtype):
-            def func(x):
-                return x
-            gufunc = _GUFunc(func, '(i,j)->(i,j)')
+
+        def func(x):
+            assert x.dtype == dtype_o
+            return x
+
+        gufunc = _GUFunc(func, '(i,j)->(i,j)')
+        if numpy.can_cast(x.dtype, dtype_o, casting='same_kind'):
             z = gufunc(x, dtype=dtype_o)
             assert z.dtype == dtype_o
-            testing.assert_allclose(z, x)
+            testing.assert_allclose(z, x.astype(dtype_o))
+        else:
+            with pytest.raises(TypeError):
+                gufunc(x, dtype=dtype_o)
+
+    def test_dtype_casts_inputs_before_func(self):
+        seen_dtypes = []
+
+        def func(x, y):
+            seen_dtypes.append((x.dtype, y.dtype))
+            return x * y
+
+        gufunc = _GUFunc(func, '(i),(i)->(i)')
+        x = cupy.array([30], dtype=cupy.int8)
+        y = cupy.array([5], dtype=cupy.int8)
+        z = gufunc(x, y, dtype=cupy.int16)
+        assert seen_dtypes == [(numpy.dtype(numpy.int16),
+                                numpy.dtype(numpy.int16))]
+        assert z.dtype == numpy.int16
+        testing.assert_array_equal(z, cupy.array([150], dtype=cupy.int16))
+
+    def test_three_inputs_result_type(self):
+        def func(x, y, z):
+            return x + y + z
+
+        gufunc = _GUFunc(func, '(i),(i),(i)->(i)')
+        x = cupy.array([1], dtype=cupy.int8)
+        y = cupy.array([1.5], dtype=cupy.float32)
+        z = cupy.array([1], dtype=cupy.int8)
+        out = gufunc(x, y, z)
+        assert out.dtype == numpy.float32
+        testing.assert_allclose(out, cupy.array([3.5], dtype=cupy.float32))
 
 
 class TestGUFuncOrder:
@@ -292,7 +326,7 @@ class TestGUFuncSignatures:
             else:
                 assert dtypes_access[dtype] == default
 
-    @pytest.mark.parametrize('sig,', ['ii->i', 'i', ('i', 'i', 'i')])
+    @pytest.mark.parametrize('sig', ['ii->i', 'i', ('i', 'i', 'i')])
     def test_signature_lookup(self, sig):
         called = False
 
@@ -320,7 +354,7 @@ class TestGUFuncSignatures:
         assert z.dtype == numpy.int32
         assert called
 
-    @pytest.mark.parametrize('sigs,', [('i',), ('',), ('iii->i',), ('ii->',)])
+    @pytest.mark.parametrize('sigs', [('i',), ('',), ('iii->i',), ('ii->',)])
     def test_invalid_signatures(self, sigs):
 
         def default(x, y):
@@ -329,7 +363,7 @@ class TestGUFuncSignatures:
         with pytest.raises(ValueError):
             _GUFunc(default, '(i),(i)->(i)', signatures=sigs)
 
-    @pytest.mark.parametrize('sig,', ['i->i', 'id->i', ''])
+    @pytest.mark.parametrize('sig', ['i->i', 'id->i', ''])
     def test_invalid_lookup(self, sig):
 
         def default(x, y):

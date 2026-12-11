@@ -58,6 +58,9 @@ Raw statistical functions
    ndtr
    log_ndtr
    ndtri
+   ndtri_exp
+   owens_t
+   tklmbda
    logit
    expit
    log_expit
@@ -136,8 +139,12 @@ Error function and Fresnel integrals
    erf
    erfc
    erfcx
+   erfi
    erfinv
    erfcinv
+   wofz
+   dawsn
+   voigt_profile
 
 
 Legendre functions
@@ -147,7 +154,7 @@ Legendre functions
    :toctree: generated/
 
    lpmv
-   sph_harm_y
+   sph_harm
 
 
 Lambert W and related functions
@@ -165,7 +172,7 @@ Other special functions
 .. autosummary::
    :toctree: generated/
 
-   # agm
+   agm
    # bernoulli
    binom
    # diric

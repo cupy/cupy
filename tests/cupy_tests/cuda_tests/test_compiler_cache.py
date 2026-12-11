@@ -2,12 +2,22 @@ from __future__ import annotations
 
 import os
 import tempfile
+from unittest import mock
+
+import pytest
 
 from cupy.cuda._compiler_cache import (
     DiskKernelCacheBackend,
     _hash_length,
     _default_cache_dir,
+    _hash_hexdigest,
 )
+
+
+def test_hash_hexdigest_chunks():
+    chunks = ('', b'a', '\u03b2', b'', 'c')
+    assert _hash_hexdigest(*chunks) == _hash_hexdigest(b'\0a\0\xce\xb2\0\0c')
+    assert _hash_hexdigest(*chunks, sep=None) == _hash_hexdigest(b'a\xce\xb2c')
 
 
 class TestDiskKernelCacheBackend:
@@ -122,3 +132,35 @@ class TestDiskKernelCacheBackend:
             name = 'test.cubin'
             backend._write_encoded(name, backend._encode_cubin(cubin))
             assert backend.load(name) == cubin
+
+    @pytest.mark.thread_unsafe(reason="uses mock.patch")
+    def test_write_encoded_tolerates_concurrent_replace_permission_error(
+        self,
+    ):
+        """Test _write_encoded swallows a racing os.replace() error."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            backend = DiskKernelCacheBackend(cache_dir=tmpdir)
+            with mock.patch(
+                'cupy.cuda._compiler_cache.os.replace',
+                side_effect=PermissionError,
+            ):
+                # Should not raise.
+                backend._write_encoded('test.cubin', b'data')
+
+    @pytest.mark.parametrize(
+        'open_error', [PermissionError, FileNotFoundError])
+    @pytest.mark.thread_unsafe(reason="uses mock.patch")
+    def test_load_tolerates_concurrent_replace_errors(self, open_error):
+        """Test load treats a racing open() error as a cache miss."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            backend = DiskKernelCacheBackend(cache_dir=tmpdir)
+            name = 'test.cubin'
+            backend._write_encoded(name, backend._encode_cubin(b'cubin'))
+
+            with mock.patch(
+                'cupy.cuda._compiler_cache.open',
+                side_effect=open_error,
+                create=True,
+            ):
+                result = backend.load(name)
+            assert result is None

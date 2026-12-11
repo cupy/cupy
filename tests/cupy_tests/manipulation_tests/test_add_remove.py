@@ -8,7 +8,7 @@ import cupy
 from cupy import testing
 
 
-class TestDelete(unittest.TestCase):
+class TestDelete:
 
     @testing.numpy_cupy_array_equal()
     def test_delete_with_no_axis(self, xp):
@@ -53,8 +53,42 @@ class TestDelete(unittest.TestCase):
             pytest.xfail('HIP may have a bug')
         return xp.delete(arr, indices)
 
+    def test_delete_array_like_input(self):
+        arr = [[0, 1, 2], [3, 4, 5]]
+        with pytest.raises(ValueError):
+            cupy.delete(arr, [1], axis=1)
 
-class TestAppend(unittest.TestCase):
+    @pytest.mark.parametrize('make_obj', [
+        pytest.param(lambda xp: [], id='empty_list'),
+        pytest.param(lambda xp: (), id='empty_tuple'),
+        pytest.param(lambda xp: [0, 2], id='int_list'),
+        pytest.param(lambda xp: [True, False, True], id='matching_bool_list'),
+        pytest.param(lambda xp: (0, True), id='mixed_tuple'),
+        pytest.param(lambda xp: xp.array([], dtype=xp.int_),
+                     id='empty_int_array'),
+        pytest.param(lambda xp: xp.array([0, 2]), id='int_array'),
+        pytest.param(lambda xp: xp.array([-1, -3]),
+                     id='negative_int_array'),
+        # The following raise ValueError (wrong-size or scalar bool masks).
+        pytest.param(lambda xp: True, id='scalar_true'),
+        pytest.param(lambda xp: False, id='scalar_false'),
+        pytest.param(lambda xp: [True, False], id='wrong_size_bool_list'),
+        pytest.param(lambda xp: xp.array(True), id='zerodim_bool_array'),
+        pytest.param(lambda xp: xp.array([True, False]),
+                     id='wrong_size_bool_array'),
+        pytest.param(lambda xp: xp.array([], dtype=xp.bool_),
+                     id='empty_bool_array'),
+        # The following raise IndexError (non-integer index arrays).
+        pytest.param(lambda xp: xp.array([1.5]), id='float_array_single'),
+        pytest.param(lambda xp: xp.array([0., 2.]), id='float_array_multi'),
+    ])
+    @testing.numpy_cupy_array_equal(accept_error=(ValueError, IndexError))
+    def test_delete_obj_variants(self, xp, make_obj):
+        arr = xp.array([10, 20, 30])
+        return xp.delete(arr, make_obj(xp))
+
+
+class TestAppend:
 
     @testing.for_all_dtypes_combination(
         names=['dtype1', 'dtype2'], no_bool=True)
@@ -67,6 +101,7 @@ class TestAppend(unittest.TestCase):
     @testing.for_all_dtypes_combination(
         names=['dtype1', 'dtype2'], no_bool=True)
     @testing.numpy_cupy_array_equal()
+    @pytest.mark.filterwarnings("ignore:.*append.*scalar:FutureWarning")
     def test_scalar_lhs(self, xp, dtype1, dtype2):
         scalar = xp.dtype(dtype1).type(10).item()
         return xp.append(scalar, xp.arange(20, dtype=dtype2))
@@ -74,9 +109,24 @@ class TestAppend(unittest.TestCase):
     @testing.for_all_dtypes_combination(
         names=['dtype1', 'dtype2'], no_bool=True)
     @testing.numpy_cupy_array_equal()
+    @pytest.mark.filterwarnings("ignore:.*append.*scalar:FutureWarning")
     def test_scalar_rhs(self, xp, dtype1, dtype2):
         scalar = xp.dtype(dtype2).type(10).item()
         return xp.append(xp.arange(20, dtype=dtype1), scalar)
+
+    @pytest.mark.parametrize(
+        "val1,val2,expected_dtype",
+        # Cover (relevant) branches for the future warning that
+        # NumPy also gives since NumPy 2.6. (expedcted dtype is still old one)
+        [(cupy.ones(3, dtype="float32"), 1.0, "float64"),
+         (cupy.ones(3, dtype="uint8"), 200, "int64"),
+         (cupy.ones(3, dtype="float32"), 1j, "complex128")])
+    def test_scalar_futurewarning(self, val1, val2, expected_dtype):
+        # Note that the above tests, cover the actual result dtype.
+        with pytest.warns(FutureWarning, match="append.*scalar"):
+            assert cupy.append(val1, val2).dtype == cupy.dtype(expected_dtype)
+        with pytest.warns(FutureWarning, match="append.*scalar"):
+            assert cupy.append(val2, val1).dtype == cupy.dtype(expected_dtype)
 
     @testing.for_all_dtypes_combination(
         names=['dtype1', 'dtype2'], no_bool=True)

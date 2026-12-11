@@ -264,7 +264,7 @@ def eigh(a, UPLO='L'):
         v = cupy.empty(a.shape, v_dtype)
         return w, v
 
-    if a.ndim > 2 or runtime.is_hip:
+    if a.ndim > 2:
         w, v = cupyx.cusolver.syevj(a, UPLO, True)
         return w, v
     else:
@@ -307,6 +307,7 @@ def eig(a):
 
     if a.size == 0:
         _, v_dtype = _util.linalg_common_type(a)
+        v_dtype = numpy.dtype(v_dtype.char.upper())
         w = cupy.empty(a.shape[:-1], v_dtype)
         v = cupy.empty(a.shape, v_dtype)
         return w, v
@@ -349,7 +350,7 @@ def eigvalsh(a, UPLO='L'):
         w_dtype = v_dtype.char.lower()
         return cupy.empty(a.shape[:-1], w_dtype)
 
-    if a.ndim > 2 or runtime.is_hip:
+    if a.ndim > 2:
         return cupyx.cusolver.syevj(a, UPLO, False)
     else:
         return _syevd(a, UPLO, False)[0]
@@ -386,6 +387,7 @@ def eigvals(a):
 
     if a.size == 0:
         _, v_dtype = _util.linalg_common_type(a)
+        v_dtype = numpy.dtype(v_dtype.char.upper())
         w = cupy.empty(a.shape[:-1], v_dtype)
         return w
 

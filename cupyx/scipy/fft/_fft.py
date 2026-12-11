@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from numbers import Number
-import warnings
 
 import numpy as np
 
@@ -9,10 +8,7 @@ import cupy
 
 from cupy.fft._fft import _fft, _default_fft_func, _swap_direction
 
-_scipy_150 = False
-_scipy_160 = False
 try:
-    import scipy
     import scipy.fft as _scipy_fft
 except ImportError:
     class _DummyModule:
@@ -20,12 +16,6 @@ except ImportError:
             return None
 
     _scipy_fft = _DummyModule()
-else:
-    from numpy.lib import NumpyVersion as Version
-    _scipy_150 = Version(scipy.__version__) >= Version('1.5.0')
-    _scipy_160 = Version(scipy.__version__) >= Version('1.6.0')
-    del Version
-    del scipy
 
 # Backend support for scipy.fft
 
@@ -55,8 +45,6 @@ def __ua_function__(method, args, kwargs):
     fn = _implemented.get(method, None)
     if fn is None:
         return NotImplemented
-    if 'plan' in kwargs and not _scipy_150:
-        warnings.warn('The \'plan\' argument is supported in SciPy v1.5.0+')
     return fn(*args, **kwargs)
 
 
@@ -105,7 +93,7 @@ def fft(x, n=None, axis=-1, norm=None, overwrite_x=False, *, plan=None):
 
     .. seealso:: :func:`scipy.fft.fft`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
     return _fft(x, (n,), (axis,), norm, cufft.CUFFT_FORWARD,
                 overwrite_x=overwrite_x, plan=plan)
 
@@ -139,7 +127,7 @@ def ifft(x, n=None, axis=-1, norm=None, overwrite_x=False, *, plan=None):
 
     .. seealso:: :func:`scipy.fft.ifft`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
     return _fft(x, (n,), (axis,), norm, cufft.CUFFT_INVERSE,
                 overwrite_x=overwrite_x, plan=plan)
 
@@ -238,7 +226,7 @@ def fftn(x, s=None, axes=None, norm=None, overwrite_x=False, *, plan=None):
 
     .. seealso:: :func:`scipy.fft.fftn`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     s = _assequence(s)
     axes = _assequence(axes)
@@ -276,7 +264,7 @@ def ifftn(x, s=None, axes=None, norm=None, overwrite_x=False, *, plan=None):
 
     .. seealso:: :func:`scipy.fft.ifftn`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     s = _assequence(s)
     axes = _assequence(axes)
@@ -318,7 +306,7 @@ def rfft(x, n=None, axis=-1, norm=None, overwrite_x=False, *, plan=None):
     .. seealso:: :func:`scipy.fft.rfft`
 
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     return _fft(x, (n,), (axis,), norm, cufft.CUFFT_FORWARD, 'R2C',
                 overwrite_x=overwrite_x, plan=plan)
@@ -353,7 +341,7 @@ def irfft(x, n=None, axis=-1, norm=None, overwrite_x=False, *, plan=None):
 
     .. seealso:: :func:`scipy.fft.irfft`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
     return _fft(x, (n,), (axis,), norm, cufft.CUFFT_INVERSE, 'C2R',
                 overwrite_x=overwrite_x, plan=plan)
 
@@ -461,7 +449,7 @@ def rfftn(x, s=None, axes=None, norm=None, overwrite_x=False, *, plan=None):
 
     .. seealso:: :func:`scipy.fft.rfftn`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     s = _assequence(s)
     axes = _assequence(axes)
@@ -503,7 +491,7 @@ def irfftn(x, s=None, axes=None, norm=None, overwrite_x=False, *, plan=None):
 
     .. seealso:: :func:`scipy.fft.irfftn`
     """
-    from cupy.cuda import cufft
+    cufft = cupy.cuda.cufft  # lazy import
 
     s = _assequence(s)
     axes = _assequence(axes)

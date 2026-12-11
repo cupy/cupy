@@ -18,6 +18,9 @@ import tempfile
 import threading
 import warnings
 
+from cuda.pathfinder import find_nvidia_binary_utility
+from cuda.pathfinder import find_nvidia_header_directory
+
 from cupy import __version__ as _cupy_ver
 from cupy._environment import (get_nvcc_path, get_cuda_path)
 from cupy.cuda.compiler import (_get_bool_env_variable, CompileException)
@@ -82,11 +85,17 @@ cdef inline void _set_vars() except*:
 
     _cuda_path = get_cuda_path()
     if _cuda_path is not None:
-        _cuda_include = os.path.join(_cuda_path, 'include')
-        # TODO(leofang): this does not honor conda's new layout
-        _nvprune = os.path.join(_cuda_path, 'bin/nvprune')
-        if not os.path.isfile(_nvprune):
-            _nvprune = None
+        _nvprune = find_nvidia_binary_utility('nvprune')
+        if _nvprune is None:
+            _nvprune = os.path.join(_cuda_path, 'bin/nvprune')
+            if not os.path.isfile(_nvprune):
+                _nvprune = None
+    else:
+        # _prune() needs both nvprune and _cuda_path (for
+        # libcufft_static.a), so skip nvprune if there is no root.
+        _nvprune = None
+
+    _cuda_include = find_nvidia_header_directory('cudart')
 
     _build_ver = str(runtime.runtimeGetVersion())
     _cufft_ver = get_cufft_version()
@@ -206,6 +215,7 @@ cdef inline void _mod_compile(str tempdir, str mod_name, str obj_host) except*:
 # specializations.
 cdef dict _cc_major_map = {
     '12': ('120', '121'),
+    '11': ('110',),
     '10': ('100', '103'),
     '9': ('90',),
     '8': ('80', '86', '87'),
@@ -214,10 +224,27 @@ cdef dict _cc_major_map = {
 
 cdef inline str _prune(str temp_dir, str cache_dir, str _cufft_ver, str arch):
     cdef str cufft_lib_full, cufft_lib_pruned, cufft_lib_temp, cufft_lib_cached
+    cdef str libdir, candidate
 
     if _nvprune:
-        cufft_lib_full = os.path.join(_cuda_path, 'lib64/libcufft_static.a')
-        cufft_lib_pruned = f'cufft_static_{_cufft_ver}_sm{arch[0]}'
+        # _cuda_path may point to either the CUDA Toolkit root (which has
+        # lib64/ on Linux) or a targets/<arch> directory (which has lib/
+        # only; e.g. conda, or a system CTK located via cuda.pathfinder),
+        # so probe both layouts.
+        cufft_lib_full = None
+        for libdir in ('lib64', 'lib'):
+            candidate = os.path.join(_cuda_path, libdir, 'libcufft_static.a')
+            if os.path.isfile(candidate):
+                cufft_lib_full = candidate
+                break
+        if cufft_lib_full is None:
+            # cannot locate the static library; fall back to linking the
+            # full one via nvcc's default library search paths
+            warnings.warn(
+                'libcufft_static.a not found under ' + _cuda_path,
+                RuntimeWarning)
+            return None
+        cufft_lib_pruned = f'cufft_static_{_cufft_ver}_sm{arch[:-1]}'
         cufft_lib_temp = os.path.join(temp_dir,
                                       'lib' + cufft_lib_pruned + '.a')
         cufft_lib_cached = os.path.join(cache_dir,
@@ -451,7 +478,7 @@ cdef class _LegacyCallbackManager(_CallbackManager):
         cdef tuple plan_args
 
         plan_type, plan_args = plan_info
-        plan = getattr(self.mod, plan_type)(*plan_args)
+        plan = getattr(self.mod, plan_type)._create(*plan_args)
         return plan
 
     cpdef set_callbacks(self, plan):
@@ -570,13 +597,6 @@ cdef class _JITCallbackManager(_CallbackManager):
             else:
                 raise NotImplementedError
 
-    cdef str _get_cuda_include(self):
-        global _cuda_path, _cuda_include
-        if _cuda_path is None or _cuda_include is None:
-            _cuda_path = get_cuda_path()
-            _cuda_include = os.path.join(_cuda_path, 'include')
-        return _cuda_include
-
     cdef _sanity_checks(self, cb_load, cb_store, cb_load_data, cb_store_data):
         from cupy.cuda.cufft import getVersion as get_cufft_version
         if runtime._is_hip_environment:
@@ -599,10 +619,11 @@ cdef class _JITCallbackManager(_CallbackManager):
                 raise ValueError('store callback is not given')
 
     cdef bytes compile_lto(self, str source, tuple options):
-        options += ('--std=c++17', '-I' + self._get_cuda_include())
+        options += ('--std=c++17',)
         # TODO(leofang): support log_stream & jitify
         return _compile_with_cache_cuda(
-            source, options, None, get_cache_dir(), to_ltoir=True)
+            source, options, None, to_ltoir=True,
+            use_toolkit_headers=True)
 
     cpdef create_plan(self, intptr_t prealloc_plan, tuple plan_info):
         cdef str plan_type
@@ -610,7 +631,7 @@ cdef class _JITCallbackManager(_CallbackManager):
 
         from cupy.cuda import cufft
         plan_type, plan_args = plan_info
-        plan = getattr(cufft, plan_type)(
+        plan = getattr(cufft, plan_type)._create(
             *plan_args, prealloc_plan=prealloc_plan)
         return plan
 

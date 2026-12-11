@@ -9,6 +9,7 @@ import pytest
 
 import cupy
 from cupy import testing
+from cupy.testing._helper import skip_if_after_baseline
 
 
 @testing.parameterize(*testing.product({
@@ -39,6 +40,7 @@ class TestDot(unittest.TestCase):
 
     @testing.for_all_dtypes_combination(['dtype_a', 'dtype_b'])
     @testing.numpy_cupy_allclose()
+    @pytest.mark.filterwarnings("ignore:.*a.ndim.*b.ndim:DeprecationWarning")
     def test_dot(self, xp, dtype_a, dtype_b):
         shape_a, shape_b = self.shape
         if self.trans_a:
@@ -55,6 +57,7 @@ class TestDot(unittest.TestCase):
     @testing.for_float_dtypes(name='dtype_b')
     @testing.for_float_dtypes(name='dtype_c')
     @testing.numpy_cupy_allclose(accept_error=ValueError)
+    @pytest.mark.filterwarnings("ignore:.*a.ndim.*b.ndim:DeprecationWarning")
     def test_dot_with_out(self, xp, dtype_a, dtype_b, dtype_c):
         shape_a, shape_b = self.shape
         if self.trans_a:
@@ -116,6 +119,7 @@ class TestCrossProduct(unittest.TestCase):
 class TestCrossProductDeprecated(unittest.TestCase):
     @testing.for_all_dtypes_combination(['dtype_a', 'dtype_b'])
     @testing.numpy_cupy_allclose()
+    @skip_if_after_baseline(numpy="2.5", reason="deprecation finalized.")
     def test_cross(self, xp, dtype_a, dtype_b):
         if dtype_a == dtype_b == numpy.bool_:
             # cross does not support bool-bool inputs.
@@ -209,7 +213,14 @@ class TestProduct:
     def test_transposed_dot(self, xp, dtype):
         a = testing.shaped_arange((2, 3, 4), xp, dtype).transpose(1, 0, 2)
         b = testing.shaped_arange((2, 3, 4), xp, dtype).transpose(0, 2, 1)
-        return xp.dot(a, b)
+        if xp is numpy and testing.numpy_satisfies("<2.6"):
+            res = xp.dot(a, b)
+        else:
+            # NumPy 2.6 deprecated this pointing at tensordot, we do too
+            with pytest.warns(DeprecationWarning, match="a.ndim.*b.ndim"):
+                res = xp.dot(a, b)
+
+        return res
 
     @testing.for_all_dtypes()
     @testing.numpy_cupy_allclose()
@@ -217,10 +228,18 @@ class TestProduct:
         a = testing.shaped_arange((2, 3, 4), xp, dtype).transpose(1, 0, 2)
         b = testing.shaped_arange((4, 2, 3), xp, dtype).transpose(2, 0, 1)
         c = xp.ndarray((3, 2, 3, 2), dtype=dtype)
-        xp.dot(a, b, out=c)
+        if xp is numpy and testing.numpy_satisfies("<2.6"):
+            xp.dot(a, b, out=c)
+        else:
+            # NumPy 2.6 deprecated this pointing at tensordot, we do too
+            with pytest.warns(DeprecationWarning, match="a.ndim.*b.ndim"):
+                xp.dot(a, b, out=c)
+
         return c
 
     @testing.for_all_dtypes()
+    # Note that CuPy doesn't warn here (it errors first)
+    @pytest.mark.filterwarnings("ignore:.*a.ndim.*b.ndim:DeprecationWarning")
     def test_transposed_dot_with_out_f_contiguous(self, dtype):
         for xp in (numpy, cupy):
             a = testing.shaped_arange((2, 3, 4), xp, dtype).transpose(1, 0, 2)
@@ -443,6 +462,133 @@ class TestProduct:
                 else arg for arg in [a, b]]
         return xp.kron(*args)
 
+    @pytest.mark.parametrize(
+        "shape_a, shape_b", [
+            # 2-D, empty in `a`
+            ((1, 0), (2, 2)),
+            ((3, 0), (2, 4)),
+            ((0, 3), (2, 4)),
+            ((0, 0), (2, 4)),
+            # 2-D, empty in `b`
+            ((2, 4), (3, 0)),
+            ((2, 4), (0, 0)),
+            # 1-D
+            ((0,), (4,)),
+            ((4,), (0,)),
+            ((0,), (0,)),
+            # >2-D with an empty dim
+            ((2, 0, 3), (1, 4, 2)),
+            ((1, 2, 0), (3, 4, 5)),
+            # mixed ndim, empty operand smaller-rank
+            ((0,), (3, 4)),
+            ((4,), (3, 0)),
+            ((3, 0), (2,)),
+        ]
+    )
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_kron_empty(self, xp, dtype, shape_a, shape_b):
+        a = xp.empty(shape_a, dtype=dtype)
+        b = xp.empty(shape_b, dtype=dtype)
+        return xp.kron(a, b)
+
+    @pytest.mark.parametrize(
+        "shape_b", [(0,), (0, 5), (3, 0), (2, 0, 4)],
+    )
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_kron_zerodim_with_empty(self, xp, dtype, shape_b):
+        # 0-D scalar array × empty array — exercises the early
+        # `cupy.multiply` branch rather than the empty-result short-circuit.
+        a = xp.array(2, dtype=dtype)
+        b = xp.empty(shape_b, dtype=dtype)
+        return xp.kron(a, b)
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_kron_empty_fortran_order(self, xp, dtype):
+        a = xp.empty((3, 0), dtype=dtype, order='F')
+        b = xp.empty((2, 4), dtype=dtype, order='F')
+        return xp.kron(a, b)
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_kron_empty_via_slice(self, xp, dtype):
+        # Empty array produced by zero-length slicing of a non-empty buffer.
+        a = xp.zeros((3, 4), dtype=dtype)[:0]
+        b = xp.zeros((1, 2), dtype=dtype)
+        return xp.kron(a, b)
+
+
+@testing.slow
+@pytest.mark.thread_unsafe(reason='Allocation too large.')
+def test_integer_tensordot_large_indexing():
+    # Dimensions fit int32, but the integer kernel's M * K does not.
+    # This needs just over 4 GiB; uint8 also avoids the int8 cuBLAS path.
+    # At this size the old bounds wrap to a small positive value, keeping
+    # its reads inside the allocation instead of causing invalid accesses.
+    k, m = 2**16 + 1, 2**16
+    a = b = out = None
+    try:
+        try:
+            a = cupy.zeros((2, k), dtype=cupy.uint8)
+            b = cupy.zeros((k, m), dtype=cupy.uint8)
+        except MemoryError:
+            pytest.skip('out of memory in test.')
+
+        # Select the second row, which is zero. The overflowing bound clamps
+        # its reads to the last element of the first row, which is one.
+        # A single contribution avoids masking the error via uint8 wraparound.
+        a[:, 1] = 1
+        b[0, :] = 1
+        out = cupy.tensordot(a, b, axes=1)
+        expected = numpy.zeros((2, m), dtype=numpy.uint8)
+        testing.assert_array_equal(out, expected)
+    finally:
+        del out, b, a
+        cupy.get_default_memory_pool().free_all_blocks()
+
+
+class TestInt8Tensordot:
+    """Smoke test for cupy.tensordot with int8 dtype via tensordot_core."""
+
+    def setup_method(self):
+        if cupy.cuda.runtime.is_hip:
+            pytest.skip('int8 cublasGemmEx path is NVIDIA-only')
+        if int(cupy.cuda.Device().compute_capability) < 61:
+            pytest.skip(
+                'CUBLAS_COMPUTE_32I requires compute capability >= 6.1')
+
+    @testing.numpy_cupy_array_equal()
+    def test_int8_tensordot_aligned(self, xp):
+        """k=16 is IMMA-aligned; exercises the cuBLAS Tensor Core path."""
+        rng = numpy.random.default_rng(seed=7)
+        a = xp.asarray(rng.integers(-5, 5, (8, 16), dtype=numpy.int8))
+        b = xp.asarray(rng.integers(-5, 5, (16, 8), dtype=numpy.int8))
+        return xp.tensordot(a, b, axes=1)
+
+    @testing.numpy_cupy_array_equal()
+    def test_int8_tensordot_unaligned(self, xp):
+        """k=7 is not IMMA-aligned; exercises the alignment-guard fallback."""
+        rng = numpy.random.default_rng(seed=13)
+        a = xp.asarray(rng.integers(-5, 5, (8, 7), dtype=numpy.int8))
+        b = xp.asarray(rng.integers(-5, 5, (7, 8), dtype=numpy.int8))
+        return xp.tensordot(a, b, axes=1)
+
+    @testing.numpy_cupy_array_equal()
+    def test_int8_inner_multidim(self, xp):
+        """ret_shape (2, 3, 3, 2) differs from the 2-D (6, 6) GEMM output."""
+        a = testing.shaped_arange((2, 3, 4), xp, numpy.int8)
+        b = testing.shaped_arange((3, 2, 4), xp, numpy.int8)
+        return xp.inner(a, b)
+
+    @testing.numpy_cupy_array_equal()
+    def test_int8_tensordot_multidim(self, xp):
+        rng = numpy.random.default_rng(seed=21)
+        a = xp.asarray(rng.integers(-5, 5, (2, 3, 8), dtype=numpy.int8))
+        b = xp.asarray(rng.integers(-5, 5, (8, 4, 5), dtype=numpy.int8))
+        return xp.tensordot(a, b, axes=1)
+
 
 @testing.parameterize(*testing.product({
     'params': [
@@ -545,3 +691,63 @@ class TestMatrixPowerBatched:
         a = testing.shaped_arange(shape, xp, dtype)
         a += xp.identity(shape[-1], dtype)
         return xp.linalg.matrix_power(a, n)
+
+
+@pytest.mark.parametrize('shapes', [
+    ((3, 4), (4, 5)),
+    ((1, 1), (1, 1)),
+    ((5, 5), (5, 5)),
+    ((1, 7), (7, 1)),
+])
+class TestLinalgMatmul2D:
+
+    @testing.for_float_dtypes()
+    @testing.numpy_cupy_allclose(atol=1e-3, rtol=1e-3)
+    def test_matmul_2d(self, xp, dtype, shapes):
+        shape_a, shape_b = shapes
+        a = testing.shaped_random(shape_a, xp, dtype)
+        b = testing.shaped_random(shape_b, xp, dtype)
+        return xp.linalg.matmul(a, b)
+
+
+class TestLinalgTensordot:
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_default_axes(self, xp, dtype):
+        x1 = testing.shaped_arange((2, 3, 4), xp, dtype)
+        x2 = testing.shaped_arange((3, 4, 5), xp, dtype)
+        return xp.linalg.tensordot(x1, x2)
+
+    @pytest.mark.parametrize('axes', [
+        0,
+        1,
+        ([1, 2], [0, 1]),
+        ([-1, -2], [-2, -3]),
+    ])
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_axes(self, xp, dtype, axes):
+        x1 = testing.shaped_arange((2, 3, 3), xp, dtype)
+        x2 = testing.shaped_arange((3, 3, 5), xp, dtype)
+        return xp.linalg.tensordot(x1, x2, axes=axes)
+
+    def test_is_cupy_tensordot(self):
+        # `cupy.linalg.tensordot` is just the Array API compatible location
+        # for `cupy.tensordot`, so the two are the same object.
+        assert cupy.linalg.tensordot is cupy.tensordot
+
+
+class TestLinalgMatrixTranspose:
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_array_equal()
+    def test_matrix_transpose(self, xp, dtype):
+        a = testing.shaped_arange((2, 3), xp, dtype)
+        return xp.linalg.matrix_transpose(a)
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_array_equal(accept_error=ValueError)
+    def test_matrix_transpose_error(self, xp, dtype):
+        a = testing.shaped_arange((10,), xp, dtype)
+        return xp.linalg.matrix_transpose(a)

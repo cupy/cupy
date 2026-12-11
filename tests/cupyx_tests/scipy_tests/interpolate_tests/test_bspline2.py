@@ -42,7 +42,7 @@ class TestInterp:
         return (scp.interpolate.make_interp_spline(x, y, k=1)(x),
                 scp.interpolate.make_interp_spline(x, y, k=1, axis=-1)(x))
 
-    @testing.with_requires("scipy >= 1.10")
+    @testing.with_requires("scipy")
     @testing.numpy_cupy_allclose(scipy_name='scp', accept_error=ValueError)
     @pytest.mark.parametrize('k', [0, 1, 2, 3])
     def test_incompatible_x_y(self, xp, scp, k):
@@ -50,7 +50,7 @@ class TestInterp:
         y = [0, 1, 2, 3, 4, 5, 6, 7]
         scp.interpolate.make_interp_spline(x, y, k=k)
 
-    @testing.with_requires("scipy >= 1.10")
+    @testing.with_requires("scipy")
     @testing.numpy_cupy_allclose(scipy_name='scp', accept_error=ValueError)
     @pytest.mark.parametrize('k', [0, 1, 2, 3])
     def test_broken_x(self, xp, scp, k):
@@ -58,7 +58,7 @@ class TestInterp:
         y = [0, 1, 2, 3, 4, 5]
         scp.interpolate.make_interp_spline(x, y, k=k)
 
-    @testing.with_requires("scipy >= 1.10")
+    @testing.with_requires("scipy")
     @testing.numpy_cupy_allclose(scipy_name='scp', accept_error=ValueError)
     @pytest.mark.parametrize('k', [0, 1, 2, 3])
     def test_broken_x_2(self, xp, scp, k):
@@ -66,7 +66,7 @@ class TestInterp:
         y = [0, 1, 2, 3, 4, 5]
         scp.interpolate.make_interp_spline(x, y, k=k)
 
-    @testing.with_requires("scipy >= 1.10")
+    @testing.with_requires("scipy")
     @testing.numpy_cupy_allclose(scipy_name='scp', accept_error=ValueError)
     @pytest.mark.parametrize('k', [0, 1, 2, 3])
     def test_broken_x_3(self, xp, scp, k):
@@ -361,7 +361,7 @@ class TestInterp:
     # test periodic constructor #
 
 
-@testing.with_requires("scipy>=1.7")
+@testing.with_requires("scipy")
 @pytest.mark.skipif(runtime.is_hip, reason='csrlsvqr not available')
 class TestInterpPeriodic:
     #
@@ -553,6 +553,22 @@ class TestLSQ:
         t = xp.r_[x[0], x, x[-1]]
         b = scp.interpolate.make_lsq_spline(x, y, t, k=1)
         return b.c
+
+    @testing.with_requires("scipy>=1.15")
+    @testing.numpy_cupy_allclose(scipy_name='scp')
+    def test_duplicate_x(self, xp, scp):
+        # method="qr" only needs x to be non-decreasing
+        x = xp.asarray([0., 0.1, 0.2, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.7,
+                        0.7, 0.8, 0.9, 1.])
+        t = xp.asarray([0.] * 4 + [0.35, 0.65] + [1.] * 4)
+        b = scp.interpolate.make_lsq_spline(x, xp.sin(4 * x), t, k=3)
+        return b.c
+
+    @testing.numpy_cupy_allclose(scipy_name='scp', accept_error=ValueError)
+    def test_decreasing_x(self, xp, scp):
+        x = xp.asarray([0., 0.2, 0.1, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.])
+        t = xp.asarray([0.] * 4 + [0.5] + [1.] * 4)
+        scp.interpolate.make_lsq_spline(x, xp.sin(4 * x), t, k=3)
 
 
 def fprota(c, s, a, b):
