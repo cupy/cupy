@@ -7,6 +7,7 @@ import pytest
 
 import cupy
 from cupy import testing
+from cupy._core import _accelerator
 from cupy.exceptions import AxisError
 
 
@@ -563,6 +564,11 @@ def test_sort_signed_nans_bits(dtype, uint_dtype, descending, size):
     sd = cupy.sort(d, descending=descending)
     # test consistency between cupy.sort and cupy.argsort
     testing.assert_array_equal(sd.view(uint_dtype), bits[cupy_order.get()])
+    testing.assert_array_equal(cupy.sort(cupy_order), cupy.arange(size))
+    if (_accelerator.ACCELERATOR_CUDA_COMPUTE
+            not in _accelerator.get_routine_accelerators()):
+        # The default Thrust path also keeps NaNs in input order.
+        testing.assert_array_equal(cupy_order, order)
     # require that all non-nan values's positions agree
     nan_mask = cupy.isnan(sd)
     finite_value_mask = cupy.logical_not(nan_mask)
