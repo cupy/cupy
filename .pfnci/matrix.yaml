@@ -27,7 +27,7 @@
   cuda-core: "minimal-sysctk12"
   cuda-cccl: null
   nvmath-python: "1.1.0"
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.0 (Multi-GPU) | Linux
@@ -61,7 +61,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.1 (Multi-GPU) | Linux
@@ -94,7 +94,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.2 (Multi-GPU) | Linux
@@ -127,7 +127,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.3 (Multi-GPU) | Linux
@@ -160,7 +160,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.4 (Multi-GPU) | Linux
@@ -193,7 +193,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.5 (Multi-GPU) | Linux
@@ -226,7 +226,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.6 (Multi-GPU) | Linux
@@ -259,7 +259,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 12.8 (Multi-GPU) | Linux
@@ -292,7 +292,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   env:CUPY_CI_PYTEST_EXTRA_OPTS: "--junit-xml=/tmp/cupy_junit/junit.xml"
   test: "unit"
 
@@ -329,7 +329,7 @@
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: "1.1.0"
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 13.0 (Multi-GPU) | Linux
@@ -364,7 +364,7 @@
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 13.1 (Multi-GPU) | Linux
@@ -401,7 +401,7 @@
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 13.2 (Multi-GPU) | Linux
@@ -438,7 +438,7 @@
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit"
 
 # CUDA 13.3 (Multi-GPU) | Linux
@@ -474,7 +474,7 @@
   cuda-core: "minimal-sysctk13"
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   env:CUPY_CI_PYTEST_EXTRA_OPTS: "--junit-xml=/tmp/cupy_junit/junit.xml"
   test: "unit"
 
@@ -584,7 +584,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cutensor,cub"
+  env:CUPY_ACCELERATORS: "cutensor,cub,nvmath"
   test: "unit-slow"
 
 ###############################################################################
@@ -649,7 +649,7 @@
   cuda-core: null
   cuda-cccl: null
   nvmath-python: null
-  env:CUPY_ACCELERATORS: "cub,cutensor"
+  env:CUPY_ACCELERATORS: "cub,cutensor,nvmath"
   test: "unit"
 
 ###############################################################################
