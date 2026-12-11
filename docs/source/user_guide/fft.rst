@@ -98,7 +98,7 @@ However, there are occasions when users may *not* want to manage the FFT plans b
 
 Plans are also cached per CUDA stream, so transforms on different streams don't
 share a working area. More streams mean more cached plans, under the same cache
-limits. Before capturing FFTs in a CUDA Graph, run them once on the capture stream.
+limits.
 
 .. code-block:: python
 
