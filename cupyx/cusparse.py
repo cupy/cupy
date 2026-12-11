@@ -2484,8 +2484,15 @@ class _SpSM:
         if b._f_contiguous:
             op_b = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
         elif b._c_contiguous:
-            b = b.T
-            op_b = _cusparse.CUSPARSE_OPERATION_TRANSPOSE
+            if not _runtime.is_hip and b.shape[1] > 1 and getVersion() < 12200:
+                # cuSPARSE < 12.2.0 stages an internal row-major copy of C in
+                # the workspace when B is transposed relative to C, and reads
+                # it before writing, propagating stale NaNs from the workspace.
+                b = _cupy.asfortranarray(b)
+                op_b = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
+            else:
+                b = b.T
+                op_b = _cusparse.CUSPARSE_OPERATION_TRANSPOSE
         else:
             raise ValueError('b must be F-contiguous or C-contiguous.')
 

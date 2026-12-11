@@ -78,7 +78,7 @@ runs:
         elif [[ "${{ inputs.host-platform }}" == win-* ]]; then
           function extract() {
             _TEMP_DIR_=$(mktemp -d)
-            unzip $1 -d $_TEMP_DIR_
+            python -m zipfile -e "$1" "$_TEMP_DIR_"
             cp -r $_TEMP_DIR_/*/* $CACHE_TMP_DIR
             rm -rf $_TEMP_DIR_
             # see commit NVIDIA/cuda-python@69410f1d9228e775845ef6c8b4a9c7f37ffc68a5
