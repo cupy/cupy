@@ -133,6 +133,30 @@ jobs:
         with:
           arch: ${{ (inputs.host-platform == 'win-arm64' && 'arm64') || 'x64' }}
 
+      # Git for Windows ships GNU coreutils' link.exe, which shadows MSVC's for setuptools
+      # (DISTUTILS_USE_SDK=1) and Meson. Images may put more than one Git on PATH.
+      - name: Hide GNU link.exe so builds find MSVC link.exe
+        if: ${{ startsWith(inputs.host-platform, 'win') }}
+        run: |
+          while IFS= read -r exe; do
+            if [[ "$("${exe}" --version 2>/dev/null || true)" == *"GNU coreutils"* ]]; then
+              mv "${exe}" "${exe}.bak"
+            fi
+          done < <(which -a link.exe 2>/dev/null || true)
+
+      # setuptools ignores CC/CXX for MSVC but, with DISTUTILS_USE_SDK=1, takes cl.exe
+      # from PATH; sccache copied as cl.exe runs the next cl.exe on PATH through the cache.
+      # NVCC_CCBIN points nvcc (already under sccache) at the real cl.exe instead.
+      - name: Install sccache as cl.exe (Windows)
+        if: ${{ startsWith(inputs.host-platform, 'win') }}
+        run: |
+          cl_dir="$(cygpath -u "${RUNNER_TEMP}")/sccache-cl"
+          mkdir -p "${cl_dir}"
+          cp "$(cygpath -u "${SCCACHE_PATH}")" "${cl_dir}/cl.exe"
+          echo "SCCACHE_CL_DIR=$(cygpath -w "${cl_dir}")" >> "${GITHUB_ENV}"
+          msvc_cl="$(command -v cl.exe)"
+          echo "NVCC_CCBIN=$(cygpath -w "$(dirname "${msvc_cl}")")" >> "${GITHUB_ENV}"
+
       - name: Set up yq
         # GitHub made an unprofessional decision to not provide it in their Windows VMs,
         # see https://github.com/actions/runner-images/issues/7443.
@@ -283,6 +307,9 @@ jobs:
           CIBW_ENVIRONMENT_WINDOWS: >
             CUDA_PATH="$(cygpath -w ${{ env.CUDA_PATH }})"
             NVCC="sccache nvcc"
+            PATH="$SCCACHE_CL_DIR;$PATH"
+            DISTUTILS_USE_SDK=1
+            CUDA_PYTHON_SCCACHE_MSVC=1
             SCCACHE_GHA_ENABLED=true
             SCCACHE_SKIP_CACHE_CHECK=true
             SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_COUNT=5

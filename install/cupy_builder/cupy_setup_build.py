@@ -17,6 +17,9 @@ import numpy as np
 import setuptools
 
 import cupy_builder.install_build as build
+# Verbatim copy of NVIDIA/cuda-python's cuda_bindings_13/_build_shared.py
+# (minus the license header); keep it identical.
+from cupy_builder._build_shared import configure_msvc_for_sccache
 from cupy_builder._context import Context
 from cupy_builder.install_build import PLATFORM_LINUX
 from cupy_builder.install_build import PLATFORM_WIN32
@@ -558,6 +561,8 @@ def get_ext_modules(use_cython: bool, ctx: Context):
     sysconfig.get_config_vars()
     compiler = ccompiler.new_compiler()
     sysconfig.customize_compiler(compiler)
+    # The feature probes compile with this compiler, through sccache in CI.
+    configure_msvc_for_sccache(compiler)
 
     extensions = make_extensions(ctx, compiler, use_cython)
 
