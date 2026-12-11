@@ -292,6 +292,14 @@
         "windows",
         "cuda129"
     ],
+    "cupy.win.cuda12x.multi": [
+        "@push",
+        "full",
+        "mini",
+        "multi",
+        "windows",
+        "cuda12x"
+    ],
     "cupy.win.cuda130": [
         "@push",
         "full",
@@ -324,6 +332,14 @@
         "windows",
         "cuda134"
     ],
+    "cupy.win.cuda13x.multi": [
+        "@push",
+        "full",
+        "mini",
+        "multi",
+        "windows",
+        "cuda13x"
+    ],
     "cupy.win.cuda13x-py314t": [
         "@nightly",
         "full",
@@ -332,7 +348,6 @@
         "free-threaded"
     ],
     "cupy.win.cuda13x-py315t": [
-        "@nightly",
         "full",
         "windows",
         "cuda13x",

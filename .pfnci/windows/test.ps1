@@ -228,7 +228,7 @@ function Main {
     }
 
     $Env:CUPY_TEST_GPU_LIMIT = $Env:GPU
-    $Env:CUPY_ACCELERATORS = "cuda_compute,cub"
+    $Env:CUPY_ACCELERATORS = "cuda_compute,cub,nvmath"
     $Env:CUPY_DUMP_CUDA_SOURCE_ON_ERROR = "1"
     $Env:CUPY_NVRTC_USE_PCH = "1"
 
@@ -236,11 +236,13 @@ function Main {
     if ($test -eq "build") {
         return
     } elseif ($test -eq "test") {
-        $pytest_opts = "-m", '"not slow"'
+        $pytest_opts = "-m", '"not slow and not multi_gpu"'
+    } elseif ($test -eq "multi") {
+        $pytest_opts = "-m", '"not slow and multi_gpu"'
     } elseif ($test -eq "slow") {
         $pytest_opts = "-m", "slow"
     } else {
-        throw "Unsupported test target: $target"
+        throw "Unsupported test target: $test"
     }
 
     RunOrDie python -m pip install pytest-run-parallel
