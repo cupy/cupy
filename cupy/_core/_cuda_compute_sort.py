@@ -255,6 +255,12 @@ def _get_specialization(dtype, descending, multi_row):
     return ltoir, layout, source
 
 
+def _allocate_workspace(nbytes):
+    workspace = SimpleNamespace(
+        data=cupy.cuda.alloc(nbytes), nbytes=nbytes)
+    return workspace
+
+
 def _run_merge_sort(compute, family, key, keys_in, keys_out, comparator,
                     num_items, *, values_in=None, values_out=None):
     """Build or reuse an algorithm and execute its two-call interface."""
@@ -275,8 +281,7 @@ def _run_merge_sort(compute, family, key, keys_in, keys_out, comparator,
         build_arguments, op=op, num_items=num_items,
         stream=cupy.cuda.get_current_stream())
     tmp_size = sorter(temp_storage=None, **execution_arguments)
-    workspace = SimpleNamespace(
-        data=cupy.cuda.alloc(tmp_size), nbytes=tmp_size)
+    workspace = _allocate_workspace(tmp_size)
     sorter(temp_storage=workspace, **execution_arguments)
 
 
@@ -408,24 +413,25 @@ def _sort_radix_1d(compute, a, descending, return_indices, *,
                    overwrite_input=False, native=False,
                    rotate_nans=False):
     """Radix sort with writable double buffers and conditional copy-back."""
+    a_dtype = a.dtype
     normalized = not native and (
-        a.dtype.kind in 'bf' or a.dtype.name == 'bfloat16')
+        a_dtype.kind in 'bf' or a_dtype.name == 'bfloat16')
     if normalized:
         # Compare normalized keys, but carry the original values/indices so
         # NaN payloads, signed zeros, and bool bytes are never reconstructed.
-        bits = a.view(numpy.dtype(f'u{a.dtype.itemsize}'))
-        keys_in = _transform_radix_keys(compute, bits, a.dtype, descending)
+        bits = a.view(numpy.dtype(f'u{a_dtype.itemsize}'))
+        keys_in = _transform_radix_keys(compute, bits, a_dtype, descending)
         radix_descending = False
     else:
         result = a if overwrite_input else a.copy()
-        keys_in = result.view(cupy.uint8) if a.dtype.kind == 'b' else result
+        keys_in = result.view(cupy.uint8) if a_dtype.kind == 'b' else result
         radix_descending = descending
     if return_indices:
         # DeviceRadixSort requires pointer inputs, including its values.
         result = values_in = cupy.arange(a.size, dtype=numpy.intp)
     elif normalized:
         result = values_in = a if overwrite_input else a.copy()
-        if a.dtype.kind == 'b':
+        if a_dtype.kind == 'b':
             # Preserve noncanonical true bytes while CUB moves the payload.
             values_in = values_in.view(cupy.uint8)
     else:
@@ -447,17 +453,27 @@ def _sort_radix_1d(compute, a, descending, return_indices, *,
                          if values_in is not None else None),
             d_out_values=None, order=order)
 
+    def deferred_buffer():
+        # use arbitrary non-null pointer value as null pointer
+        # is interpreted by radix sort algorithm as argument
+        # is not provided
+        data_placeholder = SimpleNamespace(ptr=0x1000)
+        return SimpleNamespace(data=data_placeholder)
+
+    def materialize_deferred_buffer(storage, data):
+        storage.data = data
+
+    def workspace_view(data, nbytes):
+        return SimpleNamespace(data=data, nbytes=nbytes)
+
     family = 'radix_argsort_1d' if return_indices else 'radix_sort_1d'
     key = (key_dtype, value_dtype, radix_descending)
-    if value_dtype is not None:
-        # Discard cached kernels built with a null value pointer.
-        key += ('value_buffer',)
     sorter = cached_algorithm(family, key, None, build)
     # The storage query does not dereference the alternate pointers. Unlike
     # ProxyArray, these descriptors can be passed to the execution interface.
-    keys_alt = SimpleNamespace(data=SimpleNamespace(ptr=0))
+    keys_alt = deferred_buffer()
     keys = compute.DoubleBuffer(keys_in, keys_alt)
-    values_alt = (SimpleNamespace(data=SimpleNamespace(ptr=0))
+    values_alt = (deferred_buffer()
                   if values_in is not None else None)
     values = (compute.DoubleBuffer(values_in, values_alt)
               if values_in is not None else None)
@@ -478,13 +494,14 @@ def _sort_radix_1d(compute, a, descending, return_indices, *,
         # Reuse CUB scratch for the offset after the last radix pass.
         scratch_bytes = max(scratch_bytes, numpy.dtype(numpy.uint64).itemsize)
         find_prefix, copy = _radix_rotation_kernels(a.dtype, result.itemsize)
+    # allocate temp-storage and alternate array,
+    # ensure temp-storage pointer is 128-bytes aligned
     storage = cupy.cuda.alloc(127 + keys_bytes + values_bytes + scratch_bytes)
     auxiliary = storage + (-storage.ptr % 128)
-    keys_alt.data = auxiliary
+    materialize_deferred_buffer(keys_alt, auxiliary)
     if values_alt is not None:
-        values_alt.data = auxiliary + keys_bytes
-    workspace = SimpleNamespace(
-        data=auxiliary + keys_bytes + values_bytes, nbytes=tmp_size)
+        materialize_deferred_buffer(values_alt, auxiliary + keys_bytes)
+    workspace = workspace_view(auxiliary + keys_bytes + values_bytes, tmp_size)
     sorter(temp_storage=workspace, **execution_arguments)
     selected = values.current() if values is not None else keys.current()
     primary = values_in if values is not None else keys_in
@@ -495,12 +512,13 @@ def _sort_radix_1d(compute, a, descending, return_indices, *,
             keys.current().data, size, descending, offset
         ), stream=stream)
         block_size = 256
+        need_to_copy_back = (keys.selector == 1)
         # A smaller grid limits the cost of skipped copies in the primary
         # buffer case and keeps the vectorized copy-back grid from oversizing.
-        grid_limit = 1024 if selected is primary else 4096
+        grid_limit = 1024 if not need_to_copy_back else 4096
         grid = (min((a.size + block_size - 1) // block_size, grid_limit),)
         block = (block_size,)
-        if selected is primary:
+        if not need_to_copy_back:
             # Both copies can skip their work when there is nothing to rotate.
             alternate = values_alt if values is not None else keys_alt
             copy(grid, block, (selected.data, alternate.data, size, offset,
