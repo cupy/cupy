@@ -60,16 +60,23 @@ class _ExplicitFreePlan:
 
 
 @testing.parameterize(*[
-    {'name': name, 'shape': shape, 'value_type': value_type}
+    {'name': name, 'shape': shape, 'value_type': value_type,
+     'use_nvmath': use_nvmath}
     for shape, names in (
         ((16, 127), ('fft', 'ifft', 'rfft', 'irfft')),
         ((17, 31), ('fftn', 'ifftn', 'rfftn', 'irfftn')),
     )
     for name, value_type in zip(names, ('C2C', 'C2C', 'R2C', 'C2R'))
+    for use_nvmath in (False, True)
 ])
 class TestPlanCacheStreams(unittest.TestCase):
 
     def setUp(self):
+        if self.use_nvmath and not is_cuda_python:
+            pytest.skip('requires a CUDA-Python build')
+        backend = use_nvmath_accelerator(self.use_nvmath)
+        backend.__enter__()
+        self.addCleanup(backend.__exit__, None, None, None)
         self.cache = config.get_plan_cache()
         self.old_size = self.cache.get_size()
         self.old_memsize = self.cache.get_memsize()
@@ -93,11 +100,15 @@ class TestPlanCacheStreams(unittest.TestCase):
         for stream in streams:
             with stream:
                 fft(a)
-                plan = next(iter(self.cache))[1].plan
+                key, node = next(iter(self.cache))
+                assert (key[0] == 'nvmath') == self.use_nvmath
+                plan = node.plan
                 plans.append(plan)
-                # Explicit plan lookup must use the same stream-specific key.
-                assert fftpack.get_fft_plan(
-                    a, axes=axes, value_type=self.value_type) is plan
+                # Explicit plans are always cuFFT, so only the native cache
+                # entry can be shared with get_fft_plan.
+                if not self.use_nvmath:
+                    assert fftpack.get_fft_plan(
+                        a, axes=axes, value_type=self.value_type) is plan
             stream.synchronize()
 
         assert plans[0] is not plans[1]
@@ -784,22 +795,6 @@ class TestNvmathFFTCache:
 
         cache.clear()
         assert free_count == 1
-
-    def test_cache_is_separated_by_stream(self):
-        stream1 = cupy.cuda.Stream(non_blocking=True)
-        stream2 = cupy.cuda.Stream(non_blocking=True)
-
-        cache = config.get_plan_cache()
-        assert cache.get_curr_size() == 0
-
-        with stream1:
-            a1 = testing.shaped_random((16,), cupy, cupy.complex64)
-            cupy.fft.fft(a1)
-        with stream2:
-            a2 = testing.shaped_random((16,), cupy, cupy.complex64)
-            cupy.fft.fft(a2)
-
-        assert cache.get_curr_size() == 2
 
     def test_disabled_cache_frees_ephemeral_plan(self, monkeypatch):
         import nvmath.fft
