@@ -89,6 +89,22 @@ def test_table_driven_registry(loaded_dsfloat_ops):
     assert 'ascend_add_dsfloat64' in dsfloat_ops
 
 
+def test_dsfloat64_reduction_candidates():
+    candidates = set(acl_utils.py_list_dsfloat_reduction_candidates())
+    assert {'ascend_sum_dsfloat64',
+            'ascend_max_dsfloat64',
+            'ascend_min_dsfloat64'} <= candidates
+
+
+def test_dsfloat64_reduction_registration_api():
+    candidates = set(acl_utils.py_list_dsfloat_reduction_candidates())
+    registered = acl_utils.py_dsfloat64_reduction_op()
+    assert isinstance(registered, list)
+    assert set(registered) <= candidates
+    # Historical misspelling kept as an alias.
+    assert acl_utils.py_dsfloat64_reduciton_op() == registered
+
+
 def test_availability_toggle():
     before = acl_utils.py_dsfloat_ops_available()
     try:

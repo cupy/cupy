@@ -30,6 +30,9 @@ from cupy.xpu import stream as stream_module
 
 ASCEND_OP_PREFIX = "ascend_"
 
+cdef extern from "<cstdbool>" namespace "std":
+    ctypedef bint bool "bool"  # map Cython bint to C++ bool
+
 #include "backends/ascend/api/acl_types.pxi" # already included in pxd file
 
 # ---------------------------------------------------------------------------
@@ -93,6 +96,9 @@ ctypedef aclError (*Dsfloat64UnaryFunc)(
     const aclTensor*, aclTensor*, aclrtStream) nogil except +
 ctypedef aclError (*Dsfloat64BinaryFunc)(
     const aclTensor*, const aclTensor*, aclTensor*, aclrtStream) nogil except +
+ctypedef aclError (*Dsfloat64ReductionFunc)(
+    const aclTensor*, const aclIntArray*, bool, aclTensor*,
+    const KwargsType&, aclrtStream) nogil except +
 
 cdef extern from "../acl_dsfloat64_ops.h" nogil:
     cdef struct Dsfloat64UnaryEntry:
@@ -109,6 +115,13 @@ cdef extern from "../acl_dsfloat64_ops.h" nogil:
         int route
         Dsfloat64BinaryFunc func
 
+    cdef struct Dsfloat64ReductionEntry:
+        const char* cupy_name
+        const char* base_name
+        const char* aclnn_name
+        int route
+        Dsfloat64ReductionFunc func
+
     aclError dsfloat64_load_ops(const char* so_path)
     size_t dsfloat64_unary_count()
     const Dsfloat64UnaryEntry* dsfloat64_unary_at(size_t index)
@@ -116,6 +129,9 @@ cdef extern from "../acl_dsfloat64_ops.h" nogil:
     size_t dsfloat64_binary_count()
     const Dsfloat64BinaryEntry* dsfloat64_binary_at(size_t index)
     int dsfloat64_binary_available(size_t index)
+    size_t dsfloat64_reduction_count()
+    const Dsfloat64ReductionEntry* dsfloat64_reduction_at(size_t index)
+    int dsfloat64_reduction_available(size_t index)
 
 # aclScalar 需要一起保活的 host 侧资源：aclScalar* -> Python 对象。
 # 目前只有 ACL_STRING 用得上（见 create_acl_scalar_from_py_str）。
@@ -992,9 +1008,6 @@ cdef cpp_map[OpInfo, FuncPtrUnion, OpInfo.Hash] _builtin_operators
 # `cupy/_core/_ascend/_kernel.pyx`; a std::set keeps the query O(log n).
 cdef cpp_set[string] _registered_op_names
 
-cdef extern from "<cstdbool>" namespace "std":
-    ctypedef bint bool "bool"  # 将C++的bool映射到Cython的bint
-
 ############################## 定义函数指针类型 ###########################################
 # 全部函数指针类型声明为 nogil + except +：
 #  * nogil   —— Phase-2 派发可以在 with nogil 内执行（nogil 改造计划 §3）；
@@ -1645,6 +1658,7 @@ cdef void _register_dsfloat64_ops() except *:
     cdef size_t i
     cdef const Dsfloat64UnaryEntry* unary
     cdef const Dsfloat64BinaryEntry* binary
+    cdef const Dsfloat64ReductionEntry* reduction
 
     if _dsfloat64_registered:
         return
@@ -1669,6 +1683,16 @@ cdef void _register_dsfloat64_ops() except *:
         if binary.route:
             _DSDTYPE_OP_ROUTES[(binary.base_name.decode(), 'dsfloat64')] = (
                 binary.cupy_name.decode())
+
+    for i in range(dsfloat64_reduction_count()):
+        if not dsfloat64_reduction_available(i):
+            continue
+        reduction = dsfloat64_reduction_at(i)
+        func_ptr.reduction_op = reduction.func
+        register_acl_ufunc(reduction.cupy_name, REDUCTION_OP, func_ptr)
+        if reduction.route:
+            _DSDTYPE_OP_ROUTES[(reduction.base_name.decode(), 'dsfloat64')] = (
+                reduction.cupy_name.decode())
 
     _DSFLOAT_ROUTED_TARGETS = frozenset(_DSDTYPE_OP_ROUTES.values())
     _dsfloat64_registered = True
@@ -1747,6 +1771,57 @@ def py_dsfloat_ops_available():
 def py_list_dsfloat_routes() -> list:
     return sorted(f'{op}:{dtype} -> {target}'
                   for (op, dtype), target in _DSDTYPE_OP_ROUTES.items())
+
+
+def py_list_dsfloat_reduction_candidates() -> list:
+    """All dsfloat64 reduction op names known to the build (no NPU needed)."""
+    cdef const Dsfloat64ReductionEntry* entry
+    cdef size_t i
+    cdef set names = set()
+    for i in range(dsfloat64_reduction_count()):
+        entry = dsfloat64_reduction_at(i)
+        names.add(entry.cupy_name.decode())
+    return sorted(names)
+
+
+def py_list_dsfloat_reduction_ops() -> list:
+    """Reduction op names whose aclnn symbols were resolved from the .so."""
+    cdef const Dsfloat64ReductionEntry* entry
+    cdef size_t i
+    cdef set names = set()
+    for i in range(dsfloat64_reduction_count()):
+        if not dsfloat64_reduction_available(i):
+            continue
+        entry = dsfloat64_reduction_at(i)
+        names.add(entry.cupy_name.decode())
+    return sorted(names)
+
+
+def py_dsfloat64_reduction_op(str opname=None, str so_path=''):
+    """Load and register dsfloat64 reduction ops; return registered names.
+
+    ``opname`` accepts ``sum``/``max``/``min`` or the full
+    ``ascend_<name>_dsfloat64`` form.  With no argument, every resolved
+    reduction op is registered and returned.  Reduction ops are registered
+    with ``REDUCTION_OP`` and receive dtype routes for the reduction channel.
+    """
+    if not dsfloat_ops_available():
+        py_load_dsfloat64_ops(so_path)
+    else:
+        _register_dsfloat64_ops()
+
+    names = py_list_dsfloat_reduction_ops()
+    if opname is not None:
+        target = opname if opname.startswith('ascend_') else 'ascend_' + opname
+        if not target.endswith('_dsfloat64'):
+            target += '_dsfloat64'
+        names = [name for name in names if name == target]
+    return names
+
+
+# Preserve the spelling used in early design notes.
+def py_dsfloat64_reduciton_op(str opname=None, str so_path=''):
+    return py_dsfloat64_reduction_op(opname, so_path)
 
 
 def py_register_custom_kernel(str opname, str bin_path, str entry,
@@ -2275,9 +2350,26 @@ cdef dict _ASCEND_REDUCTION_DTYPE_PROMOTE_NARROW = {
 # (uint8, float32) got wrong result
 
 cdef aclError launch_reduction_op_raw(str opname, sequence ins, sequence outs, object axes, bint keepdims, dict kwargs, intptr_t stream_ptr) except *:
+    cdef str _dsroute
+
     # 检查操作是否已注册
     if opname.startswith("cupy_"):
         opname = ASCEND_OP_PREFIX + opname[5:]
+
+    # dsfloat64 reductions must be routed before the generic registry lookup:
+    # their dtype char is 'V', so no native reduction signature would match.
+    if opname not in _DSFLOAT_ROUTED_TARGETS and has_dsfloat_io(ins, outs):
+        _dsroute = dsfloat_route_opname(opname, ins, outs)
+        if _dsroute is None:
+            raise NotImplementedError(
+                f'{opname}: no dsfloat64/dscomplex128 reduction route registered')
+        if not dsfloat_ops_available():
+            raise NotImplementedError(
+                f'{_dsroute}: custom dsfloat64 ops so is not loaded; set '
+                'CUPY_ASCEND_DSFLOAT64_OPS=1 and '
+                'CUPY_ASCEND_DSFLOAT64_OPS_SO to enable')
+        return launch_reduction_op_raw(
+            _dsroute, ins, outs, axes, keepdims, kwargs, stream_ptr)
 
     cdef OpInfo op_info
     op_info.op_name = opname.encode("utf-8")

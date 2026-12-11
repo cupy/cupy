@@ -44,6 +44,9 @@ from cupy._core._ufuncs import elementwise_copy
 from cupy import _util
 
 from cupy.backends.ascend.api.acl_utils cimport launch_reduction_op
+from cupy.backends.ascend.api.acl_utils cimport has_dsfloat_io
+from cupy.backends.ascend.api.acl_utils cimport dsfloat_route_opname
+from cupy.backends.ascend.api.acl_utils cimport dsfloat_ops_available
 from cupy.backends.ascend.api.acl_utils cimport ascend_float64_promote_enabled
 from cupy.backends.ascend.api.acl_utils cimport ascend_dtype_promote_table
 from cupy.backends.ascend.api.acl_utils cimport ascend_float64_demote_table
@@ -256,6 +259,55 @@ cdef class _AbstractReductionKernel:
         cdef shape_t in_shape, out_shape
         cdef _ndarray_base ret
         cdef tuple ops
+        cdef str _dsroute
+        cdef tuple _ds_reduce_axis, _ds_out_axis
+        cdef shape_t _ds_out_shape
+        cdef object _ds_shape
+        cdef object _ds_shape_list
+        cdef Py_ssize_t _ds_i
+
+        # dsfloat64 has no entry in the reduction dtype signature tables, so
+        # resolve the dtype route before guess_routine() rejects its 'V' char.
+        if has_dsfloat_io(in_args, out_args):
+            _dsroute = dsfloat_route_opname(self.name, in_args, out_args)
+            if _dsroute is None:
+                raise NotImplementedError(
+                    f'{self.name}: no dsfloat64 reduction route registered')
+            if not dsfloat_ops_available():
+                raise NotImplementedError(
+                    f'{_dsroute}: custom dsfloat64 ops so is not loaded; set '
+                    'CUPY_ASCEND_DSFLOAT64_OPS=1 and '
+                    'CUPY_ASCEND_DSFLOAT64_OPS_SO to enable')
+            if dtype is not None and get_dtype(dtype) != in_args[0].dtype:
+                raise NotImplementedError(
+                    f'{self.name}: dtype= conversion is not supported for '
+                    'dsfloat64 reductions')
+            if out_args:
+                if out_args[0].dtype != in_args[0].dtype:
+                    raise TypeError(
+                        '{} array cannot be obtained from {} array'.format(
+                            out_args[0].dtype, in_args[0].dtype))
+                ret = out_args[0]
+            else:
+                _ds_reduce_axis, _ds_out_axis = _get_axis(
+                    axis, a_shape.size())
+                _ds_out_shape = _get_out_shape(
+                    a_shape, _ds_reduce_axis, _ds_out_axis, keepdims)
+                _ds_shape_list = []
+                for _ds_i in range(_ds_out_shape.size()):
+                    _ds_shape_list.append(_ds_out_shape[_ds_i])
+                _ds_shape = tuple(_ds_shape_list)
+                ret = cupy.empty(_ds_shape, dtype=in_args[0].dtype)
+            if ret.size == 0:
+                return ret
+            if self.identity == '' and internal.is_in(a_shape, 0):
+                raise ValueError(
+                    'zero-size array to reduction operation %s which has no '
+                    'identity' % self.name)
+            launch_reduction_op(
+                _dsroute, list(in_args), [ret], axis, keepdims, {},
+                _get_stream(stream))
+            return ret
 
         if dtype is not None:
             dtype = get_dtype(dtype).type

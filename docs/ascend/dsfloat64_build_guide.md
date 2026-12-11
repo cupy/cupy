@@ -87,6 +87,11 @@ NPU 上 int / float32 与 dsfloat64 之间的转换走原生 `aclnnCast`
 FP64 算术在 AI Core 上不可用，所以 `float64 <-> dsfloat64` 的入口/出口
 转换保持在 host 侧，由 `cupy/_core/include/cupy/dsfloat_types.h` 负责。
 
+dsfloat64 的 `sum/max/min` 归约走独立 `REDUCTION_OP` 通道；加载 `.so` 后会解析
+`aclnnDsfloat64*` reduction 符号并通过
+`py_dsfloat64_reduction_op()` 注册。当前 vendored `.so` 尚未导出这些符号，
+候选名可由 `py_list_dsfloat_reduction_candidates()` 查看。
+
 ---
 
 ## 2. 构建 numpy-ascend

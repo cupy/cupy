@@ -105,6 +105,20 @@
     X(Remainder,    remainder,     1) \
     X(Subtract,     subtract,      1) \
     X(TrueDivide,   true_divide,   1)
+
+// Reduction ops use the native ReductionOpFunc signature
+// (self, dim, keepdim, out, kwargs, stream).  Multiple aclnn spellings are
+// listed as aliases: only symbols actually exported by the loaded .so are
+// registered, and all aliases install the same CuPy dtype route.
+#define CUPY_DSFLOAT64_REDUCTION_OPS(X) \
+    X(ReduceSum, sum, 1) \
+    X(ReduceMax, max, 1) \
+    X(ReduceMin, min, 1) \
+    X(Sum,       sum, 1) \
+    X(Max,       max, 1) \
+    X(Min,       min, 1) \
+    X(Amax,      max, 1) \
+    X(Amin,      min, 1)
 #endif  // CUPY_BUILD_DSFLOAT64_OPS
 
 using Dsfloat64UnaryWsFunc = aclnnStatus (*)(
@@ -113,6 +127,9 @@ using Dsfloat64UnaryWsFunc = aclnnStatus (*)(
 using Dsfloat64BinaryWsFunc = aclnnStatus (*)(
     const aclTensor* a, const aclTensor* b, const aclTensor* out,
     uint64_t* workspaceSize, aclOpExecutor** executor);
+using Dsfloat64ReductionWsFunc = aclnnStatus (*)(
+    const aclTensor* self, const aclIntArray* dim, bool keepdim,
+    const aclTensor* out, uint64_t* workspaceSize, aclOpExecutor** executor);
 
 inline aclError dsfloat64_load_ops(const char* so_path);
 
@@ -130,6 +147,15 @@ struct Dsfloat64BinaryEntry {
     const char* aclnn_name;
     int route;
     aclError (*func)(const aclTensor*, const aclTensor*, aclTensor*, aclrtStream);
+};
+
+struct Dsfloat64ReductionEntry {
+    const char* cupy_name;
+    const char* base_name;
+    const char* aclnn_name;
+    int route;
+    aclError (*func)(const aclTensor*, const aclIntArray*, bool, aclTensor*,
+                     const KwargsType&, aclrtStream);
 };
 
 namespace dsfloat64_detail {
@@ -161,6 +187,16 @@ inline std::unordered_map<std::string, UnaryFns>& unary_symbols() {
 
 inline std::unordered_map<std::string, BinaryFns>& binary_symbols() {
     static std::unordered_map<std::string, BinaryFns> symbols;
+    return symbols;
+}
+
+struct ReductionFns {
+    Dsfloat64ReductionWsFunc ws = nullptr;
+    AclnnKernelFunc run = nullptr;
+};
+
+inline std::unordered_map<std::string, ReductionFns>& reduction_symbols() {
+    static std::unordered_map<std::string, ReductionFns> symbols;
     return symbols;
 }
 
@@ -240,6 +276,25 @@ inline aclError run_binary(
         self, other, out, it->second.ws, it->second.run, stream, false);
 }
 
+inline aclError run_reduction(
+    const char* name, const aclTensor* self, const aclIntArray* dim,
+    bool keepdim, aclTensor* out, const KwargsType& kwargs, aclrtStream stream) {
+    (void)kwargs;
+    aclError ret = dsfloat64_load_ops(nullptr);
+    if (ret != ACL_SUCCESS) {
+        return ret;
+    }
+    if (!validate_aos_tensors(self, out)) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    auto it = reduction_symbols().find(name);
+    if (it == reduction_symbols().end()) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    return aclReductionOpRun(
+        self, out, it->second.ws, it->second.run, stream, dim, keepdim);
+}
+
 #if CUPY_BUILD_DSFLOAT64_OPS
 #define DEFINE_UNARY_TRAMPOLINE(Camel, snake, route) \
 static aclError trampoline_##Camel( \
@@ -257,6 +312,16 @@ static aclError trampoline_##Camel( \
 }
 CUPY_DSFLOAT64_BINARY_OPS(DEFINE_BINARY_TRAMPOLINE)
 #undef DEFINE_BINARY_TRAMPOLINE
+
+#define DEFINE_REDUCTION_TRAMPOLINE(Camel, snake, route) \
+static aclError trampoline_reduce_##Camel( \
+        const aclTensor* self, const aclIntArray* dim, bool keepdim, \
+        aclTensor* out, const KwargsType& kwargs, aclrtStream stream) { \
+    return run_reduction("aclnnDsfloat64" #Camel, self, dim, keepdim, \
+                         out, kwargs, stream); \
+}
+CUPY_DSFLOAT64_REDUCTION_OPS(DEFINE_REDUCTION_TRAMPOLINE)
+#undef DEFINE_REDUCTION_TRAMPOLINE
 #endif  // CUPY_BUILD_DSFLOAT64_OPS
 
 }  // namespace dsfloat64_detail
@@ -277,9 +342,18 @@ static const Dsfloat64UnaryEntry g_dsfloat64_unary_entries[] = {
 static const Dsfloat64BinaryEntry g_dsfloat64_binary_entries[] = {
     CUPY_DSFLOAT64_BINARY_OPS(INIT_BINARY_ENTRY)
 };
+
+#define INIT_REDUCTION_ENTRY(Camel, snake, route) \
+    {"ascend_" #snake "_dsfloat64", "ascend_" #snake, \
+     "aclnnDsfloat64" #Camel, route, \
+     &dsfloat64_detail::trampoline_reduce_##Camel},
+static const Dsfloat64ReductionEntry g_dsfloat64_reduction_entries[] = {
+    CUPY_DSFLOAT64_REDUCTION_OPS(INIT_REDUCTION_ENTRY)
+};
 #else
 static const Dsfloat64UnaryEntry* g_dsfloat64_unary_entries = nullptr;
 static const Dsfloat64BinaryEntry* g_dsfloat64_binary_entries = nullptr;
+static const Dsfloat64ReductionEntry* g_dsfloat64_reduction_entries = nullptr;
 #endif  // CUPY_BUILD_DSFLOAT64_OPS
 
 inline size_t dsfloat64_unary_count() {
@@ -326,10 +400,33 @@ inline int dsfloat64_binary_available(size_t index) {
 #endif
 }
 
+inline size_t dsfloat64_reduction_count() {
+#if CUPY_BUILD_DSFLOAT64_OPS
+    return sizeof(g_dsfloat64_reduction_entries) /
+           sizeof(g_dsfloat64_reduction_entries[0]);
+#else
+    return 0;
+#endif
+}
+
+inline const Dsfloat64ReductionEntry* dsfloat64_reduction_at(size_t index) {
+    return g_dsfloat64_reduction_entries + index;
+}
+
+inline int dsfloat64_reduction_available(size_t index) {
+#if CUPY_BUILD_DSFLOAT64_OPS
+    return dsfloat64_detail::reduction_symbols().count(
+        g_dsfloat64_reduction_entries[index].aclnn_name) != 0;
+#else
+    return 0;
+#endif
+}
+
 inline aclError dsfloat64_load_ops(const char* so_path) {
     std::lock_guard<std::mutex> lock(dsfloat64_detail::mutex());
     if (!dsfloat64_detail::unary_symbols().empty() ||
-            !dsfloat64_detail::binary_symbols().empty()) {
+            !dsfloat64_detail::binary_symbols().empty() ||
+            !dsfloat64_detail::reduction_symbols().empty()) {
         return ACL_SUCCESS;
     }
 #if !CUPY_BUILD_DSFLOAT64_OPS
@@ -374,6 +471,18 @@ inline aclError dsfloat64_load_ops(const char* so_path) {
             dlsym(handle, entry.aclnn_name));
         if (ws != nullptr && run != nullptr) {
             dsfloat64_detail::binary_symbols()[entry.aclnn_name] = {ws, run};
+            ++resolved;
+        }
+    }
+    for (size_t i = 0; i < dsfloat64_reduction_count(); ++i) {
+        const auto& entry = g_dsfloat64_reduction_entries[i];
+        std::string ws_name = std::string(entry.aclnn_name) + "GetWorkspaceSize";
+        auto ws = reinterpret_cast<Dsfloat64ReductionWsFunc>(
+            dlsym(handle, ws_name.c_str()));
+        auto run = reinterpret_cast<AclnnKernelFunc>(
+            dlsym(handle, entry.aclnn_name));
+        if (ws != nullptr && run != nullptr) {
+            dsfloat64_detail::reduction_symbols()[entry.aclnn_name] = {ws, run};
             ++resolved;
         }
     }
