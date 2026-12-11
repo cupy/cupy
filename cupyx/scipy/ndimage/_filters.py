@@ -932,11 +932,18 @@ def _min_or_max_filter(input, size, ftprnt, structure, output, mode, cval,
             input.ndim, orig_axes, structure, footprint_name="structure"
         )
 
+    # SciPy uses unsigned byte arithmetic for boolean pixels with a structure.
+    structured_bool = structure is not None and input.dtype.kind == 'b'
+    if structured_bool:
+        output = _util._get_output(output, input)
+        input = input.view(numpy.uint8)
+
     offsets = _filters_core._origins_to_offsets(origins, ftprnt.shape)
-    kernel = _get_min_or_max_kernel(modes, ftprnt.shape, func,
-                                    offsets, float(cval), int_type,
-                                    has_structure=structure is not None,
-                                    has_central_value=bool(ftprnt[offsets]))
+    has_central_value = not structured_bool and bool(ftprnt[offsets])
+    kernel = _get_min_or_max_kernel(
+        modes, ftprnt.shape, func, offsets, float(cval), int_type,
+        has_structure=structure is not None,
+        has_central_value=has_central_value, bool_input=structured_bool)
     return _filters_core._call_kernel(kernel, input, ftprnt, output,
                                       structure, weights_dtype=bool)
 
@@ -1012,20 +1019,40 @@ def _min_or_max_1d(input, size, axis=-1, output=None, mode="reflect", cval=0.0,
 @cupy._util.memoize(for_each_device=True)
 def _get_min_or_max_kernel(modes, w_shape, func, offsets, cval, int_type,
                            has_weights=True, has_structure=False,
-                           has_central_value=True):
+                           has_central_value=True, bool_input=False):
     # When there are no 'weights' (the footprint, for the 1D variants) then
     # we need to make sure intermediate results are stored as doubles for
     # consistent results with scipy.
     ctype = 'X' if has_weights else 'double'
     value = '{value}'
+    post = 'y = cast<Y>(value);'
     if not has_weights:
         value = 'cast<double>({})'.format(value)
 
     # Having a non-flat structure biases the values
-    if has_structure:
+    if has_structure and not bool_input:
         value += ('-' if func == 'min' else '+') + 'cast<X>(sval)'
 
-    if has_central_value:
+    if bool_input:
+        # X is the unsigned byte underlying the bool input. SciPy adds the
+        # first bias in double precision and wraps later samples in X.
+        bias, comparison = ('-sval', '<') if func == 'min' else ('sval', '>')
+        pre = 'double value; bool set = false;'
+        found = (
+            f'const double bias = {bias};\n'
+            f'const X sample = {value};\n'
+            'const double candidate = set ? '
+            'static_cast<X>(sample + cast<X>(bias)) : sample + bias;\n'
+            f'if (!set || candidate {comparison} value) value = candidate;\n'
+            'set = true;')
+        post = '''
+            if (std::is_same<Y, bool>::value) {
+                y = cast<X>(value) != 0;
+            } else {
+                y = cast<Y>(value);
+            }
+        '''
+    elif has_central_value:
         pre = '{} value = x[i];'
         found = 'value = {func}({value}, value);'
     else:
@@ -1037,7 +1064,7 @@ def _get_min_or_max_kernel(modes, w_shape, func, offsets, cval, int_type,
 
     return _filters_core._generate_nd_kernel(
         func, pre.format(ctype),
-        found.format(func=func, value=value), 'y = cast<Y>(value);',
+        found.format(func=func, value=value), post,
         modes, w_shape, int_type, offsets, cval, ctype=ctype,
         has_weights=has_weights, has_structure=has_structure)
 
