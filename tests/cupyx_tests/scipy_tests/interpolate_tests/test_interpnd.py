@@ -120,6 +120,19 @@ class TestLinearNDInterpolator:
             points, values, rescale=True)(xi)
         return zi
 
+    @testing.numpy_cupy_allclose(scipy_name='scp', atol=1e-12)
+    def test_rescale_at_data_points(self, xp, scp):
+        # Evaluating a rescaled interpolator at the data points
+        # themselves must return the values, not NaNs (gh-10549).
+        # Rescaling shifts the points by floating-point rounding, so
+        # some of them end up (numerically) exactly on simplex edges
+        # or vertices, which the simplex search must still locate.
+        x = xp.array([(0, 0), (-5, -5), (-5, 5),
+                      (5, 5), (2.5, 3)], dtype=xp.float64)
+        y = xp.arange(x.shape[0], dtype=xp.float64)
+        yi = scp.interpolate.LinearNDInterpolator(x, y, rescale=True)(x)
+        return yi
+
 
 class TestEstimateGradients2DGlobal:
     @pytest.mark.parametrize('func', [

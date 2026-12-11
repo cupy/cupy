@@ -164,7 +164,8 @@ class NDInterpolatorBase:
         return self._scale_x(xi), interpolation_points_shape
 
     def _find_simplicies(self, xi):
-        return self.tri._find_simplex_coordinates(xi, 0.0, find_coords=True)
+        eps = 100 * cupy.finfo(cupy.double).eps
+        return self.tri._find_simplex_coordinates(xi, eps, find_coords=True)
 
     def __call__(self, *args):
         """
