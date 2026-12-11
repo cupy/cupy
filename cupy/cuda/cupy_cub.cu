@@ -11,6 +11,7 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
 #include <cuda/functional>
+#include <cuda/std/bit>
 #include <cuda/std/functional>
 #include <cuda/std/limits> // numeric_limits
 #else
@@ -957,6 +958,38 @@ struct _cub_segmented_reduce_max {
     }
 };
 
+#ifndef CUPY_USE_HIP
+template <bool nan_first>
+struct arg_reduce_less {
+    template <typename T>
+    __host__ __device__ bool operator()(const T& a, const T& b) const {
+        if constexpr (std::is_floating_point_v<T> || std::is_same_v<T, __half>) {
+            // Unordered operands make >= false; keep the NaNs at one extreme.
+            using Float = std::conditional_t<std::is_same_v<T, __half>, float, T>;
+            const Float x = a, y = b;
+            const Float operand = nan_first ? y : x;
+            bool ordered;
+            if constexpr (std::is_same_v<T, double>) {
+                // Classify binary64 by magnitude without a second FP64 comparison.
+                const auto bits = cuda::std::bit_cast<uint64_t>(operand);
+                ordered = (bits & 0x7fffffffffffffffULL) <= 0x7ff0000000000000ULL;
+            } else {
+                ordered = operand == operand;
+            }
+            return ordered && !(x >= y);
+        } else if constexpr (!std::is_integral_v<T>) {
+            // All NaNs compare equivalent so CUB selects their first index.
+            const bool a_nan = isnan(a);
+            const bool b_nan = isnan(b);
+            if (a_nan || b_nan) {
+                return nan_first ? a_nan && !b_nan : b_nan && !a_nan;
+            }
+        }
+        return a < b;
+    }
+};
+#endif
+
 //
 // **** CUB ArgMin ****
 //
@@ -972,7 +1005,7 @@ struct _cub_reduce_argmin {
         auto* value = reinterpret_cast<T*>(output + offsetof(Pair, value));
         auto* index = reinterpret_cast<int*>(output + offsetof(Pair, key));
         DeviceReduce::ArgMin(workspace, workspace_size, static_cast<T*>(x),
-            value, index, num_items, s);
+            value, index, num_items, arg_reduce_less<true>{}, s);
 #else
         DeviceReduce::ArgMin(workspace, workspace_size, static_cast<T*>(x),
             static_cast<KeyValuePair<int, T>*>(y), num_items, s);
@@ -997,7 +1030,7 @@ struct _cub_reduce_argmax {
         auto* value = reinterpret_cast<T*>(output + offsetof(Pair, value));
         auto* index = reinterpret_cast<int*>(output + offsetof(Pair, key));
         DeviceReduce::ArgMax(workspace, workspace_size, static_cast<T*>(x),
-            value, index, num_items, s);
+            value, index, num_items, arg_reduce_less<false>{}, s);
 #else
         DeviceReduce::ArgMax(workspace, workspace_size, static_cast<T*>(x),
             static_cast<KeyValuePair<int, T>*>(y), num_items, s);
