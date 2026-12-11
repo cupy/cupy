@@ -262,6 +262,25 @@ class TestScatterAdd:
 
 class TestScatterMinMax:
 
+    @pytest.mark.parametrize(
+        'operation, initial, values',
+        [
+            ('maximum',
+             [1e100, 1e-100, 1.0 + 1e-12, 1.0],
+             [0.0, 0.0, 0.0, 1.0 + 1e-12]),
+            ('minimum',
+             [-1e100, -1e-100, 1.0 + 1e-12, 1.0 + 1e-12],
+             [1e200, 0.0, 2.0, 1.0]),
+        ],
+    )
+    @testing.numpy_cupy_array_equal()
+    def test_scatter_minmax_float64_precision(
+            self, xp, operation, initial, values):
+        a = xp.array(initial, dtype=xp.float64)
+        getattr(xp, operation).at(a, [0, 1, 2, 3],
+                                  xp.array(values, dtype=xp.float64))
+        return a
+
     @testing.for_dtypes([numpy.float32, numpy.int32, numpy.uint32,
                          numpy.uint64, numpy.ulonglong, numpy.float64])
     def test_scatter_minmax_cupy_arguments(self, dtype):
