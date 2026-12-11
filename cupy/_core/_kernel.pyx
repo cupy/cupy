@@ -26,6 +26,7 @@ from cupy._core._memory_range cimport may_share_bounds
 from cupy._core._scalar import get_typename as _get_typename
 from cupy._core cimport core
 from cupy._core.core cimport _convert_from_cupy_like
+from cupy._core.core cimport _is_plain_value
 from cupy._core.core cimport _ndarray_init
 from cupy._core.core cimport compile_with_cache
 from cupy._core.core cimport _ndarray_base
@@ -243,8 +244,16 @@ cdef class _ArgInfo:
         return ret
 
     def __hash__(self):
-        return hash((self.arg_kind, self.type, self.dtype, self.ndim,
-                     self.c_contiguous, self.index_32_bits, self.core_ndim))
+        cdef size_t h = <size_t>hash(self.dtype)
+        h = h * 1000003 ^ <size_t>hash(self.type)
+        h = h * 1000003 ^ (
+            <size_t>self.arg_kind + (<size_t>self.ndim << 8) +
+            (<size_t>self.core_ndim << 16) +
+            (<size_t>self.c_contiguous << 24) +
+            (<size_t>self.index_32_bits << 25))
+        if h == <size_t>-1:
+            h = <size_t>-2
+        return <Py_hash_t>h
 
     def __eq__(self, other):
         cdef _ArgInfo oth
@@ -1280,7 +1289,9 @@ cdef class ElementwiseKernel:
             raise ValueError('block_size must be greater than zero')
 
         for arg in args:
-            if hasattr(arg, '__cupy_override_elementwise_kernel__'):
+            if (not isinstance(arg, _ndarray_base) and
+                    not _is_plain_value(arg) and
+                    hasattr(arg, '__cupy_override_elementwise_kernel__')):
                 return arg.__cupy_override_elementwise_kernel__(
                     self, *args, **kwargs)
 
@@ -1717,7 +1728,9 @@ cdef class ufunc:
 
         """
         for arg in args:
-            if hasattr(arg, '__cupy_override_elementwise_kernel__'):
+            if (not isinstance(arg, _ndarray_base) and
+                    not _is_plain_value(arg) and
+                    hasattr(arg, '__cupy_override_elementwise_kernel__')):
                 return arg.__cupy_override_elementwise_kernel__(
                     self, *args, **kwargs)
 

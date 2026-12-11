@@ -24,6 +24,7 @@ from cupy._core._scalar cimport get_typename
 from cupy._core.core cimport _internal_ascontiguousarray
 from cupy._core.core cimport _ndarray_init
 from cupy._core.core cimport _ndarray_base
+from cupy._core.core cimport _view_default
 from cupy._core cimport _memory_range
 from cupy._core cimport _routines_manipulation as _manipulation
 from cupy._core cimport _routines_math as _math
@@ -670,7 +671,7 @@ cpdef _ndarray_base tensordot_core(
         c = out
 
     if c._shape.size() != 2 or c._shape[0] != n or c._shape[1] != m:
-        c = c.view()
+        c = _view_default(c)
         c.shape = (n, m)
 
     # int8 uses cublasGemmEx with int32 accumulation (IMMA Tensor Cores on
