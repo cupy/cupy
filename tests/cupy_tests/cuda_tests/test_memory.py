@@ -6,6 +6,7 @@ import pickle
 import sys
 import threading
 import unittest
+import weakref
 
 import pytest
 
@@ -541,6 +542,41 @@ class TestSingleDeviceMemoryPool(unittest.TestCase):
             self.pool.free_all_free()
         p2 = self.pool.malloc(self.unit * 4)
         assert ptr1 != p2.ptr
+
+    def _tracked_pool(self):
+        mems = []
+
+        def alloc(size):
+            mem = MockMemory(size)
+            mems.append(weakref.ref(mem))
+            return memory.MemoryPointer(mem, 0)
+
+        return memory.SingleDeviceMemoryPool(allocator=alloc), mems
+
+    def test_dealloc_frees_free_blocks(self):
+        pool, mems = self._tracked_pool()
+        p = pool.malloc(self.unit * 4)
+        del p
+        del pool
+        gc.collect()
+        assert len(mems) == 1
+        assert mems[0]() is None
+
+    def test_dealloc_with_split_blocks_in_use(self):
+        pool, mems = self._tracked_pool()
+        p = pool.malloc(self.unit * 4)
+        del p
+        head = pool.malloc(self.unit * 2)
+        tail = pool.malloc(self.unit)
+        del pool
+        gc.collect()
+        assert len(mems) == 1
+        del head
+        gc.collect()
+        assert mems[0]() is not None
+        del tail
+        gc.collect()
+        assert mems[0]() is None
 
     def test_used_bytes(self):
         p1 = self.pool.malloc(self.unit * 2)
