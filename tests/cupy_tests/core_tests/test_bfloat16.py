@@ -276,6 +276,13 @@ def test_binary_exact(xp, func):
         return getattr(xp, func)(x, y)
 
 
+def test_nextafter_subnormal():
+    x = cupy.array([0x0001, 0x8001], dtype=cupy.uint16).view(BF16)
+    direction = cupy.array([0x0003, 0x8003], dtype=cupy.uint16).view(BF16)
+    result = cupy.nextafter(x, direction)
+    testing.assert_array_equal(result.view(cupy.uint16), [0x0002, 0x8002])
+
+
 @testing.numpy_cupy_allclose(rtol=TOL, atol=TOL)
 def test_clip(xp):
     # XXX(seberg): Unimplemented in ml_dtypes if this fails add loop.
