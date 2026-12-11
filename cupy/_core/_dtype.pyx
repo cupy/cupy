@@ -5,6 +5,7 @@ from . cimport _scalar
 import numpy
 import warnings
 
+from libc.stddef cimport size_t
 from libc.stdint cimport uint32_t, uint64_t
 
 from cupy.backends.backend.api cimport runtime
@@ -14,6 +15,10 @@ cdef extern from "cupy/dsfloat_types.h":
     uint64_t dsfloat64_from_double_bits(double x) noexcept nogil
     double dsfloat64_to_double_bits(
         uint32_t hi_bits, uint32_t lo_bits) noexcept nogil
+    void dsfloat64_from_double_batch(
+        const double* src, uint32_t* dst, size_t n) noexcept nogil
+    void dsfloat64_to_double_batch(
+        const uint32_t* packed, double* dst, size_t n) noexcept nogil
 
 # Ascend-only dependency: the aclnn dtype mapping lives in the Ascend backend
 # extension, which is not built for CUDA/HIP.  `IF` (compile-time) keeps the
@@ -188,13 +193,9 @@ cpdef object double_array_to_dsfloat64(
     cdef object raw = numpy.empty(2 * n, dtype=numpy.uint32)
     cdef double[::1] s = src_flat
     cdef uint32_t[::1] lanes = raw
-    cdef uint64_t bits
-    cdef Py_ssize_t i
 
-    for i in range(n):
-        bits = dsfloat64_from_double_bits(s[i])
-        lanes[2 * i] = <uint32_t>bits
-        lanes[2 * i + 1] = <uint32_t>(bits >> 32)
+    if n > 0:
+        dsfloat64_from_double_batch(&s[0], &lanes[0], n)
     return raw.view(dtype=dst_dtype).reshape(numpy.shape(src), order=order)
 
 
@@ -211,11 +212,10 @@ cpdef object dsfloat64_array_to_double(
     cdef object dst_flat = numpy.ravel(dst, order=order)
     cdef uint32_t[::1] lanes = raw
     cdef double[::1] d = dst_flat
-    cdef Py_ssize_t i, n = d.shape[0]
+    cdef Py_ssize_t n = d.shape[0]
 
-    for i in range(n):
-        d[i] = dsfloat64_to_double_bits(
-            lanes[2 * i], lanes[2 * i + 1])
+    if n > 0:
+        dsfloat64_to_double_batch(&lanes[0], &d[0], n)
     return dst
 
 

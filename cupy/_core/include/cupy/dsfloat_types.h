@@ -77,3 +77,8 @@ inline double dsfloat64_to_double_bits(uint32_t hi_bits, uint32_t lo_bits) noexc
 {
     return dsfloat64_to_double(dsfloat64_from_bits(hi_bits, lo_bits));
 }
+
+// SIMD batch entry points used by the dsfloat64 dtype bridge.  Kept in a
+// separate header so the scalar value type stays readable; the vector paths
+// call the helpers above for tails and non-finite values.
+#include "cupy/dsfloat_types_simd.h"
