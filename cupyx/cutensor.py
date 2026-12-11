@@ -1,10 +1,10 @@
 # Shim around `_cutensor.pyx`, the whole purpose of this is to ensure
-# we load `from cupy_backends.cuda.libs import cutensor` as a `from`
+# we load `from cupy_backends.cuda.libs import _cutensor` as a `from`
 # import, which ensure cuda-pathfinder use.
 # This should become unnecessary with `CUPY_USE_CUDA_PYTHON`.
 from __future__ import annotations
 
-from cupy_backends.cuda.libs import cutensor as _libs_cutensor  # noqa: F401
+from cupy_backends.cuda.libs import _cutensor as _libs_cutensor  # noqa: F401
 from cupyx._cutensor import (  # noqa: F401
     CutensorHandle,
     MgContractionDescriptor,

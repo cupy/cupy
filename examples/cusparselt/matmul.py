@@ -1,6 +1,10 @@
 #
 # Example of matrix multiply using cuSPARSELt
 #
+# NOTE: CuPy's cuSPARSELt bindings (cupy_backends.cuda.libs.cusparselt) are
+# deprecated in CuPy 14.3 and will be removed in a future release. Use
+# nvmath.bindings.cusparseLt from nvmath-python instead.
+#
 # (*) https://docs.nvidia.com/cuda/cusparselt/getting_started.html#code-example
 #
 from __future__ import annotations

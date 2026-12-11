@@ -243,7 +243,7 @@ def get_features(ctx: Context) -> dict[str, Feature]:
     CUDA_cutensor = {
         'name': 'cutensor',
         'file': [
-            'cupy_backends.cuda.libs.cutensor',
+            'cupy_backends.cuda.libs._cutensor',
             'cupyx._cutensor',
         ],
         'include': [
@@ -329,7 +329,7 @@ def get_features(ctx: Context) -> dict[str, Feature]:
     CUDA_cusparselt = {
         'name': 'cusparselt',
         'file': [
-            'cupy_backends.cuda.libs.cusparselt',
+            'cupy_backends.cuda.libs._cusparselt',
         ],
         'include': [
             'cusparseLt.h',

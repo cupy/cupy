@@ -19,7 +19,7 @@ from cupy._util import BF16, bf16_loop
 from cupy.cuda import cub
 
 try:
-    import cupy_backends.cuda.libs.cutensor as cuda_cutensor
+    from cupy_backends.cuda.libs import _cutensor as cuda_cutensor
 except ImportError:
     cuda_cutensor = None
 
