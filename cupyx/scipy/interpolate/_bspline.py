@@ -611,16 +611,31 @@ class BSpline:
         Notes
         -----
         The degree of the B-spline, `k`, is inferred from the length of `t` as
-        ``len(t)-2``. The knot vector is constructed by appending and
-        prepending ``k+1`` elements to internal knots `t`.
+        ``len(t)-2``. The knot vector is constructed by prepending and
+        appending ``k+1-m`` elements to internal knots `t`, where ``m`` is
+        the multiplicity of ``t[0]`` and ``t[k+1]``, respectively (``k``
+        elements if all knots are equal). The base interval is closed on the
+        right: at ``x = t[k+1]``, the basis element equals its limit from the
+        left.
 
         .. seealso:: :class:`scipy.interpolate.BSpline`
         """
         k = len(t) - 2
+        if k < 0:
+            raise ValueError("BSpline.basis_element requires at least 2 knots")
         t = _as_float_array(t)
-        t = cupy.r_[(t[0]-1,) * k, t, (t[-1]+1,) * k]
+        # Pad with k + 1 - m knots at an end knot of multiplicity m, so that
+        # the base interval starts and ends on non-empty knot intervals
+        t_host = cupy.asnumpy(t)
+        if t_host[0] < t_host[-1]:
+            n_left = k + 1 - np.count_nonzero(t_host == t_host[0])
+            n_right = k + 1 - np.count_nonzero(t_host == t_host[-1])
+        else:
+            n_left = n_right = k
+        t = cupy.concatenate((cupy.full(n_left, t_host[0] - 1), t,
+                              cupy.full(n_right, t_host[-1] + 1)))
         c = cupy.zeros_like(t)
-        c[k] = 1.
+        c[n_left] = 1.
         return cls.construct_fast(t, c, k, extrapolate)
 
     @classmethod
