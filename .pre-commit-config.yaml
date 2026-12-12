@@ -23,15 +23,17 @@ repos:
     rev: v2.3.2
     hooks:
       - id: autopep8
-        # _build_shared.py is a verbatim copy from NVIDIA/cuda-python.
-        exclude: ^ci/|^install/cupy_builder/_build_shared\.py$
+        # Kept identical to (_build_shared.py) or close to (build_hooks.py)
+        # their NVIDIA/cuda-python originals.
+        exclude: ^ci/|^install/(_build_shared|build_hooks)\.py$
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.14.9
     hooks:
       - id: ruff-check
-        # _build_shared.py is a verbatim copy from NVIDIA/cuda-python.
-        exclude: ^ci/|^install/cupy_builder/_build_shared\.py$
+        # Kept identical to (_build_shared.py) or close to (build_hooks.py)
+        # their NVIDIA/cuda-python originals.
+        exclude: ^ci/|^install/(_build_shared|build_hooks)\.py$
 
   - repo: https://github.com/MarcoGorelli/cython-lint
     rev: v0.18.1

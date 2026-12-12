@@ -15,9 +15,8 @@ import setuptools.command.build_ext
 
 import cupy_builder
 import cupy_builder.install_build as build
-# Verbatim copy of NVIDIA/cuda-python's cuda_bindings_13/_build_shared.py
-# (minus the license header); keep it identical.
-from cupy_builder._build_shared import configure_msvc_for_sccache
+# _build_shared.py: verbatim copy from NVIDIA/cuda-python; keep it identical.
+from _build_shared import configure_msvc_for_sccache
 from cupy_builder._context import Context
 from cupy_builder._compiler import DeviceCompilerUnix, DeviceCompilerWin32
 
