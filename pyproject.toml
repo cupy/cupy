@@ -1,10 +1,16 @@
 [build-system]
-# Need to be installed manually when using `--no-build-isolation`.
+# Need to be installed manually when using `--no-build-isolation`, together
+# with what build_hooks.py requests for CUDA Python builds (cuda-bindings,
+# nvmath-python and cuda-core; see [tool.cupy.cuda-python]).
 # Keep in sync with `docs/source/contribution.rst`.
 requires = [
     "setuptools>=77", "wheel", "Cython>=3.2,<3.3", "numpy>=2.0", "packaging",
+    "cuda-pathfinder>=1.5",
 ]
-build-backend = "setuptools.build_meta"
+# In-tree PEP 517 backend (install/build_hooks.py) wrapping
+# setuptools.build_meta, ported from NVIDIA/cuda-python.
+build-backend = "build_hooks"
+backend-path = ["install"]
 
 [project]
 name = "cupy"
@@ -56,7 +62,7 @@ include = ["cupy*", "cupyx*", "cupy_backends*"]
 version = { attr = "cupy._version.__version__" }
 
 [tool.cupy.cuda-python]
-# Versions for CUPY_USE_CUDA_PYTHON builds, read by setup.py and
+# Versions for CUPY_USE_CUDA_PYTHON builds, read by build_hooks.py and
 # ci/tools/prepare_wheel_build.py.
 # Minimum nvmath-python. Release wheels are built with exactly this version.
 # FlexCI tests it; update .pfnci/schema.yaml and .pfnci/matrix.yaml too.

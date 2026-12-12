@@ -13,10 +13,12 @@ from typing import Any
 import setuptools
 import setuptools.command.build_ext
 
-import cupy_builder
-import cupy_builder.install_build as build
 # _build_shared.py: verbatim copy from NVIDIA/cuda-python; keep it identical.
 from _build_shared import configure_msvc_for_sccache
+from _build_shared import drop_empty_venv_include_dir
+import build_hooks
+import cupy_builder
+import cupy_builder.install_build as build
 from cupy_builder._context import Context
 from cupy_builder._compiler import DeviceCompilerUnix, DeviceCompilerWin32
 
@@ -37,7 +39,8 @@ def filter_files_by_extension(
 
 def compile_device_code(
         ctx: Context,
-        ext: setuptools.Extension
+        ext: setuptools.Extension,
+        force: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Compiles device code ("*.cu").
 
@@ -45,6 +48,8 @@ def compile_device_code(
     files from device code, then returns the tuple of:
     - list of remaining (non-device) source files ("*.cpp")
     - list of compiled object files for device code ("*.o")
+
+    With ``force``, cached object files are rebuilt even if up to date.
     """
     sources = [os.fspath(src) for src in ext.sources]
     sources_cu, sources_cpp = filter_files_by_extension(sources, ".cu")
@@ -63,7 +68,8 @@ def compile_device_code(
         obj_ext = 'obj' if sys.platform == 'win32' else 'o'
         # TODO(kmaehashi): embed CUDA version in path
         obj = f'build/temp.device_objects/{src}.{obj_ext}'
-        if os.path.exists(obj) and (_get_timestamp(src) < _get_timestamp(obj)):
+        if (not force and os.path.exists(obj)
+                and _get_timestamp(src) < _get_timestamp(obj)):
             print(f'{ext.name}: Reusing cached object file: {obj}')
         else:
             os.makedirs(os.path.dirname(obj), exist_ok=True)
@@ -116,6 +122,17 @@ class custom_build_ext(setuptools.command.build_ext.build_ext):
         '._streamCallbackFunc',
         '._HostFnFunc',
     )
+
+    def finalize_options(self) -> None:
+        super().finalize_options()
+        # A per-build venv path on every -I line defeats sccache's
+        # preprocessor cache; see _build_shared.drop_empty_venv_include_dir().
+        self.include_dirs = drop_empty_venv_include_dir(self.include_dirs)
+        # A stale .so from a previous build configuration (CUDA version,
+        # CUDA Python, toolchain, debug/coverage) looks perfectly fresh; see
+        # build_hooks._check_build_config().
+        if build_hooks.force_build_ext:
+            self.force = True
 
     def _cythonize(self, nthreads: int) -> None:
         # Defer importing Cython as it may be installed via setup_requires if
@@ -181,10 +198,13 @@ class custom_build_ext(setuptools.command.build_ext.build_ext):
             start_method = multiprocessing.get_start_method(allow_none=True)
             multiprocessing.set_start_method('fork', force=True)
         try:
+            # Cython's up-to-date check ignores compile_time_env, so a forced
+            # build regenerates the C++ too.
             Cython.Build.cythonize(
                 self.extensions, verbose=True, nthreads=nthreads,
                 language_level=3, compiler_directives=compiler_directives,
-                annotate=ctx.annotate, compile_time_env=compile_time_env)
+                annotate=ctx.annotate, compile_time_env=compile_time_env,
+                force=self.force)
         finally:
             if force_fork:
                 multiprocessing.set_start_method(start_method, force=True)
@@ -306,7 +326,8 @@ class custom_build_ext(setuptools.command.build_ext.build_ext):
                 return
 
         # Compile "*.cu" files into object files.
-        sources_cpp, extra_objects = compile_device_code(ctx, ext)
+        sources_cpp, extra_objects = compile_device_code(
+            ctx, ext, force=bool(self.force))
 
         # Remove device code from list of sources, and instead add compiled
         # object files to link.

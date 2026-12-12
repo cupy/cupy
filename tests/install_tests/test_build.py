@@ -3,15 +3,12 @@ from __future__ import annotations
 from distutils import ccompiler
 from distutils import sysconfig
 import os
-import pathlib
-import re
-import sys
-import tomllib
-import types
 import unittest
 
 import pytest
 
+import _build_shared
+import build_hooks
 from cupy_builder._context import Context
 from cupy_builder import install_build as build
 
@@ -28,118 +25,91 @@ def test_get_win32_cuda_arch(monkeypatch, machine, expected):
     assert build._get_win32_cuda_arch() == expected
 
 
-class TestDetectCudaMajor:
+class TestGetCudaPath:
 
     @pytest.fixture(autouse=True)
-    def _isolate(self, monkeypatch):
-        monkeypatch.delenv('CONDA_OVERRIDE_CUDA', raising=False)
-        monkeypatch.delenv('CONDA_BUILD_CROSS_COMPILATION', raising=False)
-        build.is_conda_cross_compiling.cache_clear()
-        yield
-        build.is_conda_cross_compiling.cache_clear()
-
-    @staticmethod
-    def _write_cuda_h(include_dir, body):
-        include_dir.mkdir(parents=True, exist_ok=True)
-        (include_dir / 'cuda.h').write_text(body)
-
-    @pytest.mark.parametrize(('cuda_version', 'expected'), [
-        (12000, 12), (12090, 12), (13000, 13), (13040, 13)])
-    def test_cuda_path(self, monkeypatch, tmp_path, cuda_version, expected):
-        self._write_cuda_h(
-            tmp_path / 'include',
-            f'#ifndef __cuda_cuda_h__\n'
-            f'#define __cuda_cuda_h__\n'
-            f'#define CUDA_VERSION {cuda_version}\n'
-            f'#endif\n')
-        monkeypatch.setattr(build, 'get_cuda_path', lambda: str(tmp_path))
-        ctx = Context('.', _env={}, _argv=[])
-        assert build.detect_cuda_major(ctx) == expected
-
-    def test_cuda_version(self, monkeypatch, tmp_path):
-        self._write_cuda_h(
-            tmp_path / 'include', '#define CUDA_VERSION 13040\n')
-        monkeypatch.setattr(build, 'get_cuda_path', lambda: str(tmp_path))
-        ctx = Context('.', _env={}, _argv=[])
-        assert build.detect_cuda_version(ctx) == 13040
-
-    def test_include_path_takes_precedence(self, monkeypatch, tmp_path):
-        self._write_cuda_h(
-            tmp_path / 'cuda' / 'include', '#define CUDA_VERSION 12090\n')
-        self._write_cuda_h(
-            tmp_path / 'extra', '#  define CUDA_VERSION 13040\n')
+    def _isolate(self, monkeypatch, tmp_path):
+        for name in ('CUPY_INSTALL_USE_HIP', 'CUPY_USE_CUDA_PYTHON',
+                     'CUDA_PATH', 'CUDA_HOME'):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(build, '_cuda_path', 'NOT_INITIALIZED')
+        # nvcc on PATH, CuPy's own fallback.
+        self.nvcc_root = str(tmp_path / 'nvcc_root')
         monkeypatch.setattr(
-            build, 'get_cuda_path', lambda: str(tmp_path / 'cuda'))
-        ctx = Context(
-            '.', _env={'CUPY_INCLUDE_PATH': str(tmp_path / 'extra')},
-            _argv=[])
-        assert build.detect_cuda_major(ctx) == 13
+            build.utils, 'search_on_path',
+            lambda names: os.path.join(self.nvcc_root, 'bin', 'nvcc'))
 
-    def test_no_cuda(self, monkeypatch):
-        monkeypatch.setattr(build, 'get_cuda_path', lambda: None)
-        ctx = Context('.', _env={}, _argv=[])
-        assert build.detect_cuda_major(ctx) is None
+    def test_cuda_python_tries_cuda_path_or_home_first(
+            self, monkeypatch, tmp_path):
+        cuda_path = str(tmp_path / 'cuda')
+        os.makedirs(cuda_path)
+        monkeypatch.setattr(_build_shared, '_get_cuda_path', lambda: cuda_path)
+        assert build.get_cuda_path() == cuda_path
 
-    def test_cuda_h_without_version(self, monkeypatch, tmp_path):
-        self._write_cuda_h(tmp_path / 'include', '/* not a real cuda.h */\n')
-        monkeypatch.setattr(build, 'get_cuda_path', lambda: str(tmp_path))
-        ctx = Context('.', _env={}, _argv=[])
-        assert build.detect_cuda_major(ctx) is None
+    def test_cuda_python_falls_back_when_it_does_not_exist(
+            self, monkeypatch, tmp_path):
+        missing = str(tmp_path / 'missing')
+        monkeypatch.setattr(_build_shared, '_get_cuda_path', lambda: missing)
+        assert build.get_cuda_path() == os.path.normpath(self.nvcc_root)
+
+    def test_cuda_python_falls_back_when_neither_is_set(self, monkeypatch):
+        def neither():
+            raise RuntimeError('Environment variable CUDA_PATH or CUDA_HOME '
+                               'is not set')
+
+        monkeypatch.setattr(_build_shared, '_get_cuda_path', neither)
+        assert build.get_cuda_path() == os.path.normpath(self.nvcc_root)
+
+    @pytest.mark.parametrize('env', [
+        {'CUPY_INSTALL_USE_HIP': '1'}, {'CUPY_USE_CUDA_PYTHON': '0'}])
+    def test_no_pathfinder_without_cuda_python(self, monkeypatch, env):
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(
+            _build_shared, '_get_cuda_path',
+            lambda: pytest.fail('cuda.pathfinder must not be used'))
+        assert build.get_cuda_path() == os.path.normpath(self.nvcc_root)
 
 
-class TestGetCudaPythonVersions:
+class TestFindCudaH:
 
-    with open(pathlib.Path(__file__).parents[2] / 'pyproject.toml', 'rb') as f:
-        floors = tomllib.load(f)['tool']['cupy']['cuda-python']
-    bindings_floor_12 = floors['cuda-bindings']['12']
-    nvmath_floor = floors['nvmath-python']
+    @pytest.fixture(autouse=True)
+    def _isolate(self, monkeypatch, tmp_path):
+        for name in ('CUPY_INCLUDE_PATH', 'CONDA_BUILD_CROSS_COMPILATION',
+                     'CONDA_OVERRIDE_CUDA'):
+            monkeypatch.delenv(name, raising=False)
+        self.cuda_path = tmp_path / 'cuda'
+        (self.cuda_path / 'include').mkdir(parents=True)
+        (self.cuda_path / 'include' / 'cuda.h').touch()
+        self.extra = tmp_path / 'extra'
+        self.extra.mkdir()
 
-    @staticmethod
-    def _install(monkeypatch, cuda_bindings_version,
-                 nvmath_version=nvmath_floor, nvmath=True):
-        cuda_bindings = types.ModuleType('cuda.bindings')
-        cuda_bindings.__version__ = cuda_bindings_version
-        monkeypatch.setitem(sys.modules, 'cuda.bindings', cuda_bindings)
-        nvmath_module = types.ModuleType('nvmath')
-        nvmath_module.__version__ = nvmath_version
-        monkeypatch.setitem(sys.modules, 'nvmath', nvmath_module)
-        monkeypatch.setitem(
-            sys.modules, 'nvmath.bindings',
-            types.ModuleType('nvmath.bindings') if nvmath else None)
+    def test_cuda_path(self):
+        assert build.find_cuda_h(str(self.cuda_path)) == str(
+            self.cuda_path / 'include' / 'cuda.h')
 
-    @pytest.mark.parametrize('cuda_major', [12, 13])
-    def test_ok(self, monkeypatch, cuda_major):
-        bindings_floor = self.floors['cuda-bindings'][str(cuda_major)]
-        self._install(monkeypatch, bindings_floor)
-        assert build.get_cuda_python_versions(cuda_major, self.floors) == (
-            self.nvmath_floor, bindings_floor)
+    def test_cupy_include_path_first(self, monkeypatch):
+        (self.extra / 'cuda.h').touch()
+        monkeypatch.setenv('CUPY_INCLUDE_PATH', str(self.extra))
+        assert build.find_cuda_h(str(self.cuda_path)) == str(
+            self.extra / 'cuda.h')
 
-    def test_local_version_dropped(self, monkeypatch):
-        self._install(monkeypatch, f'{self.bindings_floor_12}+g1234abc',
-                      nvmath_version='1.2.0.dev3+gabcdef0')
-        assert build.get_cuda_python_versions(12, self.floors) == (
-            '1.2.0.dev3', self.bindings_floor_12)
+    def test_not_found(self, monkeypatch):
+        monkeypatch.setenv('CUPY_INCLUDE_PATH', str(self.extra))
+        assert build.find_cuda_h(None) is None
 
-    @pytest.mark.parametrize('cuda_bindings_version', ['12.0.0', '13.4.4'])
-    def test_cuda_bindings_unsupported(
-            self, monkeypatch, cuda_bindings_version):
-        self._install(monkeypatch, cuda_bindings_version)
-        with pytest.raises(RuntimeError, match=re.escape(
-                f'cuda-bindings>={self.bindings_floor_12}')):
-            build.get_cuda_python_versions(12, self.floors)
 
-    @pytest.mark.parametrize('nvmath_version', ['1.0.0', '2.0.0'])
-    def test_nvmath_unsupported(self, monkeypatch, nvmath_version):
-        self._install(monkeypatch, self.bindings_floor_12,
-                      nvmath_version=nvmath_version)
-        with pytest.raises(RuntimeError, match=re.escape(
-                f'nvmath-python>={self.nvmath_floor},<2')):
-            build.get_cuda_python_versions(12, self.floors)
-
-    def test_missing_nvmath(self, monkeypatch):
-        self._install(monkeypatch, self.bindings_floor_12, nvmath=False)
-        with pytest.raises(RuntimeError, match='requires nvmath-python'):
-            build.get_cuda_python_versions(12, self.floors)
+@pytest.mark.parametrize('werror', [False, True])
+def test_probes_compile_without_warnings_as_errors(monkeypatch, werror):
+    monkeypatch.delenv('CUDA_PYTHON_TOOLCHAIN', raising=False)
+    monkeypatch.setattr(build_hooks, 'WARNINGS_AS_ERRORS', werror)
+    monkeypatch.setattr(build, 'get_cuda_path', lambda: None)
+    monkeypatch.setattr(build, 'get_rocm_path', lambda: None)
+    ctx = Context('.', _env={}, _argv=[])
+    settings = build.get_compiler_setting(ctx, test_hip)
+    probe_args, _ = build_hooks.get_toolchain_flags(warnings_as_errors=False)
+    assert settings['extra_compile_args'] == probe_args
+    assert not {'-Werror', '/WX'} & set(settings['extra_compile_args'])
 
 
 class TestCheckVersion(unittest.TestCase):
