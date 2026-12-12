@@ -28,7 +28,8 @@ from cupy._core cimport internal
 from cupy.backends.backend.api cimport runtime
 from cupy.backends.ascend.api.acl_utils cimport launch_general_func
 from cupy.backends.ascend.api.acl_utils cimport (
-    dsfloat_ops_available, dsfloat_route_opname, has_dsfloat_io)
+    dsfloat_bool_out_op, dsfloat_ops_available, dsfloat_route_opname,
+    has_dsfloat_io)
 from cupy._core._ascend import cpu_fallback as _cpu_f64
 # ASCEND: unsigned int and narrow int, bool cast
 _UINT_PROMOTE_CHARS = frozenset('BHILQbh?')
@@ -992,6 +993,20 @@ cdef class ufunc:
                 raise NotImplementedError(
                     f'{self.name}: cannot resolve dsfloat output dtype')
             runtime._ensure_context()
+            if dsfloat_bool_out_op(_dsroute):
+                # Bool ufuncs write one uint8 per logical element into the
+                # first N bytes of the ACL_FLOAT AoS scratch buffer.  Run into
+                # a dsfloat64 temporary, then cast those mask bytes to bool.
+                _ds_scratch = cupy.empty(tuple(shape), dtype=_dsdtype_obj)
+                launch_general_func(
+                    _dsroute, list(in_args), [_ds_scratch], [], {},
+                    _get_stream(None))
+                _mask = _ds_scratch.reshape(-1).view(numpy.uint8)[:_ds_scratch.size]
+                _boolview = _mask.reshape(tuple(shape)).view(cupy.bool_)
+                if given_out_args:
+                    cupy.copyto(given_out_args[0], _boolview)
+                    return given_out_args[0]
+                return _boolview
             if given_out_args:
                 _dsout = given_out_args[0]
             else:

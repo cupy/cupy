@@ -106,6 +106,7 @@ cdef extern from "../acl_dsfloat64_ops.h" nogil:
         const char* base_name
         const char* aclnn_name
         int route
+        int bool_out
         Dsfloat64UnaryFunc func
 
     cdef struct Dsfloat64BinaryEntry:
@@ -113,6 +114,7 @@ cdef extern from "../acl_dsfloat64_ops.h" nogil:
         const char* base_name
         const char* aclnn_name
         int route
+        int bool_out
         Dsfloat64BinaryFunc func
 
     cdef struct Dsfloat64ReductionEntry:
@@ -129,6 +131,12 @@ cdef extern from "../acl_dsfloat64_ops.h" nogil:
     size_t dsfloat64_binary_count()
     const Dsfloat64BinaryEntry* dsfloat64_binary_at(size_t index)
     int dsfloat64_binary_available(size_t index)
+    size_t dsfloat64_bool_unary_count()
+    const Dsfloat64UnaryEntry* dsfloat64_bool_unary_at(size_t index)
+    int dsfloat64_bool_unary_available(size_t index)
+    size_t dsfloat64_bool_binary_count()
+    const Dsfloat64BinaryEntry* dsfloat64_bool_binary_at(size_t index)
+    int dsfloat64_bool_binary_available(size_t index)
     size_t dsfloat64_reduction_count()
     const Dsfloat64ReductionEntry* dsfloat64_reduction_at(size_t index)
     int dsfloat64_reduction_available(size_t index)
@@ -1679,6 +1687,7 @@ cdef dict _custom_kernel_specs = {}
 # ---------------------------------------------------------------------------
 cdef dict _DSDTYPE_OP_ROUTES = {}
 cdef object _DSFLOAT_ROUTED_TARGETS = frozenset()
+cdef set _DSFLOAT_BOOL_OUT_OPS = set()
 cdef bint _dsfloat64_ops_available = False
 cdef bint _dsfloat64_registered = False
 cdef bint _dscomplex128_ops_available = False
@@ -1688,6 +1697,7 @@ cdef bint _dscomplex128_registered = False
 cdef void _register_dsfloat64_ops() except *:
     """Register every resolved dsfloat64 trampoline like a native aclnn op."""
     global _DSDTYPE_OP_ROUTES, _DSFLOAT_ROUTED_TARGETS, _dsfloat64_registered
+    global _DSFLOAT_BOOL_OUT_OPS
     cdef FuncPtrUnion func_ptr
     cdef size_t i
     cdef const Dsfloat64UnaryEntry* unary
@@ -1704,6 +1714,8 @@ cdef void _register_dsfloat64_ops() except *:
         unary = dsfloat64_unary_at(i)
         func_ptr.unary_op = unary.func
         register_acl_ufunc(unary.cupy_name, UNARY_OP, func_ptr)
+        if unary.bool_out:
+            _DSFLOAT_BOOL_OUT_OPS.add(unary.cupy_name.decode())
         if unary.route:
             _DSDTYPE_OP_ROUTES[(unary.base_name.decode(), 'dsfloat64')] = (
                 unary.cupy_name.decode())
@@ -1714,6 +1726,35 @@ cdef void _register_dsfloat64_ops() except *:
         binary = dsfloat64_binary_at(i)
         func_ptr.binary_op = binary.func
         register_acl_ufunc(binary.cupy_name, BINARY_OP, func_ptr)
+        if binary.bool_out:
+            _DSFLOAT_BOOL_OUT_OPS.add(binary.cupy_name.decode())
+        if binary.route:
+            _DSDTYPE_OP_ROUTES[(binary.base_name.decode(), 'dsfloat64')] = (
+                binary.cupy_name.decode())
+
+    # Bool-output ufuncs live in their own tables: the aclnn kernel writes
+    # uint8 mask bytes into the AoS scratch output that the dispatch layer
+    # later converts into a real bool array.
+    for i in range(dsfloat64_bool_unary_count()):
+        if not dsfloat64_bool_unary_available(i):
+            continue
+        unary = dsfloat64_bool_unary_at(i)
+        func_ptr.unary_op = unary.func
+        register_acl_ufunc(unary.cupy_name, UNARY_OP, func_ptr)
+        if unary.bool_out:
+            _DSFLOAT_BOOL_OUT_OPS.add(unary.cupy_name.decode())
+        if unary.route:
+            _DSDTYPE_OP_ROUTES[(unary.base_name.decode(), 'dsfloat64')] = (
+                unary.cupy_name.decode())
+
+    for i in range(dsfloat64_bool_binary_count()):
+        if not dsfloat64_bool_binary_available(i):
+            continue
+        binary = dsfloat64_bool_binary_at(i)
+        func_ptr.binary_op = binary.func
+        register_acl_ufunc(binary.cupy_name, BINARY_OP, func_ptr)
+        if binary.bool_out:
+            _DSFLOAT_BOOL_OUT_OPS.add(binary.cupy_name.decode())
         if binary.route:
             _DSDTYPE_OP_ROUTES[(binary.base_name.decode(), 'dsfloat64')] = (
                 binary.cupy_name.decode())
@@ -1753,6 +1794,11 @@ cdef str dsfloat_route_opname(str opname, object ins, object outs) except *:
             if name is not None:
                 return _DSDTYPE_OP_ROUTES.get((bare, name), None)
     return None
+
+
+cdef bint dsfloat_bool_out_op(str opname) except *:
+    """Whether a resolved ``ascend_*_dsfloat64`` route emits uint8 mask bytes."""
+    return opname in _DSFLOAT_BOOL_OUT_OPS
 
 
 cdef bint dsfloat_ops_available() except *:
@@ -1805,6 +1851,11 @@ def py_dsfloat_ops_available():
 def py_list_dsfloat_routes() -> list:
     return sorted(f'{op}:{dtype} -> {target}'
                   for (op, dtype), target in _DSDTYPE_OP_ROUTES.items())
+
+
+def py_list_dsfloat_bool_out_ops() -> list:
+    """Resolved dsfloat routes whose kernel output must be cast to bool."""
+    return sorted(_DSFLOAT_BOOL_OUT_OPS)
 
 
 def py_list_dsfloat_reduction_candidates() -> list:

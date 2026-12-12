@@ -49,14 +49,10 @@
     X(Fix,        fix,        1) \
     X(Floor,      floor,      1) \
     X(I0,         i0,         1) \
-    X(Isfinite,   isfinite,   1) \
-    X(Isinf,      isinf,      1) \
-    X(Isnan,      isnan,      1) \
     X(Log,        log,        1) \
     X(Log10,      log10,      1) \
     X(Log1p,      log1p,      1) \
     X(Log2,       log2,       1) \
-    X(LogicalNot, logical_not, 1) \
     X(NanToNum,   nan_to_num, 0) \
     X(Negative,   negative,   1) \
     X(Positive,   positive,   1) \
@@ -64,7 +60,6 @@
     X(Rint,       rint,       1) \
     X(Round,      round,      0) \
     X(Sign,       sign,       1) \
-    X(Signbit,    signbit,    1) \
     X(Sin,        sin,        1) \
     X(Sinc,       sinc,       1) \
     X(Sinh,       sinh,       1) \
@@ -79,32 +74,45 @@
     X(Atan2,        arctan2,       1) \
     X(Copysign,     copysign,      1) \
     X(Divide,       divide,        0) \
-    X(Equal,        equal,         1) \
     X(FloatPower,   float_power,   1) \
     X(FloorDivide,  floor_divide,  1) \
     X(Fmax,         fmax,          1) \
     X(Fmin,         fmin,          1) \
     X(Fmod,         fmod,          1) \
-    X(Greater,      greater,       1) \
-    X(GreaterEqual, greater_equal, 1) \
     X(Hypot,        hypot,         1) \
-    X(Less,         less,          1) \
-    X(LessEqual,    less_equal,    1) \
     X(Logaddexp,    logaddexp,     1) \
     X(Logaddexp2,   logaddexp2,    1) \
-    X(LogicalAnd,   logical_and,   1) \
-    X(LogicalOr,    logical_or,    1) \
-    X(LogicalXor,   logical_xor,   1) \
     X(Maximum,      maximum,       1) \
     X(Minimum,      minimum,       1) \
     X(Mod,          mod,           0) \
     X(Mul,          mul,           0) \
     X(Multiply,     multiply,      1) \
-    X(NotEqual,     not_equal,     1) \
     X(Power,        power,         1) \
     X(Remainder,    remainder,     1) \
     X(Subtract,     subtract,      1) \
     X(TrueDivide,   true_divide,   1)
+
+// Bool-output ufuncs are kept in dedicated lists: their kernels write one
+// uint8 per logical element into the ACL_FLOAT AoS output buffer, so the
+// dispatch layer must allocate a dsfloat64 scratch output and convert those
+// bytes into a real bool array.  The bool_out flag on the entry marks them.
+#define CUPY_DSFLOAT64_BOOL_UNARY_OPS(X) \
+    X(Isfinite,    isfinite,    1) \
+    X(Isinf,       isinf,       1) \
+    X(Isnan,       isnan,       1) \
+    X(LogicalNot,  logical_not, 1) \
+    X(Signbit,     signbit,     1)
+
+#define CUPY_DSFLOAT64_BOOL_BINARY_OPS(X) \
+    X(Equal,        equal,         1) \
+    X(Greater,      greater,       1) \
+    X(GreaterEqual, greater_equal, 1) \
+    X(Less,         less,          1) \
+    X(LessEqual,    less_equal,    1) \
+    X(LogicalAnd,   logical_and,   1) \
+    X(LogicalOr,    logical_or,    1) \
+    X(LogicalXor,   logical_xor,   1) \
+    X(NotEqual,     not_equal,     1)
 
 // Reduction ops use the native ReductionOpFunc signature
 // (self, dim, keepdim, out, kwargs, stream).  Multiple aclnn spellings are
@@ -138,6 +146,7 @@ struct Dsfloat64UnaryEntry {
     const char* base_name;   // "ascend_cos"
     const char* aclnn_name;  // "aclnnDsfloat64Cos"
     int route;               // install dtype route from base_name
+    int bool_out;            // 1: kernel writes uint8 mask into AoS scratch
     aclError (*func)(const aclTensor*, aclTensor*, aclrtStream);
 };
 
@@ -146,6 +155,7 @@ struct Dsfloat64BinaryEntry {
     const char* base_name;
     const char* aclnn_name;
     int route;
+    int bool_out;            // 1: kernel writes uint8 mask into AoS scratch
     aclError (*func)(const aclTensor*, const aclTensor*, aclTensor*, aclrtStream);
 };
 
@@ -313,6 +323,23 @@ static aclError trampoline_##Camel( \
 CUPY_DSFLOAT64_BINARY_OPS(DEFINE_BINARY_TRAMPOLINE)
 #undef DEFINE_BINARY_TRAMPOLINE
 
+#define DEFINE_BOOL_UNARY_TRAMPOLINE(Camel, snake, route) \
+static aclError trampoline_bool_##Camel( \
+        const aclTensor* self, aclTensor* out, aclrtStream stream) { \
+    return run_unary("aclnnDsfloat64" #Camel, self, out, stream); \
+}
+CUPY_DSFLOAT64_BOOL_UNARY_OPS(DEFINE_BOOL_UNARY_TRAMPOLINE)
+#undef DEFINE_BOOL_UNARY_TRAMPOLINE
+
+#define DEFINE_BOOL_BINARY_TRAMPOLINE(Camel, snake, route) \
+static aclError trampoline_bool_##Camel( \
+        const aclTensor* self, const aclTensor* other, \
+        aclTensor* out, aclrtStream stream) { \
+    return run_binary("aclnnDsfloat64" #Camel, self, other, out, stream); \
+}
+CUPY_DSFLOAT64_BOOL_BINARY_OPS(DEFINE_BOOL_BINARY_TRAMPOLINE)
+#undef DEFINE_BOOL_BINARY_TRAMPOLINE
+
 #define DEFINE_REDUCTION_TRAMPOLINE(Camel, snake, route) \
 static aclError trampoline_reduce_##Camel( \
         const aclTensor* self, const aclIntArray* dim, bool keepdim, \
@@ -329,7 +356,7 @@ CUPY_DSFLOAT64_REDUCTION_OPS(DEFINE_REDUCTION_TRAMPOLINE)
 #if CUPY_BUILD_DSFLOAT64_OPS
 #define INIT_UNARY_ENTRY(Camel, snake, route) \
     {"ascend_" #snake "_dsfloat64", "ascend_" #snake, \
-     "aclnnDsfloat64" #Camel, route, \
+     "aclnnDsfloat64" #Camel, route, 0, \
      &dsfloat64_detail::trampoline_##Camel},
 static const Dsfloat64UnaryEntry g_dsfloat64_unary_entries[] = {
     CUPY_DSFLOAT64_UNARY_OPS(INIT_UNARY_ENTRY)
@@ -337,10 +364,26 @@ static const Dsfloat64UnaryEntry g_dsfloat64_unary_entries[] = {
 
 #define INIT_BINARY_ENTRY(Camel, snake, route) \
     {"ascend_" #snake "_dsfloat64", "ascend_" #snake, \
-     "aclnnDsfloat64" #Camel, route, \
+     "aclnnDsfloat64" #Camel, route, 0, \
      &dsfloat64_detail::trampoline_##Camel},
 static const Dsfloat64BinaryEntry g_dsfloat64_binary_entries[] = {
     CUPY_DSFLOAT64_BINARY_OPS(INIT_BINARY_ENTRY)
+};
+
+#define INIT_BOOL_UNARY_ENTRY(Camel, snake, route) \
+    {"ascend_" #snake "_dsfloat64", "ascend_" #snake, \
+     "aclnnDsfloat64" #Camel, route, 1, \
+     &dsfloat64_detail::trampoline_bool_##Camel},
+static const Dsfloat64UnaryEntry g_dsfloat64_bool_unary_entries[] = {
+    CUPY_DSFLOAT64_BOOL_UNARY_OPS(INIT_BOOL_UNARY_ENTRY)
+};
+
+#define INIT_BOOL_BINARY_ENTRY(Camel, snake, route) \
+    {"ascend_" #snake "_dsfloat64", "ascend_" #snake, \
+     "aclnnDsfloat64" #Camel, route, 1, \
+     &dsfloat64_detail::trampoline_bool_##Camel},
+static const Dsfloat64BinaryEntry g_dsfloat64_bool_binary_entries[] = {
+    CUPY_DSFLOAT64_BOOL_BINARY_OPS(INIT_BOOL_BINARY_ENTRY)
 };
 
 #define INIT_REDUCTION_ENTRY(Camel, snake, route) \
@@ -353,6 +396,8 @@ static const Dsfloat64ReductionEntry g_dsfloat64_reduction_entries[] = {
 #else
 static const Dsfloat64UnaryEntry* g_dsfloat64_unary_entries = nullptr;
 static const Dsfloat64BinaryEntry* g_dsfloat64_binary_entries = nullptr;
+static const Dsfloat64UnaryEntry* g_dsfloat64_bool_unary_entries = nullptr;
+static const Dsfloat64BinaryEntry* g_dsfloat64_bool_binary_entries = nullptr;
 static const Dsfloat64ReductionEntry* g_dsfloat64_reduction_entries = nullptr;
 #endif  // CUPY_BUILD_DSFLOAT64_OPS
 
@@ -395,6 +440,50 @@ inline int dsfloat64_binary_available(size_t index) {
 #if CUPY_BUILD_DSFLOAT64_OPS
     return dsfloat64_detail::binary_symbols().count(
         g_dsfloat64_binary_entries[index].aclnn_name) != 0;
+#else
+    return 0;
+#endif
+}
+
+inline size_t dsfloat64_bool_unary_count() {
+#if CUPY_BUILD_DSFLOAT64_OPS
+    return sizeof(g_dsfloat64_bool_unary_entries) /
+           sizeof(g_dsfloat64_bool_unary_entries[0]);
+#else
+    return 0;
+#endif
+}
+
+inline const Dsfloat64UnaryEntry* dsfloat64_bool_unary_at(size_t index) {
+    return g_dsfloat64_bool_unary_entries + index;
+}
+
+inline int dsfloat64_bool_unary_available(size_t index) {
+#if CUPY_BUILD_DSFLOAT64_OPS
+    return dsfloat64_detail::unary_symbols().count(
+        g_dsfloat64_bool_unary_entries[index].aclnn_name) != 0;
+#else
+    return 0;
+#endif
+}
+
+inline size_t dsfloat64_bool_binary_count() {
+#if CUPY_BUILD_DSFLOAT64_OPS
+    return sizeof(g_dsfloat64_bool_binary_entries) /
+           sizeof(g_dsfloat64_bool_binary_entries[0]);
+#else
+    return 0;
+#endif
+}
+
+inline const Dsfloat64BinaryEntry* dsfloat64_bool_binary_at(size_t index) {
+    return g_dsfloat64_bool_binary_entries + index;
+}
+
+inline int dsfloat64_bool_binary_available(size_t index) {
+#if CUPY_BUILD_DSFLOAT64_OPS
+    return dsfloat64_detail::binary_symbols().count(
+        g_dsfloat64_bool_binary_entries[index].aclnn_name) != 0;
 #else
     return 0;
 #endif
@@ -464,6 +553,30 @@ inline aclError dsfloat64_load_ops(const char* so_path) {
     }
     for (size_t i = 0; i < dsfloat64_binary_count(); ++i) {
         const auto& entry = g_dsfloat64_binary_entries[i];
+        std::string ws_name = std::string(entry.aclnn_name) + "GetWorkspaceSize";
+        auto ws = reinterpret_cast<Dsfloat64BinaryWsFunc>(
+            dlsym(handle, ws_name.c_str()));
+        auto run = reinterpret_cast<AclnnKernelFunc>(
+            dlsym(handle, entry.aclnn_name));
+        if (ws != nullptr && run != nullptr) {
+            dsfloat64_detail::binary_symbols()[entry.aclnn_name] = {ws, run};
+            ++resolved;
+        }
+    }
+    for (size_t i = 0; i < dsfloat64_bool_unary_count(); ++i) {
+        const auto& entry = g_dsfloat64_bool_unary_entries[i];
+        std::string ws_name = std::string(entry.aclnn_name) + "GetWorkspaceSize";
+        auto ws = reinterpret_cast<Dsfloat64UnaryWsFunc>(
+            dlsym(handle, ws_name.c_str()));
+        auto run = reinterpret_cast<AclnnKernelFunc>(
+            dlsym(handle, entry.aclnn_name));
+        if (ws != nullptr && run != nullptr) {
+            dsfloat64_detail::unary_symbols()[entry.aclnn_name] = {ws, run};
+            ++resolved;
+        }
+    }
+    for (size_t i = 0; i < dsfloat64_bool_binary_count(); ++i) {
+        const auto& entry = g_dsfloat64_bool_binary_entries[i];
         std::string ws_name = std::string(entry.aclnn_name) + "GetWorkspaceSize";
         auto ws = reinterpret_cast<Dsfloat64BinaryWsFunc>(
             dlsym(handle, ws_name.c_str()));

@@ -51,6 +51,7 @@ cdef bint ascend_float64_promote_enabled()
 # unsupported dtype/operator combinations fail before ufunc loop resolution.
 cdef bint has_dsfloat_io(object ins, object outs) except *
 cdef str dsfloat_route_opname(str opname, object ins, object outs) except *
+cdef bint dsfloat_bool_out_op(str opname) except *
 cdef bint dsfloat_ops_available() except *
 
 # Promote/demote tables, single source of truth (A.1). Cimported by
