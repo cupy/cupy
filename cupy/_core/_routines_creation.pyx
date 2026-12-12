@@ -17,6 +17,7 @@ from cupy._core._ndarray import ndarray
 from cupy._core.core cimport shape_t, strides_t
 from cupy._core cimport _dtype
 from cupy._core._dtype cimport double_array_to_dsfloat64
+from cupy._core._dtype cimport complex_array_to_dscomplex128
 from cupy._core._dtype cimport get_dtype
 from cupy._core._dtype cimport get_dsdtype_name
 from cupy._core cimport internal
@@ -81,6 +82,11 @@ cpdef _ndarray_base array(obj, dtype=None, copy=True, order='K',
                 and concat_dtype == numpy.dtype(numpy.float64)):
             # Nested host float64 arrays must go through the scalar H2D
             # path so the C++ double -> dsfloat64 bridge runs before memcpy.
+            return _array_default(obj, dtype, copy, order, ndmin, blocking)
+        if (target_dsname == 'dscomplex128' and concat_type is numpy.ndarray
+                and get_dsdtype_name(concat_dtype) is None
+                and concat_dtype == numpy.dtype(numpy.complex128)):
+            # Same contract for nested host complex128 sequences.
             return _array_default(obj, dtype, copy, order, ndmin, blocking)
         return _array_from_nested_sequence(
             obj, dtype, order, ndmin, concat_shape, concat_type, concat_dtype,
@@ -303,6 +309,15 @@ cdef _ndarray_base _array_default(
         a_cpu = numpy.array(obj, dtype=numpy.float64, copy=copy, order=order,
                             ndmin=ndmin)
         a_cpu = double_array_to_dsfloat64(a_cpu, target_dtype, h_order)
+    elif target_dsname == 'dscomplex128' and not source_is_dsfloat:
+        # User-facing dtype is complex128 on CPU: convert to dscomplex128
+        # (re_hi, re_lo, im_hi, im_lo) bits before H2D.
+        h_order = (
+            'F' if order is not None and len(order) >= 1 and order[0] in 'Ff'
+            else 'C')
+        a_cpu = numpy.array(obj, dtype=numpy.complex128, copy=copy,
+                            order=order, ndmin=ndmin)
+        a_cpu = complex_array_to_dscomplex128(a_cpu, target_dtype, h_order)
     else:
         a_cpu = numpy.array(obj, dtype=dtype, copy=copy, order=order,
                             ndmin=ndmin)

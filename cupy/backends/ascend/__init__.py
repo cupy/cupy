@@ -258,3 +258,64 @@ try:
     _register_dsfloat64_ops()
 except Exception:  # noqa: BLE001 - never break import
     pass
+
+
+# ---------------------------------------------------------------------------
+# optional dscomplex128 custom aclnn ops (complex_ops / libcomplex_ops.so)
+# Same opt-in contract as dsfloat64: routes stay disabled unless the user
+# sets CUPY_ASCEND_DSCOMPLEX128_OPS=1 and the library can be loaded.
+# ---------------------------------------------------------------------------
+def _find_dscomplex128_ops_so() -> str:
+    """Locate libcomplex_ops.so without requiring build-time linkage."""
+    import glob
+
+    explicit = os.environ.get('CUPY_ASCEND_DSCOMPLEX128_OPS_SO', '')
+    if explicit:
+        return explicit if os.path.isfile(explicit) else ''
+
+    candidates = []
+    env_dir = os.environ.get('CUPY_ASCEND_DSCOMPLEX128_OPS_DIR', '')
+    if env_dir:
+        candidates.append(os.path.join(env_dir, 'libcomplex_ops.so'))
+    candidates.append(os.path.join(
+        os.path.dirname(__file__), 'lib', 'libcomplex_ops.so'))
+    ascend_home = os.environ.get('ASCEND_HOME_PATH', '')
+    if ascend_home:
+        candidates.append(os.path.join(
+            ascend_home, 'opp', 'vendors', 'complex_ops_custom',
+            'op_api', 'lib', 'libcomplex_ops.so'))
+    repo_root = os.path.abspath(os.path.join(
+        os.path.dirname(__file__), '..', '..', '..'))
+    candidates.extend(sorted(glob.glob(os.path.join(
+        repo_root, 'multiprecision_ascend', 'complex_ops', 'dist', '*',
+        'lib', 'libcomplex_ops.so'))))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return ''
+
+
+def _register_dscomplex128_ops() -> None:
+    if not os.environ.get('CUPY_ASCEND_DSCOMPLEX128_OPS'):
+        return
+    import warnings
+    so_path = _find_dscomplex128_ops_so()
+    if not so_path:
+        warnings.warn(
+            'dscomplex128 custom ops requested but libcomplex_ops.so was not '
+            'found; set CUPY_ASCEND_DSCOMPLEX128_OPS_SO / '
+            'CUPY_ASCEND_DSCOMPLEX128_OPS_DIR or install the custom OPP '
+            'package; dscomplex128 routes disabled',
+            RuntimeWarning)
+        return
+    try:
+        from cupy.backends.ascend.api import acl_utils
+        acl_utils.py_load_dscomplex128_ops(so_path)
+    except Exception as e:  # noqa: BLE001 - never break import
+        warnings.warn(f'dscomplex128 custom ops disabled: {e}', RuntimeWarning)
+
+
+try:
+    _register_dscomplex128_ops()
+except Exception:  # noqa: BLE001 - never break import
+    pass

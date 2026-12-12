@@ -31,11 +31,15 @@ from cupy._core cimport _carray
 from cupy._core cimport _memory_range
 from cupy._core._carray cimport shape_t
 from cupy._core cimport _dtype
+# ASCEND only
 from cupy._core._dtype cimport double_array_to_dsfloat64
 from cupy._core._dtype cimport dsfloat64_array_to_double
+from cupy._core._dtype cimport complex_array_to_dscomplex128
+from cupy._core._dtype cimport dscomplex128_array_to_complex
 from cupy._core._dtype cimport get_dtype
 from cupy._core._dtype cimport get_dsdtype_name
 from cupy._core._dtype cimport populate_format
+
 from cupy._core.internal cimport cached_object
 from cupy._core._kernel import ElementwiseKernel, create_ufunc # only fill_kernel use this
 from cupy._core._routines_creation import array  # NOQA bitwise_and core.array used by _routines_indexing
@@ -2145,6 +2149,10 @@ cdef class _ndarray_base:
         """
         cdef object dsname = get_dsdtype_name(self.dtype)
         cdef bint is_ds64 = dsname == 'dsfloat64'
+        cdef bint is_dsc = dsname == 'dscomplex128'
+        cdef object native_dtype = (
+            numpy.dtype(numpy.float64) if is_ds64 else
+            numpy.dtype(numpy.complex128) if is_dsc else None)
         cdef bint ds_out_is_float64 = False
         cdef str host_order = 'C'
         cdef object raw_host = None
@@ -2157,8 +2165,8 @@ cdef class _ndarray_base:
             if not isinstance(out, numpy.ndarray):
                 raise TypeError('Only numpy.ndarray can be obtained from'
                                 'cupy.ndarray')
-            if is_ds64:
-                ds_out_is_float64 = out.dtype == numpy.dtype(numpy.float64)
+            if is_ds64 or is_dsc:
+                ds_out_is_float64 = out.dtype == native_dtype
                 if self.dtype != out.dtype and not ds_out_is_float64:
                     raise TypeError(
                         '{} array cannot be obtained from {} array'.format(
@@ -2204,7 +2212,7 @@ cdef class _ndarray_base:
         if a_cpu is None:
             # we don't check is_ump_supported() etc here because it'd be
             # done later
-            if _is_ump_enabled and not is_ds64:
+            if _is_ump_enabled and not (is_ds64 or is_dsc):
                 try:
                     # return self to use the same memory and avoid copy
                     a_cpu = numpy.asarray(self, order=order)
@@ -2216,8 +2224,8 @@ cdef class _ndarray_base:
         # out is None, and no HMM/ATS support, so we allocate explicitly
         if a_cpu is None:
             if self.size == 0:
-                if is_ds64:
-                    return numpy.empty(self._shape, dtype=numpy.float64)
+                if is_ds64 or is_dsc:
+                    return numpy.empty(self._shape, dtype=native_dtype)
                 return numpy.ndarray(self._shape, dtype=self.dtype)
 
             order = order.upper()
@@ -2244,7 +2252,7 @@ cdef class _ndarray_base:
             else:
                 a_gpu = self
             host_order = order
-            if is_ds64:
+            if is_ds64 or is_dsc:
                 raw_host = numpy.empty(
                     self._shape, dtype=self.dtype, order=order)
             else:
@@ -2262,6 +2270,11 @@ cdef class _ndarray_base:
             runtime.setDevice(prev_device)
         if is_ds64 and raw_host is not None:
             return dsfloat64_array_to_double(raw_host, a_cpu, host_order)
+        if is_dsc and raw_host is not None:
+            if a_cpu is None:
+                a_cpu = numpy.empty(
+                    self._shape, dtype=numpy.complex128, order=host_order)
+            return dscomplex128_array_to_complex(raw_host, a_cpu, host_order)
         return a_cpu
 
     cpdef set(self, arr, stream=None):
@@ -2275,6 +2288,7 @@ cdef class _ndarray_base:
         """
         cdef object dsname = get_dsdtype_name(self.dtype)
         cdef bint is_ds64 = dsname == 'dsfloat64'
+        cdef bint is_dsc = dsname == 'dscomplex128'
         cdef str host_order = (
             'F' if self._f_contiguous and not self._c_contiguous else 'C')
 
@@ -2284,6 +2298,10 @@ cdef class _ndarray_base:
                 and arr.dtype == numpy.dtype(numpy.float64)):
             # Same H2D contract as cupy.asarray(..., dtype=dsfloat64).
             arr = double_array_to_dsfloat64(arr, self.dtype, host_order)
+        if (is_dsc and get_dsdtype_name(arr.dtype) is None
+                and arr.dtype == numpy.dtype(numpy.complex128)):
+            # Same H2D contract as cupy.asarray(..., dtype=dscomplex128).
+            arr = complex_array_to_dscomplex128(arr, self.dtype, host_order)
         if self.dtype != arr.dtype:
             raise TypeError('{} array cannot be set to {} array'.format(
                 arr.dtype, self.dtype))

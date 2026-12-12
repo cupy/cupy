@@ -330,11 +330,31 @@ class AscendBackend(Backend):
             'include', 'aclnn_dsfloat64_cos.h')
         return bool(glob.glob(pattern))
 
+    def has_dscomplex128_ops(self) -> bool:
+        """Whether the optional dscomplex128 custom-op dist tree is present.
+
+        Same detection contract as :meth:`has_dsfloat64_ops`, for
+        ``multiprecision_ascend/complex_ops`` (libcomplex_ops.so).
+        """
+        env = os.environ.get('CUPY_BUILD_DSCOMPLEX128_OPS')
+        if env == '0':
+            return False
+        if env == '1':
+            return True
+        repo_root = os.path.abspath(os.path.join(
+            os.path.dirname(__file__), '..', '..', '..'))
+        pattern = os.path.join(
+            repo_root, 'multiprecision_ascend', 'complex_ops', 'dist', '*',
+            'include', 'aclnn_dscomplex128_add.h')
+        return bool(glob.glob(pattern))
+
     def get_define_macros(self) -> list[tuple[str, str]]:
         has_dsfloat64 = self.has_dsfloat64_ops()
+        has_dscomplex128 = self.has_dscomplex128_ops()
         return [
             ('CUPY_USE_ASCEND', '1'),
             ('CUPY_BUILD_DSFLOAT64_OPS', '1' if has_dsfloat64 else '0'),
+            ('CUPY_BUILD_DSCOMPLEX128_OPS', '1' if has_dscomplex128 else '0'),
             # keep in sync with the Cython compile-time constant
             ('CUPY_CANN_VERSION', str(self.get_version())),
             # keep in sync with the Cython compile-time constant
@@ -360,6 +380,7 @@ class AscendBackend(Backend):
             # `IF` blocks for cupy.random in acl_utils.pyx
             'CUPY_CANN_HAS_RAND': int(self.has_aclnn_rand()),
             'CUPY_BUILD_DSFLOAT64_OPS': int(self.has_dsfloat64_ops()),
+            'CUPY_BUILD_DSCOMPLEX128_OPS': int(self.has_dscomplex128_ops()),
         }
 
     def supports_platform(self, platform: str) -> bool:

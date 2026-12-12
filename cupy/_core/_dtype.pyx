@@ -219,6 +219,69 @@ cpdef object dsfloat64_array_to_double(
     return dst
 
 
+cpdef object complex_array_to_dscomplex128(
+        object src, object dscomplex_dtype=None, str order='C'):
+    """Convert a host complex128 array into dscomplex128 AoS bits.
+
+    dscomplex128 stores (re_hi, re_lo, im_hi, im_lo) float32 lanes; each pair
+    is produced by the same double -> dsfloat64 bridge as the real dtype.
+    """
+    cdef object dst_dtype = (
+        dscomplex128 if dscomplex_dtype is None else dscomplex_dtype)
+    cdef object src_flat = numpy.ravel(
+        numpy.asarray(src, dtype=numpy.complex128), order=order)
+    # complex128 memory layout is two interleaved float64 (re, im).
+    cdef object src_real = src_flat.view(numpy.float64)
+    cdef Py_ssize_t n = src_flat.size
+    # Raw uint32 lanes (4 per element), structured dtype attached afterwards.
+    cdef object raw = numpy.empty(4 * n, dtype=numpy.uint32)
+    cdef double[::1] s = src_real
+    cdef uint32_t[::1] lanes = raw
+    cdef uint64_t bits
+    cdef uint32_t hi_bits, lo_bits
+    cdef Py_ssize_t i
+
+    with nogil:
+        for i in range(n):
+            # re pair -> lanes[4i], lanes[4i+1]; im pair -> lanes[4i+2..3]
+            bits = dsfloat64_from_double_bits(s[2 * i])
+            lo_bits = <uint32_t>bits           # low word  = hi lane
+            hi_bits = <uint32_t>(bits >> 32)   # high word = lo lane
+            lanes[4 * i] = lo_bits
+            lanes[4 * i + 1] = hi_bits
+            bits = dsfloat64_from_double_bits(s[2 * i + 1])
+            lo_bits = <uint32_t>bits
+            hi_bits = <uint32_t>(bits >> 32)
+            lanes[4 * i + 2] = lo_bits
+            lanes[4 * i + 3] = hi_bits
+    return raw.view(dtype=dst_dtype).reshape(numpy.shape(src), order=order)
+
+
+cpdef object dscomplex128_array_to_complex(
+        object src, object out=None, str order='C'):
+    """Convert a host dscomplex128 (re_hi, re_lo, im_hi, im_lo) array into
+    native complex128."""
+    cdef object src_arr = (
+        numpy.asfortranarray(src) if order == 'F'
+        else numpy.ascontiguousarray(src))
+    cdef object raw = src_arr.ravel(order='A').view(numpy.uint32)
+    cdef object dst = (
+        numpy.empty(numpy.shape(src), dtype=numpy.complex128, order=order)
+        if out is None else out)
+    cdef object dst_real = numpy.ravel(dst, order=order).view(numpy.float64)
+    cdef uint32_t[::1] lanes = raw
+    cdef double[::1] d = dst_real
+    cdef Py_ssize_t n = d.shape[0] // 2
+    cdef Py_ssize_t i
+
+    with nogil:
+        for i in range(n):
+            d[2 * i] = dsfloat64_to_double_bits(lanes[4 * i], lanes[4 * i + 1])
+            d[2 * i + 1] = dsfloat64_to_double_bits(
+                lanes[4 * i + 2], lanes[4 * i + 3])
+    return dst
+
+
 cpdef int to_cuda_dtype(dtype, bint is_half_allowed=False) except -1:
     IF CUPY_CANN_VERSION <= 0:
         cdef str dtype_char

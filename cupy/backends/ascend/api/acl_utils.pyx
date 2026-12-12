@@ -133,6 +133,34 @@ cdef extern from "../acl_dsfloat64_ops.h" nogil:
     const Dsfloat64ReductionEntry* dsfloat64_reduction_at(size_t index)
     int dsfloat64_reduction_available(size_t index)
 
+ctypedef aclError (*Dscomplex128UnaryFunc)(
+    const aclTensor*, aclTensor*, aclrtStream) nogil except +
+ctypedef aclError (*Dscomplex128BinaryFunc)(
+    const aclTensor*, const aclTensor*, aclTensor*, aclrtStream) nogil except +
+
+cdef extern from "../acl_dscomplex128_ops.h" nogil:
+    cdef struct Dscomplex128UnaryEntry:
+        const char* cupy_name
+        const char* base_name
+        const char* aclnn_name
+        int route
+        Dscomplex128UnaryFunc func
+
+    cdef struct Dscomplex128BinaryEntry:
+        const char* cupy_name
+        const char* base_name
+        const char* aclnn_name
+        int route
+        Dscomplex128BinaryFunc func
+
+    aclError dscomplex128_load_ops(const char* so_path)
+    size_t dscomplex128_unary_count()
+    const Dscomplex128UnaryEntry* dscomplex128_unary_at(size_t index)
+    int dscomplex128_unary_available(size_t index)
+    size_t dscomplex128_binary_count()
+    const Dscomplex128BinaryEntry* dscomplex128_binary_at(size_t index)
+    int dscomplex128_binary_available(size_t index)
+
 # aclScalar 需要一起保活的 host 侧资源：aclScalar* -> Python 对象。
 # 目前只有 ACL_STRING 用得上（见 create_acl_scalar_from_py_str）。
 # 注意：销毁 aclScalar 必须走 _destroy_acl_scalar()，否则这里的强引用会一直挂着。
@@ -720,7 +748,10 @@ cdef aclTensor* cupy_dsfloat_array_to_acl_tensor(_ndarray_base cupy_array) excep
         Py_ssize_t item_size
         _AclTensorOwner owner
 
-    if dsname != 'dsfloat64' or lanes != 2:
+    if (dsname == 'dsfloat64' and lanes == 2) or (
+            dsname == 'dscomplex128' and lanes == 4):
+        pass
+    else:
         raise NotImplementedError(
             f'no ACL_FLOAT AoS conversion for dsfloat dtype {dsname!r}')
 
@@ -1474,9 +1505,10 @@ cdef aclError launch_general_func_raw(str opname, sequence ins, sequence outs, l
                 f'{opname}: no dsfloat64/dscomplex128 route registered')
         if not dsfloat_ops_available():
             raise NotImplementedError(
-                f'{_dsroute}: custom dsfloat64 ops so is not loaded; set '
-                'CUPY_ASCEND_DSFLOAT64_OPS=1 and '
-                'CUPY_ASCEND_DSFLOAT64_OPS_SO to enable')
+                f'{_dsroute}: custom dsfloat64/dscomplex128 ops so is not '
+                'loaded; set CUPY_ASCEND_DSFLOAT64_OPS=1 / '
+                'CUPY_ASCEND_DSCOMPLEX128_OPS=1 (and the matching _SO '
+                'variable) to enable')
         return launch_general_func_raw(_dsroute, ins, outs, args, kwargs, stream_ptr)
 
     # CANN bitwise_not rejects bool (return all-True), route to logical op
@@ -1649,6 +1681,8 @@ cdef dict _DSDTYPE_OP_ROUTES = {}
 cdef object _DSFLOAT_ROUTED_TARGETS = frozenset()
 cdef bint _dsfloat64_ops_available = False
 cdef bint _dsfloat64_registered = False
+cdef bint _dscomplex128_ops_available = False
+cdef bint _dscomplex128_registered = False
 
 
 cdef void _register_dsfloat64_ops() except *:
@@ -1722,7 +1756,7 @@ cdef str dsfloat_route_opname(str opname, object ins, object outs) except *:
 
 
 cdef bint dsfloat_ops_available() except *:
-    return _dsfloat64_ops_available
+    return _dsfloat64_ops_available or _dscomplex128_ops_available
 
 
 def py_set_dsfloat64_ops_available(bint available=True):
@@ -1822,6 +1856,87 @@ def py_dsfloat64_reduction_op(str opname=None, str so_path=''):
 # Preserve the spelling used in early design notes.
 def py_dsfloat64_reduciton_op(str opname=None, str so_path=''):
     return py_dsfloat64_reduction_op(opname, so_path)
+
+
+# ---------------------------------------------------------------------------
+# dscomplex128 (complex_ops OPP package, libcomplex_ops.so)
+# ---------------------------------------------------------------------------
+
+cdef void _register_dscomplex128_ops() except *:
+    """Register every resolved dscomplex128 trampoline like a native aclnn op."""
+    global _DSDTYPE_OP_ROUTES, _DSFLOAT_ROUTED_TARGETS, _dscomplex128_registered
+    cdef FuncPtrUnion func_ptr
+    cdef size_t i
+    cdef const Dscomplex128UnaryEntry* unary
+    cdef const Dscomplex128BinaryEntry* binary
+
+    if _dscomplex128_registered:
+        return
+    memset(&func_ptr, 0, sizeof(FuncPtrUnion))
+
+    for i in range(dscomplex128_unary_count()):
+        if not dscomplex128_unary_available(i):
+            continue
+        unary = dscomplex128_unary_at(i)
+        func_ptr.unary_op = unary.func
+        register_acl_ufunc(unary.cupy_name, UNARY_OP, func_ptr)
+        if unary.route:
+            _DSDTYPE_OP_ROUTES[(unary.base_name.decode(), 'dscomplex128')] = (
+                unary.cupy_name.decode())
+
+    for i in range(dscomplex128_binary_count()):
+        if not dscomplex128_binary_available(i):
+            continue
+        binary = dscomplex128_binary_at(i)
+        func_ptr.binary_op = binary.func
+        register_acl_ufunc(binary.cupy_name, BINARY_OP, func_ptr)
+        if binary.route:
+            _DSDTYPE_OP_ROUTES[(binary.base_name.decode(), 'dscomplex128')] = (
+                binary.cupy_name.decode())
+
+    _DSFLOAT_ROUTED_TARGETS = frozenset(_DSDTYPE_OP_ROUTES.values())
+    _dscomplex128_registered = True
+
+
+def py_load_dscomplex128_ops(str so_path=''):
+    """dlopen the custom dscomplex128 ops and enable routes on success.
+
+    An empty path uses the same discovery as the import-time hook:
+    ``CUPY_ASCEND_DSCOMPLEX128_OPS_SO`` / ``..._DIR`` / package / OPP / repo
+    dist.
+    """
+    cdef bytes path
+    cdef aclError ret
+    import ctypes
+    import os
+    if not so_path:
+        from cupy.backends import ascend as _ascend_backend
+        so_path = _ascend_backend._find_dscomplex128_ops_so()
+    path = so_path.encode('utf-8') if so_path else b''
+    _ascend_home = os.environ.get('ASCEND_HOME_PATH', '')
+    if _ascend_home:
+        # Same libopapi.so global-preload contract as the dsfloat64 loader.
+        ctypes.CDLL(
+            os.path.join(_ascend_home, 'lib64', 'libopapi.so'),
+            mode=ctypes.RTLD_GLOBAL)
+    ret = dscomplex128_load_ops(<const char*>path)
+    if ret != 0:
+        raise RuntimeError(
+            f'failed to load dscomplex128 custom ops from '
+            f'{so_path or "<default>"!r} (aclError={ret})')
+    _register_dscomplex128_ops()
+    global _dscomplex128_ops_available
+    _dscomplex128_ops_available = True
+
+
+def py_dscomplex_ops_available():
+    return _dscomplex128_ops_available
+
+
+def py_list_dscomplex_routes() -> list:
+    return sorted(f'{op}:{dtype} -> {target}'
+                  for (op, dtype), target in _DSDTYPE_OP_ROUTES.items()
+                  if dtype == 'dscomplex128')
 
 
 def py_register_custom_kernel(str opname, str bin_path, str entry,
@@ -2075,9 +2190,10 @@ cdef aclError launch_elementwise_func_raw(str opname, sequence ins, sequence out
                 f'{opname}: no dsfloat64/dscomplex128 route registered')
         if not dsfloat_ops_available():
             raise NotImplementedError(
-                f'{_dsroute}: custom dsfloat64 ops so is not loaded; set '
-                'CUPY_ASCEND_DSFLOAT64_OPS=1 and '
-                'CUPY_ASCEND_DSFLOAT64_OPS_SO to enable')
+                f'{_dsroute}: custom dsfloat64/dscomplex128 ops so is not '
+                'loaded; set CUPY_ASCEND_DSFLOAT64_OPS=1 / '
+                'CUPY_ASCEND_DSCOMPLEX128_OPS=1 (and the matching _SO '
+                'variable) to enable')
         return launch_general_func_raw(_dsroute, ins, outs, args, kwargs, stream_ptr)
     # 窄签名（elementwise）派发通道：UNARY/BINARY/SCALAR_BINARY/INPLACE/REVERSE
     # 等 typed 注册槽位。走这条通道的全部是 elementwise 形态的 ufunc（算术、
@@ -2365,9 +2481,10 @@ cdef aclError launch_reduction_op_raw(str opname, sequence ins, sequence outs, o
                 f'{opname}: no dsfloat64/dscomplex128 reduction route registered')
         if not dsfloat_ops_available():
             raise NotImplementedError(
-                f'{_dsroute}: custom dsfloat64 ops so is not loaded; set '
-                'CUPY_ASCEND_DSFLOAT64_OPS=1 and '
-                'CUPY_ASCEND_DSFLOAT64_OPS_SO to enable')
+                f'{_dsroute}: custom dsfloat64/dscomplex128 ops so is not '
+                'loaded; set CUPY_ASCEND_DSFLOAT64_OPS=1 / '
+                'CUPY_ASCEND_DSCOMPLEX128_OPS=1 (and the matching _SO '
+                'variable) to enable')
         return launch_reduction_op_raw(
             _dsroute, ins, outs, axes, keepdims, kwargs, stream_ptr)
 
