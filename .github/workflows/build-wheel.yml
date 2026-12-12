@@ -42,6 +42,12 @@ jobs:
                  (inputs.host-platform == 'linux-aarch64' && 'ubuntu-22.04-arm') ||
                  (inputs.host-platform == 'win-64'        && 'windows-2022')     ||
                  (inputs.host-platform == 'win-arm64'     && 'windows-11-arm') }}
+    env:
+      # Tagged builds produce the released wheels, which must be as fully
+      # optimized as possible, so they do not use sccache, nor the compiler
+      # flag changes that make it effective on MSVC (configure_msvc_for_sccache
+      # in install/_build_shared.py).
+      USE_SCCACHE: ${{ github.ref_type != 'tag' }}
     steps:
       - name: Verify LongPathsEnabled on Windows
         if: ${{ startsWith(inputs.host-platform, 'win') }}
@@ -101,16 +107,59 @@ jobs:
       #   uses: ./.github/actions/free-disk-space
 
       - name: Install pinned rapidsai/sccache
+        if: ${{ env.USE_SCCACHE == 'true' }}
         uses: ./.github/actions/install-sccache
 
+      # setuptools ignores CC/CXX for MSVC but, with DISTUTILS_USE_SDK=1, takes cl.exe
+      # from PATH; sccache copied as cl.exe runs the next cl.exe on PATH through the cache.
+      - name: Install sccache as cl.exe (Windows)
+        if: ${{ env.USE_SCCACHE == 'true' && startsWith(inputs.host-platform, 'win') }}
+        run: |
+          cl_dir="$(cygpath -u "${RUNNER_TEMP}")/sccache-cl"
+          mkdir -p "${cl_dir}"
+          cp "$(cygpath -u "${SCCACHE_PATH}")" "${cl_dir}/cl.exe"
+          echo "SCCACHE_CL_DIR=$(cygpath -w "${cl_dir}")" >> "${GITHUB_ENV}"
+
+      # The runner only exposes these values to actions, not to `run:` steps or
+      # the cibuildwheel container, so re-export them for sccache's GHA backend.
       # xref: https://github.com/orgs/community/discussions/42856#discussioncomment-7678867
+      # The sccache settings for cibuildwheel are composed here too, once, as
+      # SCCACHE_CIBW_ENV_<PLATFORM>; the build steps splice them into
+      # CIBW_ENVIRONMENT_<PLATFORM>. They stay unset when sccache is off.
       - name: Adding addtional GHA cache-related env vars
+        if: ${{ env.USE_SCCACHE == 'true' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         with:
           script: |
             core.exportVariable('ACTIONS_CACHE_SERVICE_V2', 'on');
             core.exportVariable('ACTIONS_RESULTS_URL', process.env['ACTIONS_RESULTS_URL'] || '');
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env['ACTIONS_RUNTIME_TOKEN'] || '');
+
+            // Skip startup cache probes and back off on repeated cache errors (#3273).
+            const common = [
+              'SCCACHE_GHA_ENABLED=true',
+              'SCCACHE_PREPROCESSOR_CACHE_GHA_ENABLED=true',
+              'SCCACHE_SKIP_CACHE_CHECK=true',
+              'SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_COUNT=5',
+              'SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_WINDOW_SIZE_SECS=5',
+              `ACTIONS_RUNTIME_TOKEN=${process.env['ACTIONS_RUNTIME_TOKEN'] || ''}`,
+              `ACTIONS_RESULTS_URL=${process.env['ACTIONS_RESULTS_URL'] || ''}`,
+              'ACTIONS_CACHE_SERVICE_V2=on',
+            ];
+            const sccache = process.env['SCCACHE_PATH'];
+            // CIBW mounts the host filesystem under /host
+            core.exportVariable('SCCACHE_CIBW_ENV_LINUX', [
+              `CC="/host/${sccache} cc"`,
+              `CXX="/host/${sccache} c++"`,
+              ...common,
+            ].join(' '));
+            // $SCCACHE_CL_DIR and $PATH are expanded by cibuildwheel on the host.
+            core.exportVariable('SCCACHE_CIBW_ENV_WINDOWS', [
+              'PATH="$SCCACHE_CL_DIR;$PATH"',
+              'DISTUTILS_USE_SDK=1',
+              'CUDA_PYTHON_SCCACHE_MSVC=1',
+              ...common,
+            ].join(' '));
 
       - name: Set up Python
         id: setup-python1
@@ -144,16 +193,10 @@ jobs:
             fi
           done < <(which -a link.exe 2>/dev/null || true)
 
-      # setuptools ignores CC/CXX for MSVC but, with DISTUTILS_USE_SDK=1, takes cl.exe
-      # from PATH; sccache copied as cl.exe runs the next cl.exe on PATH through the cache.
-      # NVCC_CCBIN points nvcc (already under sccache) at the real cl.exe instead.
-      - name: Install sccache as cl.exe (Windows)
-        if: ${{ startsWith(inputs.host-platform, 'win') }}
+      # nvcc's host steps call a bare `cl`, which would find the sccache copy first on PATH.
+      - name: Point nvcc at MSVC's cl.exe (Windows)
+        if: ${{ env.USE_SCCACHE == 'true' && startsWith(inputs.host-platform, 'win') }}
         run: |
-          cl_dir="$(cygpath -u "${RUNNER_TEMP}")/sccache-cl"
-          mkdir -p "${cl_dir}"
-          cp "$(cygpath -u "${SCCACHE_PATH}")" "${cl_dir}/cl.exe"
-          echo "SCCACHE_CL_DIR=$(cygpath -w "${cl_dir}")" >> "${GITHUB_ENV}"
           msvc_cl="$(command -v cl.exe)"
           echo "NVCC_CCBIN=$(cygpath -w "$(dirname "${msvc_cl}")")" >> "${GITHUB_ENV}"
 
@@ -283,50 +326,20 @@ jobs:
           # Without --as-needed, ld marks DT_NEEDED for it on every .so even
           # when unreferenced, so `import cupy._core.<mod>` dlopen-fails in a
           # bare env before cuda-pathfinder can preload the libs.
-          # sccache: skip the startup cache check and back off on repeated
-          # cache errors (NVIDIA/cuda-python#3273).
           CIBW_ENVIRONMENT_LINUX: >
             CUDA_PATH=/host/${{ env.CUDA_PATH }}
             LDFLAGS="-Wl,--as-needed ${LDFLAGS}"
             LIBRARY_PATH=/host/${{ env.CUDA_PATH }}/lib64/stubs
-            CC="/host/${{ env.SCCACHE_PATH }} cc"
-            CXX="/host/${{ env.SCCACHE_PATH }} c++"
-            NVCC="/host/${{ env.SCCACHE_PATH }} /host/${{ env.CUDA_PATH }}/bin/nvcc"
-            SCCACHE_GHA_ENABLED=true
-            SCCACHE_SKIP_CACHE_CHECK=true
-            SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_COUNT=5
-            SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_WINDOW_SIZE_SECS=5
-            ACTIONS_RUNTIME_TOKEN=${{ env.ACTIONS_RUNTIME_TOKEN }}
-            ACTIONS_RESULTS_URL=${{ env.ACTIONS_RESULTS_URL }}
-            ACTIONS_CACHE_SERVICE_V2=${{ env.ACTIONS_CACHE_SERVICE_V2 }}
+            ${{ env.USE_SCCACHE == 'true' && format('NVCC="/host/{0} /host/{1}/bin/nvcc"', env.SCCACHE_PATH, env.CUDA_PATH) || '' }}
             CUPY_TEST_CYTHON_NOEXCEPT=1
             CUPY_BUILD_WERROR=1
-          # Windows builds run natively (no container), so the ACTIONS_*
-          # values would flow in from the job environment -- but set them
-          # explicitly anyway so both platform blocks are self-contained.
+            ${{ env.SCCACHE_CIBW_ENV_LINUX }}
           CIBW_ENVIRONMENT_WINDOWS: >
             CUDA_PATH="$(cygpath -w ${{ env.CUDA_PATH }})"
-            NVCC="sccache nvcc"
-            PATH="$SCCACHE_CL_DIR;$PATH"
-            DISTUTILS_USE_SDK=1
-            CUDA_PYTHON_SCCACHE_MSVC=1
-            SCCACHE_GHA_ENABLED=true
-            SCCACHE_SKIP_CACHE_CHECK=true
-            SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_COUNT=5
-            SCCACHE_CACHE_RATE_LIMIT_ON_ERROR_WINDOW_SIZE_SECS=5
-            ACTIONS_RUNTIME_TOKEN=${{ env.ACTIONS_RUNTIME_TOKEN }}
-            ACTIONS_RESULTS_URL=${{ env.ACTIONS_RESULTS_URL }}
-            ACTIONS_CACHE_SERVICE_V2=${{ env.ACTIONS_CACHE_SERVICE_V2 }}
+            ${{ env.USE_SCCACHE == 'true' && 'NVCC="sccache nvcc"' || '' }}
             CUPY_TEST_CYTHON_NOEXCEPT=1
             CUPY_BUILD_WERROR=1
-          CIBW_BEFORE_TEST_LINUX: >
-            "/host/${{ env.SCCACHE_PATH }}" --show-adv-stats &&
-            "/host/${{ env.SCCACHE_PATH }}" --show-stats --stats-format=json > /host/${{ github.workspace }}/sccache_cupy.json
-          CIBW_BEFORE_TEST_WINDOWS: >
-            "${{ env.SCCACHE_PATH }}" --show-adv-stats &&
-            "${{ env.SCCACHE_PATH }}" --show-stats --stats-format=json > "${{ github.workspace }}\\sccache_cupy.json"
-          CIBW_TEST_COMMAND: >
-            echo "ok!"
+            ${{ env.SCCACHE_CIBW_ENV_WINDOWS }}
           # Preserves the invariant the retired .pfnci/linux/tests/cuda-build
           # lane exercised: `import cupy` succeeds in an env with no CUDA on
           # disk. cibuildwheel's manylinux test container has no CTK, no
@@ -337,30 +350,24 @@ jobs:
           # preload it. Interlocks with LDFLAGS=-Wl,--as-needed above.
           CIBW_TEST_COMMAND_LINUX: >
             python {package}/tests/import_tests/test_import.py
-          CIBW_REPAIR_WHEEL_COMMAND_LINUX: >
-            auditwheel repair -w {dest_dir}
-            --exclude 'libcuda.so*'
-            --exclude 'libcudart.so*'
-            --exclude 'libcublas.so*'
-            --exclude 'libcublasLt.so*'
-            --exclude 'libcufft.so*'
-            --exclude 'libcurand.so*'
-            --exclude 'libcusparse.so*'
-            --exclude 'libcusolver.so*'
-            --exclude 'libnvrtc.so*'
-            --exclude 'libnvrtc-builtins.so*'
-            --exclude 'libnvJitLink.so*'
-            --exclude 'libcutensor.so*'
-            --exclude 'libcutensorMg.so*'
-            --exclude 'libnccl.so*'
-            {wheel}
+          # Dump sccache stats during repair, ahead of the repair command from
+          # pyproject.toml or cibuildwheel's default; no dummy test stage.
+          CIBW_INHERIT: "repair-wheel-command-linux: prepend; repair-wheel-command-windows: prepend"
+          CIBW_REPAIR_WHEEL_COMMAND_LINUX: >-
+            ${{ env.USE_SCCACHE == 'true' && format('"/host/{0}" --show-adv-stats &&
+            "/host/{0}" --show-stats --stats-format=json > /host/{1}/sccache_cupy.json',
+            env.SCCACHE_PATH, github.workspace) || '' }}
+          # Runs in cmd.exe.
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >-
+            ${{ env.USE_SCCACHE == 'true' && format('"{0}" --show-adv-stats &&
+            "{0}" --show-stats --stats-format=json > "{1}\sccache_cupy.json" &&
+            "{0}" --zero-stats',
+            env.SCCACHE_PATH, github.workspace) || '' }}
           CIBW_BEFORE_BUILD_WINDOWS: pip install delvewheel
-          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >
-            delvewheel repair -w {dest_dir} {wheel}
-            --exclude "nvcuda.dll;cudart64_*.dll;cublas64_*.dll;cublasLt64_*.dll;cufft64_*.dll;curand64_*.dll;cusparse64_*.dll;cusolver64_*.dll;nvrtc64_*.dll;nvrtc-builtins64_*.dll;nvJitLink_*.dll;cutensor.dll;cutensorMg.dll"
           CIBW_BUILD_VERBOSITY: 1
 
       - name: Report sccache stats (cupy-cuda${{ env.BUILD_CUDA_MAJOR }}x)
+        if: ${{ env.USE_SCCACHE == 'true' }}
         uses: ./.github/actions/sccache-summary
         with:
           json-file: sccache_cupy.json
