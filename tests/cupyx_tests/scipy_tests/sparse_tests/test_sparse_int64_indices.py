@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import operator
 import warnings
 
 import numpy
@@ -7,6 +8,7 @@ import pytest
 
 import cupy
 from cupy import testing
+from cupy._util import BF16
 from cupyx import cusparse
 from cupyx.scipy import sparse
 from cupyx.scipy.sparse import _sputils
@@ -310,6 +312,206 @@ class TestSparseArithmeticDtypes:
 
     @pytest.mark.parametrize('format', ['csr', 'csc'])
     @pytest.mark.parametrize('index_dtype', [numpy.int32, numpy.int64])
+    @pytest.mark.parametrize('dtype', [
+        numpy.float16, *([] if BF16 is None else [numpy.dtype(BF16)])])
+    @pytest.mark.parametrize('operation', ['add', 'subtract', 'matmul'])
+    def test_16bit_float_operators(
+            self, format, index_dtype, dtype, operation):
+        constructor = getattr(sparse, format + '_matrix')
+        a_dense = cupy.array([[1.5, 0], [3, 4]], dtype=cupy.float32)
+        b_dense = cupy.array([[2, 5], [1, 4]], dtype=cupy.float32)
+        a, b = constructor(a_dense), constructor(b_dense)
+        for operand in (a, b):
+            # Test the prepared operator paths before the dtype gate opens.
+            operand.data = operand.data.astype(dtype)
+            operand.indices = operand.indices.astype(index_dtype)
+            operand.indptr = operand.indptr.astype(index_dtype)
+
+        if operation == 'add':
+            c, expected = a + b, a_dense + b_dense
+        elif operation == 'subtract':
+            c, expected = a - b, a_dense - b_dense
+        else:
+            c, expected = a @ b, a_dense @ b_dense
+
+        assert c.dtype == dtype
+        assert c.format == ('csr' if operation == 'matmul' else format)
+        testing.assert_array_equal(c.toarray(), expected.astype(dtype))
+
+    @pytest.mark.parametrize('format', ['csr', 'csc'])
+    @pytest.mark.parametrize('index_dtype', [numpy.int32, numpy.int64])
+    @pytest.mark.parametrize('dtype', [
+        numpy.float16, *([] if BF16 is None else [numpy.dtype(BF16)])])
+    @pytest.mark.parametrize('rhs_ndim', [1, 2])
+    def test_16bit_float_dense_matmul(
+            self, format, index_dtype, dtype, rhs_ndim):
+        constructor = getattr(sparse, format + '_matrix')
+        a_dense = cupy.array([[1.5, 0, -2.0], [3.0, 4.0, 0.5]],
+                             dtype=cupy.float32)
+        x_dense = (cupy.array([2.0, -1.0, 0.5], dtype=cupy.float32)
+                   if rhs_ndim == 1 else
+                   cupy.array([[2.0, 1.0], [-1.0, 3.0], [0.5, -2.0]],
+                              dtype=cupy.float32))
+        a = constructor(a_dense)
+        # Test the prepared spmv/spmm paths before the dtype gate opens.
+        a.data = a.data.astype(dtype)
+        a.indices = a.indices.astype(index_dtype)
+        a.indptr = a.indptr.astype(index_dtype)
+        x = x_dense.astype(dtype)
+
+        y = a @ x
+        expected = (a_dense @ x_dense).astype(dtype)
+
+        assert y.dtype == dtype
+        testing.assert_array_equal(y, expected)
+
+    @pytest.mark.parametrize('format', ['csr', 'csc'])
+    @pytest.mark.parametrize('rhs_ndim', [1, 2])
+    @pytest.mark.parametrize('work_bytes', [1, 64])
+    @testing.numpy_cupy_array_equal(sp_name='sp')
+    def test_bool_dense_matmul_blocked(
+            self, format, rhs_ndim, work_bytes, monkeypatch, xp, sp):
+        monkeypatch.setattr(
+            cusparse, '_CSR_DENSE_MATMUL_WORK_BYTES', work_bytes)
+        constructor = getattr(sp, format + '_matrix')
+        a = constructor(xp.array(
+            [[True, False, True], [False, True, True]], dtype=bool))
+        if rhs_ndim == 1:
+            x = xp.array([True, False, True], dtype=bool)
+        else:
+            x = xp.array(
+                [[True, False, True, False, True],
+                 [False, True, True, False, False],
+                 [True, True, False, True, False]], dtype=bool)
+        return a @ x
+
+    # SciPy raises NotImplementedError for ``<= 0``/``>= 0`` before 1.16.
+    @testing.with_requires('scipy>=1.16')
+    @pytest.mark.parametrize('op', ['eq', 'ne', 'lt', 'le', 'gt', 'ge'])
+    @pytest.mark.parametrize('scalar', [0.5, 2, -1, 0, 1])
+    @testing.numpy_cupy_array_equal(sp_name='sp')
+    def test_bool_scalar_comparison(self, op, scalar, xp, sp):
+        a = sp.csr_matrix(xp.array([[True, False], [False, True]], dtype=bool))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return getattr(operator, op)(a, scalar).toarray()
+
+    @pytest.mark.parametrize('format', ['csr', 'csc'])
+    @pytest.mark.parametrize('op', ['argmax', 'argmin'])
+    @pytest.mark.parametrize('axis', [None, 0, 1])
+    @testing.numpy_cupy_array_equal(sp_name='sp')
+    def test_bool_argreduce(self, format, op, axis, xp, sp):
+        a = getattr(sp, format + '_matrix')(xp.array(
+            [[False, True, False],
+             [True, False, True],
+             [False, False, False]], dtype=bool))
+        return xp.asarray(getattr(a, op)(axis=axis))
+
+    @pytest.mark.parametrize('format', ['csr', 'csc'])
+    @pytest.mark.parametrize('dtype', [numpy.complex64, numpy.complex128])
+    @pytest.mark.parametrize('op', ['argmax', 'argmin'])
+    @pytest.mark.parametrize('axis', [0, 1])
+    def test_complex_argreduce_axis_raises(self, format, dtype, op, axis):
+        a = getattr(sparse, format + '_matrix')(
+            cupy.array([[1 + 1j, 0], [1 + 5j, 2 + 0j]], dtype=dtype))
+        with pytest.raises(TypeError, match='complex'):
+            getattr(a, op)(axis=axis)
+
+    def test_bool_power_gate(self):
+        a = sparse.csr_matrix(cupy.array([[True, False], [True, True]]))
+        with pytest.raises(TypeError, match='unsupported dtype'):
+            a.power(2)
+        res = a.power(2.0)
+        assert res.dtype == numpy.float64
+        testing.assert_array_equal(
+            res.toarray(), cupy.array([[1.0, 0.0], [1.0, 1.0]]))
+
+    def test_power_with_cast_dtype(self):
+        # NOTE(seberg): Replace once constructors accept int64 and float16.
+        a = sparse.csr_matrix(cupy.array([[2, 0]], dtype=numpy.float32))
+        integer = a.astype(numpy.int64).power(2)
+        half = a.power(2, dtype=numpy.float16)
+        assert integer.dtype == numpy.int64
+        assert half.dtype == numpy.float16
+        testing.assert_array_equal(integer.data, cupy.array([4]))
+        testing.assert_array_equal(half.data, cupy.array([4]))
+
+    # NumPy's ``**`` only honours a scalar exponent's dtype from 2.3.
+    @testing.with_requires('numpy>=2.3')
+    @pytest.mark.parametrize('exponent', [2, numpy.float64(2)])
+    @testing.numpy_cupy_array_equal(sp_name='sp')
+    def test_power_exponent_promotion(self, exponent, xp, sp):
+        # A NumPy-scalar exponent widens the result; the previous in-place
+        # ``**=`` kept float32.
+        a = sp.csr_matrix(xp.array([[1.5, 0], [0, 2.5]], dtype=numpy.float32))
+        res = a.power(exponent)
+        assert res.dtype == numpy.result_type(numpy.float32, exponent)
+        return res.toarray()
+
+    @pytest.mark.parametrize('op', [
+        'sum_none', 'sum_axis0', 'sum_axis1', 'add', 'matmul_sparse',
+        'matmul_dense', 'argmax_none', 'argmax_axis0', 'argmax_axis1',
+        'col_fancy',
+    ])
+    @testing.numpy_cupy_array_equal(sp_name='sp')
+    def test_int64_ops_from_bool_mul(self, op, xp, sp):
+        # bool_matrix * 3 produces an int64 sparse matrix even with the
+        # constructor dtype gate unchanged.
+        b = sp.csr_matrix(xp.array(
+            [[True, False, True], [False, True, False]], dtype=bool))
+        a = b * 3
+        assert a.dtype == numpy.int64
+        if op == 'sum_none':
+            return xp.asarray(a.sum())
+        elif op == 'sum_axis0':
+            return xp.asarray(a.sum(axis=0))
+        elif op == 'sum_axis1':
+            return xp.asarray(a.sum(axis=1))
+        elif op == 'add':
+            return (a + a).toarray()
+        elif op == 'matmul_sparse':
+            return (a @ a.T).toarray()
+        elif op == 'matmul_dense':
+            x = xp.array([[1, 2], [3, 4], [5, 6]], dtype=numpy.int64)
+            return a @ x
+        elif op == 'argmax_none':
+            return xp.asarray(a.argmax())
+        elif op == 'argmax_axis0':
+            return xp.asarray(a.argmax(axis=0))
+        elif op == 'argmax_axis1':
+            return xp.asarray(a.argmax(axis=1))
+        else:
+            return a[:, [2, 0]].toarray()
+
+    @pytest.mark.parametrize('sp_dtype, other_dtype', [
+        (numpy.float64, numpy.float32),
+        (numpy.bool_, numpy.complex128),
+        (numpy.int64, numpy.complex64),
+        (numpy.float32, numpy.complex128),
+    ])
+    @pytest.mark.parametrize('rhs_kind', ['dense', 'csr'])
+    @testing.numpy_cupy_allclose(sp_name='sp')
+    def test_multiply_mixed_dtypes(self, sp_dtype, other_dtype, rhs_kind,
+                                   xp, sp):
+        a_base = sp.csr_matrix(xp.array([[1, 0], [0, 2]], dtype=numpy.float64))
+        a = a_base.astype(sp_dtype)
+        b_dense = xp.array([[2, 3], [4, 5]], dtype=other_dtype)
+        if rhs_kind == 'dense':
+            res = a.multiply(b_dense)
+        else:
+            b = sp.csr_matrix(
+                xp.array([[2, 3], [4, 5]], dtype=numpy.float64)
+            ).astype(other_dtype)
+            res = a.multiply(b)
+        assert res.dtype == numpy.promote_types(sp_dtype, other_dtype)
+        return res.toarray()
+
+    def test_check_data_dtype_message_includes_bool(self):
+        with pytest.raises(ValueError, match='types are: bool, float32, .*'):
+            _sputils.check_data_dtype(numpy.int8)
+
+    @pytest.mark.parametrize('format', ['csr', 'csc'])
+    @pytest.mark.parametrize('index_dtype', [numpy.int32, numpy.int64])
     @pytest.mark.parametrize('dtypes', [
         (numpy.bool_, numpy.bool_),
         pytest.param((numpy.uint8, numpy.uint8), marks=_integer_data_xfail),
@@ -318,11 +520,7 @@ class TestSparseArithmeticDtypes:
         pytest.param((numpy.uint64, numpy.uint64), marks=_integer_data_xfail),
         pytest.param((numpy.uint64, numpy.int64), marks=_integer_data_xfail),
     ])
-    @pytest.mark.parametrize('operation', [
-        pytest.param('add', marks=_integer_data_xfail),
-        pytest.param('subtract', marks=_integer_data_xfail),
-        'matmul',
-    ])
+    @pytest.mark.parametrize('operation', ['add', 'subtract', 'matmul'])
     @testing.numpy_cupy_array_equal(sp_name='sp')
     def test_operators(self, format, index_dtype, dtypes, operation, xp, sp):
         constructor = getattr(sp, format + '_matrix')
@@ -345,8 +543,7 @@ class TestSparseArithmeticDtypes:
     @pytest.mark.parametrize('format', ['csr', 'csc'])
     @pytest.mark.parametrize('index_dtype, nonempty', [
         (numpy.int32, False),
-        # This case needs index narrowing from the same follow-up stack.
-        pytest.param(numpy.int32, True, marks=_integer_data_xfail),
+        (numpy.int32, True),
         (numpy.int64, False),
         (numpy.int64, True),
     ])
@@ -366,7 +563,6 @@ class TestSparseArithmeticDtypes:
     @pytest.mark.parametrize('format', ['csr', 'csc'])
     @pytest.mark.parametrize('index_dtype', [numpy.int32, numpy.int64])
     @pytest.mark.parametrize('left_dtype', [numpy.uint8, numpy.int8])
-    @_integer_data_xfail
     @testing.numpy_cupy_array_equal(sp_name='sp')
     def test_unsigned_subtraction_after_astype(
             self, format, index_dtype, left_dtype, xp, sp):
@@ -474,10 +670,13 @@ class TestInt64Arithmetic:
             c.data, numpy.array([alpha, beta], dtype=dtype))
 
     @pytest.mark.parametrize('api', ['csrgeam2', 'spgeam', 'spgemm'])
-    @pytest.mark.parametrize('dtype', [numpy.bool_, numpy.uint8, numpy.int64])
+    @pytest.mark.parametrize('dtype', [
+        numpy.bool_, numpy.uint8, numpy.int64, numpy.float16])
     @pytest.mark.parametrize('index_dtype', [numpy.int32, numpy.int64])
     def test_direct_calls_reject_non_float_data(self, api, dtype, index_dtype):
-        a = sparse.csr_matrix(cupy.array([[1.0]])).astype(dtype)
+        a = sparse.csr_matrix(cupy.array([[1.0]]))
+        # Exercise the low-level API guard independently of astype's gate.
+        a.data = a.data.astype(dtype)
         a.indices = a.indices.astype(index_dtype)
         a.indptr = a.indptr.astype(index_dtype)
         with pytest.raises(TypeError, match='supports only'):

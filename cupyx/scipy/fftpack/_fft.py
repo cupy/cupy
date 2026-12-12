@@ -53,7 +53,8 @@ def get_fft_plan(a, shape=None, axes=None, value_type='C2C'):
             # alternatively:
             y = cupyx.scipy.fftpack.fftn(x, plan=plan)  # pass plan explicitly
 
-        In both cases the user created ``plan`` will be used.
+        In both cases the user created ``plan`` will be used. Inside the
+        ``with`` block, ``cupy.fft`` also skips the ``nvmath`` backend.
 
     .. note::
         If this function is called under the context of

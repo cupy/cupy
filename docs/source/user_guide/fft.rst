@@ -88,6 +88,8 @@ or as a context manager for the :mod:`cupy.fft` APIs:
         # the arguments must match those used when generating the plan
         out = cp.fft.fft2(a, axes=(1, 2))
 
+These are cuFFT plans, so :mod:`cupy.fft` calls in the ``with`` block skip the ``nvmath`` backend.
+
 
 .. _fft_plan_cache:
 
@@ -96,9 +98,9 @@ FFT plan cache
 
 However, there are occasions when users may *not* want to manage the FFT plans by themselves. Moreover, plans could also be reused internally in CuPy's routines, to which user-managed plans would not be applicable. Therefore, starting CuPy v8 we provide a built-in plan cache, enabled by default. The plan cache is done on a *per device, per thread* basis, and can be retrieved by the :func:`~cupy.fft.config.get_plan_cache` API.
 
-Plans are also cached per CUDA stream, so transforms on different streams don't
-share a working area. More streams mean more cached plans, under the same cache
-limits.
+Plans are also cached per CUDA stream, so transforms on different streams don't share a working area. More streams mean more cached plans, under the same cache limits.
+
+With the ``nvmath`` backend (on by default on CUDA-Python builds, see :envvar:`CUPY_ACCELERATORS`), the cache holds `nvmath-python <https://docs.nvidia.com/cuda/nvmath-python/>`_ plans, as in the example below, plus cuFFT plans for calls that use CuPy's native path.
 
 .. code-block:: python
 
@@ -121,11 +123,11 @@ limits.
     ------------------- cuFFT plan cache (device 0) -------------------
     cache enabled? True
     current / max size   : 1 / 16 (counts)
-    current / max memsize: 262144 / (unlimited) (bytes)
+    current / max memsize: 0 / (unlimited) (bytes)
     hits / misses: 0 / 1 (counts)
     
     cached plans (most recently used first):
-    key: ((64, 64), (64, 64), 1, 4096, (64, 64), 1, 4096, 105, 4), plan type: PlanNd, memory usage: 262144
+    key: ('nvmath', <stream>, <nvmath metadata>), plan type: nvmath FFT, memory usage: 0
     
     >>> # perform the same transform again, the plan is looked up from cache and reused
     >>> out = cp.fft.fftn(a, axes=(1, 2))
@@ -133,11 +135,11 @@ limits.
     ------------------- cuFFT plan cache (device 0) -------------------
     cache enabled? True
     current / max size   : 1 / 16 (counts)
-    current / max memsize: 262144 / (unlimited) (bytes)
+    current / max memsize: 0 / (unlimited) (bytes)
     hits / misses: 1 / 1 (counts)
     
     cached plans (most recently used first):
-    key: ((64, 64), (64, 64), 1, 4096, (64, 64), 1, 4096, 105, 4), plan type: PlanNd, memory usage: 262144
+    key: ('nvmath', <stream>, <nvmath metadata>), plan type: nvmath FFT, memory usage: 0
     
     >>> # clear the cache
     >>> cache.clear()
@@ -156,7 +158,7 @@ The returned :class:`~cupy.fft._cache.PlanCache` object has other methods for fi
 
 .. note::
 
-    As shown above each FFT plan has an associated working area allocated. If an out-of-memory error happens, one may want to inspect, clear, or limit the plan cache.
+    cuFFT plans keep a working area while cached. nvmath plans free theirs after each run and show ``0`` bytes, so only the plan-count limit applies to them. If an out-of-memory error happens, one may want to inspect, clear, or limit the plan cache.
 
 .. note::
 

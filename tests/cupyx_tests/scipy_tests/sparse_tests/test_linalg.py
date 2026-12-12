@@ -123,6 +123,47 @@ class TestMatrixNorm:
         return sp.linalg.norm(b, ord=self.ord, axis=self.axis)
 
 
+@testing.with_requires('scipy')
+class TestFrobeniusNormEdgeCases:
+
+    @pytest.mark.parametrize('fmt', ['csr', 'csc', 'coo', 'dia'])
+    @testing.numpy_cupy_allclose(sp_name='sp')
+    def test_bool_frobenius_norm(self, fmt, xp, sp):
+        if fmt == 'dia':
+            data = xp.array([[True, True, False], [False, True, True]],
+                            dtype=bool)
+            b = sp.dia_matrix((data, xp.array([0, 1])), shape=(2, 3))
+        else:
+            a = xp.array([[True, False, True], [False, True, False]],
+                         dtype=bool)
+            b = getattr(sp, fmt + '_matrix')(a)
+        return sp.linalg.norm(b)
+
+    def test_dia_frobenius_norm_excludes_padding(self):
+        # Out-of-bounds DIA padding entries must not contribute to the norm.
+        data = cupy.array([[True, True, True], [True, True, True]], dtype=bool)
+        offsets = cupy.array([0, 1])
+        b = sparse.dia_matrix((data, offsets), shape=(2, 3))
+        testing.assert_allclose(
+            sparse.linalg.norm(b), cupy.linalg.norm(b.toarray()))
+
+    @pytest.mark.parametrize('fmt', ['coo', 'csr', 'csc'])
+    @testing.numpy_cupy_allclose(sp_name='sp')
+    def test_frobenius_norm_duplicates(self, fmt, xp, sp):
+        data = xp.array([3.0, 4.0, 2.0])
+        row = xp.array([0, 0, 1])
+        col = xp.array([0, 0, 1])
+        coo = sp.coo_matrix((data, (row, col)), shape=(2, 2))
+        if fmt == 'coo':
+            m = coo
+        else:
+            indptr = xp.array([0, 2, 3])
+            indices = xp.array([0, 0, 1])
+            m = getattr(sp, fmt + '_matrix')((data, indices, indptr),
+                                             shape=(2, 2))
+        return sp.linalg.norm(m)
+
+
 @testing.parameterize(*testing.product({
     'ord': [None, -numpy.inf, -2, -1, 0, 1, 2, numpy.inf, 'fro'],
     'dtype': [
