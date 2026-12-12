@@ -109,25 +109,6 @@ def get_cuda_path():
     return _cuda_path
 
 
-def find_cuda_h(cuda_path: str | None) -> str | None:
-    """Returns the ``cuda.h`` that the build compiles against, or ``None``.
-
-    Searches ``CUPY_INCLUDE_PATH``, ``<cuda_path>/include`` and conda's
-    include directories, in the order the compiler does.
-    """
-    include_dirs = [
-        d for d in os.environ.get('CUPY_INCLUDE_PATH', '').split(os.pathsep)
-        if d]
-    if cuda_path:
-        include_dirs.append(os.path.join(cuda_path, 'include'))
-    include_dirs, _ = conda_update_dirs(include_dirs, [])
-    for include_dir in include_dirs:
-        cuda_h = os.path.join(include_dir, 'cuda.h')
-        if os.path.isfile(cuda_h):
-            return cuda_h
-    return None
-
-
 def get_nvcc_path() -> list[str]:
     nvcc = os.environ.get('NVCC', None)
     if nvcc:
@@ -182,6 +163,7 @@ def get_compiler_setting(ctx: Context, use_hip):
     include_dirs = ctx.include_dirs.copy()
     library_dirs = ctx.library_dirs.copy()
     define_macros = []
+    extra_compile_args = []
 
     if cuda_path:
         include_dirs.append(os.path.join(cuda_path, 'include'))
@@ -206,11 +188,18 @@ def get_compiler_setting(ctx: Context, use_hip):
         include_dirs.append(os.path.join(rocm_path, 'include', 'rccl'))
         library_dirs.append(os.path.join(rocm_path, 'lib'))
 
-    # The C++ standard and the other toolchain flags come from the PEP 517
-    # backend. The feature probes compile with these, so warnings must not
-    # become errors here; make_extensions() adds those for the extensions.
-    extra_compile_args, _ = build_hooks.get_toolchain_flags(
-        warnings_as_errors=False)
+    if use_hip:
+        # ROCm 5.3 and above requires c++14
+        extra_compile_args.append('-std=c++14')
+    else:
+        # CCCL 3.x (for CUDA) requires c++17
+        if PLATFORM_LINUX:
+            extra_compile_args.append('-std=c++17')
+        else:
+            assert PLATFORM_WIN32
+            extra_compile_args.append('/std:c++17')
+            # CCCL requires MSVC's standard-conforming preprocessor.
+            extra_compile_args.append('/Zc:preprocessor')
 
     if PLATFORM_WIN32:
         nvtx_path = _environment.get_nvtx_path()

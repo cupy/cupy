@@ -43,10 +43,9 @@ jobs:
                  (inputs.host-platform == 'win-64'        && 'windows-2022')     ||
                  (inputs.host-platform == 'win-arm64'     && 'windows-11-arm') }}
     env:
-      # Tagged builds produce the released wheels, which must be as fully
-      # optimized as possible, so they do not use sccache, nor the compiler
-      # flag changes that make it effective on MSVC (configure_msvc_for_sccache
-      # in install/_build_shared.py).
+      # Ported verbatim from NVIDIA/cuda-python's build-wheel.yml (disables
+      # sccache and its MSVC /GL stripping on tag runs; see
+      # NVIDIA/cuda-python#3791 for whether to drop the gate).
       USE_SCCACHE: ${{ github.ref_type != 'tag' }}
     steps:
       - name: Verify LongPathsEnabled on Windows

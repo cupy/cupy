@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import os
-import sys
 
 import pytest
 
-# Imported by cupy_builder from the source root; see __init__.py.
-import _build_shared
-import build_hooks
-from cupy_builder import install_build
 from cupy_builder._context import Context
+from . import _from_install_import
+
+_build_shared = _from_install_import('_build_shared')
+build_hooks = _from_install_import('build_hooks')
 
 
 _CACHED = (
@@ -19,7 +18,6 @@ _CACHED = (
 
 
 def _clear_caches():
-    # Tests may have replaced some of these with plain functions.
     for function in (
             *(getattr(build_hooks, name) for name in _CACHED),
             _build_shared._get_cuda_path):
@@ -30,13 +28,10 @@ def _clear_caches():
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch):
     for name in (
-            'CUDA_PYTHON_TOOLCHAIN', 'CC', 'CXX', 'LDSHARED', 'LDCXXSHARED',
             'CUPY_INSTALL_USE_HIP', 'CUPY_USE_CUDA_PYTHON',
-            'CUDA_PATH', 'CUDA_HOME'):
+            'CUPY_INCLUDE_PATH', 'CUDA_PATH', 'CUDA_HOME',
+            'CONDA_OVERRIDE_CUDA', 'CONDA_BUILD_CROSS_COMPILATION'):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(install_build, '_cuda_path', 'NOT_INITIALIZED')
-    monkeypatch.setattr(_build_shared, 'force_build_ext', False)
-    monkeypatch.setattr(build_hooks, '_debug', False)
     _clear_caches()
     yield
     _clear_caches()
@@ -44,7 +39,7 @@ def _isolate(monkeypatch):
 
 def _write_cuda_h(tmp_path, cuda_version):
     include = tmp_path / 'include'
-    include.mkdir(exist_ok=True)
+    include.mkdir(parents=True, exist_ok=True)
     (include / 'cuda.h').write_text(f'#define CUDA_VERSION {cuda_version}\n')
     return str(tmp_path)
 
@@ -61,8 +56,6 @@ def _no_cuda_lookup(monkeypatch):
 
 
 def _fake_bindings(monkeypatch, version, cuda_version=None):
-    # None for `version` means not installed. `cuda_version` defaults to
-    # the header of the version's major.minor.
     def installed_cuda_bindings():
         if version is None:
             raise ModuleNotFoundError(
@@ -127,6 +120,15 @@ class TestGetCudaMajorVersion:
         _use_cuda_path(monkeypatch, _write_cuda_h(tmp_path, cuda_version))
         assert build_hooks._determine_cuda_major_version() == expected_major
 
+    def test_cupy_include_path_takes_precedence(self, tmp_path, monkeypatch):
+        cuda_path = _write_cuda_h(tmp_path / 'cuda', 12090)
+        extra = tmp_path / 'extra'
+        extra.mkdir()
+        (extra / 'cuda.h').write_text('#  define CUDA_VERSION 13040\n')
+        monkeypatch.setenv('CUPY_INCLUDE_PATH', str(extra))
+        _use_cuda_path(monkeypatch, cuda_path)
+        assert build_hooks._determine_cuda_major_version() == '13'
+
     @pytest.mark.parametrize('variable', ['CUDA_PATH', 'CUDA_HOME'])
     def test_cuda_path_or_home(self, tmp_path, monkeypatch, variable):
         pytest.importorskip('cuda.pathfinder')
@@ -146,8 +148,7 @@ class TestGetCudaMajorVersion:
             raise RuntimeError('neither is set')
 
         monkeypatch.setattr(_build_shared, '_get_cuda_path', no_cuda_path)
-        monkeypatch.setattr(
-            install_build.utils, 'search_on_path', lambda names: nvcc)
+        monkeypatch.setattr(build_hooks.shutil, 'which', lambda name: nvcc)
         assert build_hooks._determine_cuda_major_version() == '13'
 
     def test_missing_cuda_is_a_build_error(self, monkeypatch):
@@ -186,7 +187,6 @@ class TestBuildConfigurationCheck:
         _fake_bindings(monkeypatch, f'{_floor_str(major)}+g1234abc')
         _fake_nvmath(monkeypatch, f'{_nvmath_floor_str()}.dev3+gabcdef0')
         cuda_path = _write_cuda_h(tmp_path, _header_of(floor))
-        # Local version labels are dropped for setup.py's `>=` requirements.
         assert build_hooks._check_build_configuration(
             cuda_path, str(major)) == (
                 f'{_nvmath_floor_str()}.dev3', _floor_str(major))
@@ -201,7 +201,6 @@ class TestBuildConfigurationCheck:
         build_hooks._check_build_configuration(cuda_path, '13')
 
     def test_older_header_than_bindings_fails(self, tmp_path, monkeypatch):
-        bindings = (13, 5, 0)
         _fake_bindings(monkeypatch, '13.5.0')
         _fake_nvmath(monkeypatch, _nvmath_floor_str())
         cuda_path = _write_cuda_h(tmp_path, 13040)
@@ -209,7 +208,7 @@ class TestBuildConfigurationCheck:
             build_hooks._check_build_configuration(cuda_path, '13')
         message = str(excinfo.value)
         assert message.startswith(
-            f'CuPy needs CUDA {bindings[0]}.{bindings[1]} or newer headers '
+            'CuPy needs CUDA 13.5 or newer headers '
             'to build with the installed cuda-bindings 13.5.0, but ')
         assert os.path.realpath(
             os.path.join(cuda_path, 'include', 'cuda.h')) in message
@@ -237,8 +236,6 @@ class TestBuildConfigurationCheck:
 
     def test_development_bindings_pass_on_their_generated_header(
             self, tmp_path, monkeypatch):
-        # A cuda-bindings built from main after a toolkit bump still carries
-        # the previous release's version string.
         floor = _floor(13)
         new_header = _header_of(floor, 1)
         _fake_bindings(
@@ -347,10 +344,8 @@ class TestBuildRequirement:
             f'cuda-bindings>={_floor_str(major)},<{major}.{floor[1] + 2}')
         assert extra == self._extra(major)
         specifiers = SpecifierSet(requirement.removeprefix('cuda-bindings'))
-        # Older minors down to the floor also build (header >= bindings).
         assert specifiers.contains(_floor_str(major))
         assert specifiers.contains(f'{major}.{floor[1] + 1}.0')
-        # A newer minor on PyPI stays out.
         assert not specifiers.contains(f'{major}.{floor[1] + 2}.0')
 
     def test_requests_the_floor_alone_when_the_header_is_below_it(
@@ -390,202 +385,3 @@ class TestBuildRequirement:
         assert requires == [
             'setuptools-requirement',
             *build_hooks._get_cuda_bindings_require()]
-
-
-@pytest.fixture
-def stamp(tmp_path, monkeypatch):
-    # _BUILD_CONFIG_STAMP is anchored to build_hooks.py, not the working
-    # directory, so it has to be replaced outright.
-    scratch = tmp_path / 'build' / '.build-config'
-    monkeypatch.setattr(build_hooks, '_BUILD_CONFIG_STAMP', scratch)
-    monkeypatch.setattr(build_hooks, '_build_target', lambda: 'cu13050')
-    monkeypatch.setattr(
-        build_hooks, '_determine_cuda_major_version', lambda: '13')
-    return scratch
-
-
-def _write_stamp(stamp, config_key):
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(config_key + '\n')
-
-
-class TestBuildConfigStamp:
-
-    def test_missing_stamp_forces_rebuild(self, stamp):
-        cuda_major, key = build_hooks._check_build_config('gnu', False, False)
-        assert cuda_major == '13'
-        assert key == 'cu13050-gnu-opt'
-        assert build_hooks.force_build_ext is True
-
-    def test_same_config_does_not_force(self, stamp):
-        _write_stamp(stamp, 'cu13050-gnu-opt')
-        build_hooks._check_build_config('gnu', False, False)
-        assert build_hooks.force_build_ext is False
-
-    def test_changed_target_forces_rebuild(self, stamp):
-        _write_stamp(stamp, 'cu13040-gnu-opt')
-        build_hooks._check_build_config('gnu', False, False)
-        assert build_hooks.force_build_ext is True
-
-    @pytest.mark.parametrize(('toolchain', 'debug', 'coverage'), [
-        ('llvm', False, False), ('gnu', True, False), ('gnu', False, True)])
-    def test_changed_config_forces_rebuild(
-            self, stamp, toolchain, debug, coverage):
-        _write_stamp(stamp, 'cu13050-gnu-opt')
-        build_hooks._check_build_config(toolchain, debug, coverage)
-        assert build_hooks.force_build_ext is True
-
-    def test_record_writes_stamp(self, stamp):
-        build_hooks.record_build_config('cu13050-gnu-opt-cov')
-        assert stamp.read_text().strip() == 'cu13050-gnu-opt-cov'
-
-
-class TestBuildTarget:
-
-    def test_hip(self, monkeypatch):
-        monkeypatch.setenv('CUPY_INSTALL_USE_HIP', '1')
-        _no_cuda_lookup(monkeypatch)
-        assert build_hooks._build_target() == 'hip'
-
-    def test_cuda_python(self, tmp_path, monkeypatch):
-        _use_cuda_path(monkeypatch, _write_cuda_h(tmp_path, 13050))
-        _fake_bindings(monkeypatch, '13.5.0+gabc')
-        _fake_nvmath(monkeypatch, '1.1.0')
-        assert build_hooks._build_target() == (
-            'cu13050-bindings13.5.0-nvmath1.1.0')
-
-    def test_without_cuda_python(self, tmp_path, monkeypatch):
-        monkeypatch.setenv('CUPY_USE_CUDA_PYTHON', '0')
-        _use_cuda_path(monkeypatch, _write_cuda_h(tmp_path, 12090))
-        assert build_hooks._build_target() == 'cu12090-nocudapython'
-
-    def test_without_cuda_python_or_cuda_h(self, monkeypatch):
-        def no_cuda():
-            raise RuntimeError('no CUDA')
-
-        monkeypatch.setenv('CUPY_USE_CUDA_PYTHON', '0')
-        monkeypatch.setattr(build_hooks, '_get_cuda_path', no_cuda)
-        assert build_hooks._build_target() == 'cu-nocudapython'
-
-
-class TestBuildHookStamping:
-
-    def test_wheel_records_exact_prepared_config_after_success(
-            self, monkeypatch):
-        events = []
-
-        def prepare(debug):
-            events.append(('prepare', debug))
-            return 'cu13050-gnu-debug'
-
-        def build(wheel_directory, config_settings, metadata_directory):
-            events.append('build')
-            return 'cupy.whl'
-
-        monkeypatch.setattr(build_hooks, '_build_cupy', prepare)
-        monkeypatch.setattr(build_hooks._build_meta, 'build_wheel', build)
-        monkeypatch.setattr(
-            build_hooks, 'record_build_config',
-            lambda key: events.append(('record', key)))
-
-        assert build_hooks.build_wheel(
-            'dist', {'debug': True}, 'metadata') == 'cupy.whl'
-        assert events == [
-            ('prepare', True), 'build', ('record', 'cu13050-gnu-debug')]
-
-    def test_editable_defaults_to_optimized(self, monkeypatch):
-        events = []
-
-        def prepare(debug):
-            events.append(('prepare', debug))
-            return 'cu13050-gnu-opt'
-
-        monkeypatch.setattr(build_hooks, '_build_cupy', prepare)
-        monkeypatch.setattr(
-            build_hooks._build_meta, 'build_editable',
-            lambda *_args: events.append('build') or 'cupy.whl')
-        monkeypatch.setattr(
-            build_hooks, 'record_build_config',
-            lambda key: events.append(('record', key)))
-
-        assert build_hooks.build_editable('dist') == 'cupy.whl'
-        assert events == [
-            ('prepare', False), 'build', ('record', 'cu13050-gnu-opt')]
-
-    @pytest.mark.parametrize('hook', ['wheel', 'editable'])
-    def test_failed_build_does_not_record_config(self, monkeypatch, hook):
-        monkeypatch.setattr(
-            build_hooks, '_build_cupy', lambda debug: 'cu13050-gnu-opt')
-
-        def fail(*args):
-            raise RuntimeError('build failed')
-
-        monkeypatch.setattr(build_hooks._build_meta, f'build_{hook}', fail)
-        monkeypatch.setattr(
-            build_hooks, 'record_build_config',
-            lambda _key: pytest.fail('failed build must not be stamped'))
-
-        with pytest.raises(RuntimeError, match='build failed'):
-            getattr(build_hooks, f'build_{hook}')('dist')
-
-    def test_build_checks_then_keys_the_configuration(self, monkeypatch):
-        events = []
-        monkeypatch.setattr(
-            build_hooks, 'cuda_python_versions',
-            lambda: events.append('check'))
-        monkeypatch.setattr(
-            build_hooks, '_check_build_config',
-            lambda toolchain, debug, coverage: events.append(
-                ('key', debug)) or ('13', 'key'))
-        assert build_hooks._build_cupy(debug=False) == 'key'
-        assert events == ['check', ('key', False)]
-
-
-class TestToolchainFlags:
-
-    @staticmethod
-    def _werror_flags():
-        return {'/WX'} if sys.platform == 'win32' else {'-Werror'}
-
-    @pytest.mark.parametrize('werror', [False, True])
-    def test_probes_never_get_warnings_as_errors(self, monkeypatch, werror):
-        monkeypatch.setattr(build_hooks, 'WARNINGS_AS_ERRORS', werror)
-        compile_args, _ = build_hooks.get_toolchain_flags(
-            warnings_as_errors=False)
-        assert not self._werror_flags() & set(compile_args)
-        compile_args, _ = build_hooks.get_toolchain_flags()
-        assert bool(self._werror_flags() & set(compile_args)) == werror
-
-    @pytest.mark.parametrize(('hip', 'std'), [(False, 17), (True, 14)])
-    def test_cxx_standard(self, monkeypatch, hip, std):
-        if hip and sys.platform == 'win32':
-            pytest.skip('ROCm is not supported on Windows')
-        if hip:
-            monkeypatch.setenv('CUPY_INSTALL_USE_HIP', '1')
-        compile_args, _ = build_hooks.get_toolchain_flags()
-        if sys.platform == 'win32':
-            assert f'/std:c++{std}' in compile_args
-            assert '/Zc:preprocessor' in compile_args
-        else:
-            assert f'-std=c++{std}' in compile_args
-
-    @pytest.mark.skipif(sys.platform == 'win32', reason='gnu only')
-    def test_pedantic_findings_are_not_errors(self, monkeypatch):
-        monkeypatch.delenv('CUDA_PYTHON_TOOLCHAIN', raising=False)
-        monkeypatch.setattr(build_hooks, 'WARNINGS_AS_ERRORS', True)
-        compile_args, _ = build_hooks.get_toolchain_flags()
-        assert '-pedantic' in compile_args
-        assert compile_args.index('-Wno-error=pedantic') > compile_args.index(
-            '-Werror')
-
-    @pytest.mark.skipif(
-        sys.platform == 'win32', reason='No debug builds on Windows')
-    def test_debug_of_the_hook_reaches_the_extensions(self, monkeypatch):
-        monkeypatch.setattr(build_hooks, 'cuda_python_versions', lambda: None)
-        monkeypatch.setattr(
-            build_hooks, '_check_build_config',
-            lambda toolchain, debug, coverage: (None, 'key'))
-        build_hooks._build_cupy(debug=True)
-        compile_args, link_args = build_hooks.get_toolchain_flags()
-        assert '-O0' in compile_args
-        assert '-Wl,--strip-all' not in link_args

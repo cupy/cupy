@@ -10,46 +10,20 @@
 import functools
 import importlib
 import os
+import platform
 import re
+import shutil
 import sys
 from pathlib import Path
 
 from setuptools import build_meta as _build_meta
 
 import _build_shared
-from _build_shared import (
-    _abi_stamp_path,
-    _check_toolchain_available,
-    check_build_key,
-    record_build_key,
-    resolve_toolchain,
-)
 
 prepare_metadata_for_build_editable = _build_meta.prepare_metadata_for_build_editable
 prepare_metadata_for_build_wheel = _build_meta.prepare_metadata_for_build_wheel
 build_sdist = _build_meta.build_sdist
 get_requires_for_build_sdist = _build_meta.get_requires_for_build_sdist
-
-
-def __getattr__(name):
-    # setup.py reads ``build_hooks.force_build_ext``; the flag itself lives in
-    # _build_shared, where check_build_key() sets it.
-    if name == "force_build_ext":
-        return _build_shared.force_build_ext
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-# Note: There is no support guarantee for environment variables like
-# CUDA_PYTHON_TOOLCHAIN, CUDA_PYTHON_CYTHON_CACHE_DIR, etc. They may be removed
-# or changed in the future.
-# CuPy: coverage and warnings-as-errors use CuPy's variables, read the way
-# cupy_builder.Context reads them (any value but "0" is true).
-COMPILE_FOR_COVERAGE = os.environ.get("CUPY_INSTALL_CYTHON_COVERAGE", "0") != "0"
-# CUPY_BUILD_WERROR=1 turns C/C++ compiler warnings into errors. CI sets it
-# for the wheel builds; it is off by default because source builds run on
-# compilers we do not control. Meant for optimized builds: a debug build
-# (-O0) trips the _FORTIFY_SOURCE "#warning" on glibc toolchains.
-WARNINGS_AS_ERRORS = os.environ.get("CUPY_BUILD_WERROR", "0") != "0"
 
 
 def use_hip() -> bool:
@@ -69,38 +43,6 @@ def use_cuda_python() -> bool:
     return os.environ.get("CUPY_USE_CUDA_PYTHON", "1") != "0"
 
 
-def _import_cuda_bindings():
-    """Import cuda.bindings and work around PEP 517 namespace shadowing.
-
-    The problem and the repair are the same as in _build_shared._import_get_cuda_path_or_home().
-    See https://github.com/NVIDIA/cuda-python/issues/1824. In an isolated build,
-    the project's own ``cuda/`` directory is the whole ``cuda`` namespace. The
-    cuda-bindings that pip installed into the build environment is not importable
-    until this function adds its ``cuda/`` directory to the namespace path.
-    Raises ModuleNotFoundError when no cuda-bindings is installed.
-
-    importlib.metadata is no alternative: pip's in-process hook runner forwards
-    ``find_distributions`` without the requested name, so it reports this
-    project's own metadata for any name.
-    """
-    try:
-        import cuda.bindings
-    except ModuleNotFoundError as exc:
-        if exc.name not in ("cuda", "cuda.bindings"):
-            raise
-        import cuda
-
-        for p in sys.path:
-            sp_cuda = Path(p) / "cuda"
-            if (sp_cuda / "bindings").is_dir():
-                cuda.__path__ = list(cuda.__path__) + [str(sp_cuda)]
-                break
-        else:
-            raise
-        import cuda.bindings
-    return cuda.bindings
-
-
 def _installed_cuda_bindings() -> tuple:
     """(version string, CUDA_VERSION) of the cuda-bindings in the build environment.
 
@@ -110,7 +52,7 @@ def _installed_cuda_bindings() -> tuple:
     string is not exact: a development build inherits it from the previous
     release's tag. Raises ModuleNotFoundError when no cuda-bindings is installed.
     """
-    bindings = _import_cuda_bindings()
+    bindings = importlib.import_module("cuda.bindings")
     driver = importlib.import_module("cuda.bindings.driver")
     return bindings.__version__, int(driver.CUDA_VERSION)
 
@@ -233,45 +175,85 @@ def _floor_for(cuda_major) -> tuple:
     return floors[major]
 
 
-def _install_build():
-    """CuPy: cupy_builder.install_build, which finds the CUDA Toolkit and its headers.
+def _find_cuda_path() -> str | None:
+    """CuPy: find the CUDA Toolkit without importing cupy_builder (and numpy).
 
-    Imported on use: install_build imports this module.
+    Tries CUDA_PATH / CUDA_HOME via _build_shared._get_cuda_path() first, then
+    nvcc on PATH, then /usr/local/cuda. Mirrors cupy_builder.install_build.get_cuda_path().
     """
-    from cupy_builder import install_build
+    try:
+        cuda_path = _build_shared._get_cuda_path()
+    except RuntimeError:
+        cuda_path = ""
+    if os.path.exists(cuda_path):
+        return cuda_path
 
-    return install_build
+    for name in ("nvcc", "nvcc.exe"):
+        nvcc_path = shutil.which(name)
+        if nvcc_path is not None:
+            return os.path.normpath(os.path.join(os.path.dirname(nvcc_path), ".."))
+
+    if os.path.exists("/usr/local/cuda"):
+        return "/usr/local/cuda"
+    return None
 
 
 def _get_cuda_path() -> str:
-    """CuPy: the CUDA Toolkit that cupy_builder compiles against.
-
-    cupy_builder.install_build.get_cuda_path() tries CUDA_PATH and CUDA_HOME
-    through _build_shared._get_cuda_path() first, then nvcc on PATH and
-    /usr/local/cuda. cuda.core uses _build_shared._get_cuda_path() alone.
-    """
-    cuda_path = _install_build().get_cuda_path()
+    """CuPy: the CUDA Toolkit that CuPy compiles against."""
+    cuda_path = _find_cuda_path()
     if not cuda_path:
         raise RuntimeError("Cannot find the CUDA Toolkit. Set CUDA_PATH or CUDA_HOME.")
     return cuda_path
 
 
+def _conda_include_dirs() -> list[str]:
+    """CuPy: extra include directories added by conda-build for CUDA 12/13.
+
+    Mirrors the include-dir portion of cupy_builder.install_build.conda_update_dirs()
+    so cuda.h discovery stays self-contained inside the backend.
+    """
+    dirs: list[str] = []
+    override = os.environ.get("CONDA_OVERRIDE_CUDA", "0")
+    is_cross = int(os.environ.get("CONDA_BUILD_CROSS_COMPILATION", "0") or "0", 0) == 1
+    if is_cross:
+        if override.startswith(("12", "13")):
+            dirs.insert(0, f"{os.environ['BUILD_PREFIX']}/targets/x86_64-linux/include")
+        dirs.append(f"{os.environ['BUILD_PREFIX']}/include")
+    if override.startswith(("12", "13")):
+        if sys.platform.startswith("linux"):
+            plat = platform.machine()
+            target = "sbsa-linux" if plat == "aarch64" else f"{plat}-linux"
+            dirs.append(f"{os.environ['BUILD_PREFIX']}/targets/{target}/include")
+            dirs.append(f"{os.environ['PREFIX']}/include")
+        else:
+            dirs.append(os.environ["LIBRARY_INC"])
+    return dirs
+
+
 def _cuda_h_path(cuda_path: str) -> str:
     """The cuda.h under cuda_path, with symlinks such as /usr/local/cuda resolved for messages.
 
-    CuPy: the cuda.h the compiler finds first, from CUPY_INCLUDE_PATH, cuda_path or conda's include directories.
+    CuPy: checks CUPY_INCLUDE_PATH, <cuda_path>/include, and conda include dirs
+    in the same order the compiler searches them.
     """
-    cuda_h = _install_build().find_cuda_h(cuda_path) or os.path.join(cuda_path, "include", "cuda.h")
-    return os.path.realpath(cuda_h)
+    include_dirs = [d for d in os.environ.get("CUPY_INCLUDE_PATH", "").split(os.pathsep) if d]
+    if cuda_path:
+        include_dirs.append(os.path.join(cuda_path, "include"))
+    include_dirs.extend(_conda_include_dirs())
+    for include_dir in include_dirs:
+        candidate = os.path.join(include_dir, "cuda.h")
+        if os.path.isfile(candidate):
+            return os.path.realpath(candidate)
+    return os.path.realpath(os.path.join(cuda_path, "include", "cuda.h"))
 
 
 def _read_cuda_h_version(cuda_path: str) -> int:
     """The CUDA_VERSION macro of the cuda.h under cuda_path, for example 13040 for 13.4."""
     cuda_h = _cuda_h_path(cuda_path)
     try:
-        with open(cuda_h, encoding="utf-8") as f:
+        with open(cuda_h, encoding="utf-8", errors="replace") as f:
             for line in f:
-                m = re.match(r"^#\s*define\s+CUDA_VERSION\s+(\d+)\s*$", line)
+                m = re.match(r"^\s*#\s*define\s+CUDA_VERSION\s+(\d+)\s*$", line)
                 if m:
                     return int(m.group(1))
     except OSError:
@@ -280,61 +262,6 @@ def _read_cuda_h_version(cuda_path: str) -> int:
         f"Cannot read CUDA_VERSION from {cuda_h}. "
         "Ensure CUDA_PATH or CUDA_HOME points to a CUDA Toolkit with include/cuda.h."
     )
-
-
-def _cccl_toolchain_flags(name, compile_args, link_args):
-    if name == "msvc":
-        # CCCL headers require the conforming MSVC preprocessor.
-        compile_args.append("/Zc:preprocessor")
-    return compile_args, link_args
-
-
-def _tweak_flags(name, compile_args, link_args):
-    """CuPy: cuda.core's CCCL flags, with -pedantic findings kept as warnings.
-
-    Cython compares the function pointer that SoftLink.get() returns with
-    (void *)NULL, which ISO C++ forbids; CuPy's sources cannot avoid it.
-    """
-    compile_args, link_args = _cccl_toolchain_flags(name, compile_args, link_args)
-    if name == "gnu":
-        compile_args = [*compile_args, "-Wno-error=pedantic"]
-    return compile_args, link_args
-
-
-def _resolve_toolchain(debug=False, compile_for_coverage=False, warnings_as_errors=None):
-    """Resolve the C/C++ toolchain from CUDA_PYTHON_TOOLCHAIN (CuPy flags).
-
-    See _build_shared.resolve_toolchain() for the return value and the
-    environment handling. What is specific to CuPy is declared here.
-
-    CuPy: ``warnings_as_errors`` defaults to WARNINGS_AS_ERRORS; the feature
-    probes pass False, so that they do not fail on warnings.
-    """
-    return resolve_toolchain(
-        # c++17: CCCL 3.x requires it. ROCm 5.3 and above require c++14.
-        cxx_std=14 if use_hip() else 17,
-        debug=debug,
-        compile_for_coverage=compile_for_coverage,
-        warnings_as_errors=WARNINGS_AS_ERRORS if warnings_as_errors is None else warnings_as_errors,
-        tweak=_tweak_flags,
-    )
-
-
-# CuPy: the debug setting of the PEP 517 hook that is building, for
-# get_toolchain_flags(). setuptools runs setup.py in the process of the hook.
-_debug = False
-
-
-def get_toolchain_flags(warnings_as_errors=None) -> tuple[list, list]:
-    """CuPy: (extra_compile_args, extra_link_args) for the host compiles.
-
-    cupy_builder calls this from setup.py: with ``warnings_as_errors=False``
-    for the feature probes, and with the default for the extensions.
-    """
-    _name, _cc, _cxx, extra_compile_args, extra_link_args = _resolve_toolchain(
-        debug=_debug, compile_for_coverage=COMPILE_FOR_COVERAGE, warnings_as_errors=warnings_as_errors
-    )
-    return extra_compile_args, extra_link_args
 
 
 @functools.cache
@@ -346,8 +273,7 @@ def _determine_cuda_major_version() -> str | None:
 
     CuPy: returns None for builds that do not use CUDA Python, which need
     neither. The version is derived from the CUDA_VERSION macro in cuda.h of
-    the CUDA Toolkit that _get_cuda_path() finds. cuda.core also accepts a
-    CUDA_CORE_BUILD_MAJOR override.
+    the CUDA Toolkit that _get_cuda_path() finds.
     """
     if not use_cuda_python():
         return None
@@ -467,107 +393,14 @@ def cuda_python_versions() -> tuple | None:
     return _check_build_configuration(_get_cuda_path(), cuda_major)
 
 
-# Records the build configuration (CUDA version, CUDA Python, toolchain,
-# debug/coverage) of the last completed build for this extension ABI, so
-# setup.py can force build_ext when it changes. Written by
-# record_build_config() after the PEP 517 backend succeeds.
-_BUILD_CONFIG_STAMP = _abi_stamp_path(".build-config")
-
-
-def _build_target() -> str:
-    """CuPy: what the generated code depends on besides the toolchain, for the build config key.
-
-    CuPy's Cython code embeds the full CUDA_VERSION (CUPY_CUDA_VERSION), and
-    with CUDA Python the cuda-bindings and nvmath-python versions it was
-    built with. ROCm builds are keyed as "hip".
-    """
-    if use_hip():
-        return "hip"
-    try:
-        target = f"cu{_read_cuda_h_version(_get_cuda_path())}"
-    except RuntimeError:
-        # Only builds without CUDA Python get here; cupy_builder reports it.
-        target = "cu"
-    versions = cuda_python_versions()
-    if versions is None:
-        return f"{target}-nocudapython"
-    nvmath_version, bindings_version = versions
-    return f"{target}-bindings{bindings_version}-nvmath{nvmath_version}"
-
-
-def _build_config_key(target, toolchain, debug, coverage):
-    """Return a stable string key for the build configuration."""
-    return f"{target}-{toolchain}-{'debug' if debug else 'opt'}{'-cov' if coverage else ''}"
-
-
-def _check_build_config(toolchain, debug, coverage):
-    """Return (cuda_major, config_key), and force a rebuild when the config changed.
-
-    Cython's up-to-date check does not hash ``compile_time_env`` or the
-    extension flags, so generated sources and compiled extensions from a
-    previous configuration would otherwise be reused. In an editable install
-    the compiled extension lands in the source tree under a name keyed by the
-    Python ABI tag alone. The build configuration is therefore stamped and
-    build_ext forced whenever it changes, so a stale .so is never packaged.
-    CuPy: cupy_builder also regenerates the C++ and recompiles device code
-    when build_ext is forced.
-    """
-    cuda_major = _determine_cuda_major_version()
-    key = _build_config_key(_build_target(), toolchain, debug, coverage)
-    check_build_key(_BUILD_CONFIG_STAMP, key, "Build config")
-
-    return cuda_major, key
-
-
-def record_build_config(key) -> None:
-    """Stamp the exact configuration that `_build_cupy()` prepared.
-
-    The PEP 517 hooks call this after the wheel or editable build succeeds,
-    passing the key already checked rather than re-deriving from ambient
-    state (setuptools' `build_ext.debug` is not `config_settings["debug"]`).
-    """
-    record_build_key(_BUILD_CONFIG_STAMP, key)
-
-
-def _build_cupy(debug=False):
-    # Customizing the build hooks is needed because the build configuration
-    # must be checked once cuda-bindings and nvmath-python, required build-time
-    # dependencies that are dynamically installed via the other hook below, are
-    # installed, on every build path. setup.py (cupy_builder) then configures,
-    # cythonizes and compiles the extensions in this process.
-    global _debug
-    _debug = debug
-
-    # Resolve the C/C++ toolchain (CUDA_PYTHON_TOOLCHAIN). The default (gnu on
-    # Linux, msvc on Windows) reproduces the previous build behavior and does
-    # not touch CC/CXX, so an externally-set compiler (e.g. sccache) survives.
-    toolchain, _cc, _cxx, _extra_compile_args, _extra_link_args = _resolve_toolchain(
-        debug=debug, compile_for_coverage=COMPILE_FOR_COVERAGE
-    )
-    _check_toolchain_available(toolchain)
-
-    # Before the build config key, which records the versions the check accepted.
-    cuda_python_versions()
-    _cuda_major, config_key = _check_build_config(toolchain, debug, COMPILE_FOR_COVERAGE)
-    return config_key
-
-
 def build_editable(wheel_directory, config_settings=None, metadata_directory=None):
-    # CuPy: no debug default; cuda.core builds editable installs with debug on Linux.
-    debug = config_settings.get("debug", False) if config_settings else False
-    config_key = _build_cupy(debug=debug)
-    wheel_name = _build_meta.build_editable(wheel_directory, config_settings, metadata_directory)
-    record_build_config(config_key)
-
-    return wheel_name
+    cuda_python_versions()
+    return _build_meta.build_editable(wheel_directory, config_settings, metadata_directory)
 
 
 def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
-    debug = config_settings.get("debug", False) if config_settings else False
-    config_key = _build_cupy(debug=debug)
-    wheel_name = _build_meta.build_wheel(wheel_directory, config_settings, metadata_directory)
-    record_build_config(config_key)
-    return wheel_name
+    cuda_python_versions()
+    return _build_meta.build_wheel(wheel_directory, config_settings, metadata_directory)
 
 
 def _get_cuda_bindings_require():

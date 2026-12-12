@@ -18,7 +18,6 @@ import setuptools
 
 # _build_shared.py: verbatim copy from NVIDIA/cuda-python; keep it identical.
 from _build_shared import configure_msvc_for_sccache
-import build_hooks
 import cupy_builder.install_build as build
 from cupy_builder._context import Context
 from cupy_builder.install_build import PLATFORM_LINUX
@@ -403,12 +402,6 @@ def make_extensions(ctx: Context, compiler, use_cython):
         if build.is_conda_cross_compiling():
             os.remove(f'{os.environ["BUILD_PREFIX"]}/bin/ld')
 
-    # The toolchain flags of the extensions, including warnings-as-errors
-    # (CUPY_BUILD_WERROR). Not in `get_compiler_setting`: probes must not fail
-    # on warnings.
-    toolchain_compile_args, toolchain_link_args = (
-        build_hooks.get_toolchain_flags())
-
     ret = []
     for module in MODULES:
         if module['name'] not in available_modules:
@@ -420,13 +413,21 @@ def make_extensions(ctx: Context, compiler, use_cython):
             _find_static_library(name) for name in module.static_libraries
         ]
 
-        compile_args = s['extra_compile_args'] = list(toolchain_compile_args)
-        link_args = s['extra_link_args'] = list(toolchain_link_args)
+        compile_args = s.setdefault('extra_compile_args', [])
+        link_args = s.setdefault('extra_link_args', [])
 
         if compiler.compiler_type == 'msvc':
             # Cython < 3.3.1 marks unused helpers with `(void)func;`, which
             # MSVC flags as C4551: https://github.com/cython/cython/pull/7911
             compile_args.append('/wd4551')
+
+        if ctx.werror:
+            # Not in `get_compiler_setting`: probes must not fail on warnings.
+            if compiler.compiler_type == 'msvc':
+                compile_args.append('/WX')
+                link_args.append('/WX')
+            else:
+                compile_args.append('-Werror')
 
         if (compiler.compiler_type == 'msvc'
                 and 'cudart_static' in module.static_libraries):
@@ -554,9 +555,6 @@ def prepare_wheel_libs(ctx: Context):
 
 
 def get_ext_modules(use_cython: bool, ctx: Context):
-    # An explicit CUDA_PYTHON_TOOLCHAIN sets CC/CXX, which the compiler
-    # created below must see.
-    build_hooks.get_toolchain_flags()
     # We need to call get_config_vars to initialize _config_vars in distutils
     # see #1849
     sysconfig.get_config_vars()
