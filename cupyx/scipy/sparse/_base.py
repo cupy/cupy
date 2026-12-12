@@ -657,6 +657,13 @@ class _spbase:
 
         _sputils.validateaxis(axis)
 
+        # Cast before the sparse matvec so its partial sums also use the
+        # requested precision. Only use dtypes supported by the matvec.
+        if (dtype is not None and self.dtype != dtype and
+                self.dtype.kind not in 'iu' and
+                numpy.dtype(dtype) in _sputils.supported_dtypes):
+            return self.astype(dtype).sum(axis=axis, out=out)
+
         if axis is None:
             # Preserve out identity even with the cuTENSOR reduction backend.
             if self.dtype.kind in 'iu':

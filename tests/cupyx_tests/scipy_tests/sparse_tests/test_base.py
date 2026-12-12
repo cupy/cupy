@@ -238,3 +238,20 @@ class TestSetShape:
         m = sparse.csr_matrix(cupy.eye(3, dtype=cupy.float64))
         with pytest.raises(ValueError):
             m.set_shape((4, 4))
+
+
+@testing.parameterize(*testing.product({
+    'format': ['csr_matrix', 'csc_matrix', 'coo_array'],
+    'axis': [0, 1, None],
+}))
+class TestSparseSumDtype(unittest.TestCase):
+
+    def test_sum_accumulator(self):
+        # The exact sum cannot be represented in float32.
+        x = cupy.array([[2**24, 1, 1, 1]], dtype=cupy.float32)
+        if self.axis == 0:
+            x = x.T
+        a = getattr(sparse, self.format)(x)
+        result = a.sum(axis=self.axis, dtype=cupy.float64)
+        assert result.dtype == cupy.float64
+        assert result.item() == 2**24 + 3
