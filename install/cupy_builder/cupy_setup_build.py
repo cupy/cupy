@@ -288,6 +288,25 @@ def _find_static_library(name: str) -> str:
         raise Exception(f'Could not find {filename}: {path} does not exist')
 
 
+def _stable_numpy_include_dir(ctx: Context) -> str:
+    """Return a build-local path to NumPy's headers under isolated venvs.
+
+    PEP 517 build isolation installs NumPy under a randomized temp prefix, so
+    ``np.get_include()`` changes on every build and defeats sccache v0.18+
+    keys on ``-I`` paths. Copying the headers into ``build/`` keeps ``-I``
+    identical across runs without requiring Windows symlink privileges.
+    """
+    src = np.get_include()
+    if sys.exec_prefix == sys.base_exec_prefix:
+        return src
+    dst = os.path.join(ctx.source_root, 'build', 'numpy_include')
+    if os.path.exists(dst):
+        shutil.rmtree(dst)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copytree(src, dst)
+    return dst
+
+
 def make_extensions(ctx: Context, compiler, use_cython):
     """Produce a list of Extension instances which passed to cythonize()."""
 
@@ -315,7 +334,7 @@ def make_extensions(ctx: Context, compiler, use_cython):
     settings = build.get_compiler_setting(ctx, use_hip)
 
     include_dirs = settings['include_dirs']
-    include_dirs.append(np.get_include())
+    include_dirs.append(_stable_numpy_include_dir(ctx))
 
     settings['include_dirs'] = [
         x for x in include_dirs if os.path.exists(x)]

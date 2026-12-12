@@ -7,6 +7,7 @@ import unittest
 
 import pytest
 
+from cupy_builder import cupy_setup_build
 from cupy_builder._context import Context
 from cupy_builder import install_build as build
 from . import _from_install_import
@@ -15,6 +16,27 @@ _build_shared = _from_install_import('_build_shared')
 
 
 test_hip = bool(int(os.environ.get('CUPY_INSTALL_USE_HIP', '0')))
+
+
+def test_stable_numpy_include_dir(monkeypatch, tmp_path):
+    fake_inc = tmp_path / 'venv_numpy' / 'include'
+    (fake_inc / 'numpy').mkdir(parents=True)
+    (fake_inc / 'numpy' / 'arrayobject.h').write_text('// header\n')
+    monkeypatch.setattr(
+        cupy_setup_build.np, 'get_include', lambda: str(fake_inc))
+    src_root = tmp_path / 'src'
+    src_root.mkdir()
+    ctx = Context(str(src_root), _env={}, _argv=[])
+
+    monkeypatch.setattr(cupy_setup_build.sys, 'exec_prefix', '/same')
+    monkeypatch.setattr(cupy_setup_build.sys, 'base_exec_prefix', '/same')
+    assert cupy_setup_build._stable_numpy_include_dir(ctx) == str(fake_inc)
+
+    monkeypatch.setattr(cupy_setup_build.sys, 'exec_prefix', '/tmp/build-env')
+    stable = cupy_setup_build._stable_numpy_include_dir(ctx)
+    assert stable == str(src_root / 'build' / 'numpy_include')
+    assert (src_root / 'build' / 'numpy_include' / 'numpy'
+            / 'arrayobject.h').read_text() == '// header\n'
 
 
 @pytest.mark.parametrize(
