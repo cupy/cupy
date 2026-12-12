@@ -52,7 +52,8 @@ def get_fft_plan(a, shape=None, axes=None, value_type='C2C'):
             # alternatively:
             y = cupyx.scipy.fftpack.fftn(x, plan=plan)  # pass plan explicitly
 
-        In both cases the user created ``plan`` will be used.
+        In both cases the user created ``plan`` will be used. Inside the
+        ``with`` block, ``cupy.fft`` also skips the ``nvmath`` backend.
 
     .. note::
         If this function is called under the context of
@@ -156,7 +157,8 @@ def get_fft_plan(a, shape=None, axes=None, value_type='C2C'):
         if cached_plan is not None:
             plan = cached_plan
         elif mgr is None:
-            plan = cufft.Plan1d(out_size, fft_type, batch, devices=devices)
+            plan = cufft.Plan1d._create(
+                out_size, fft_type, batch, devices=devices)
         else:  # has callback
             # TODO(leofang): support multi-GPU callback (devices is ignored)
             if devices:

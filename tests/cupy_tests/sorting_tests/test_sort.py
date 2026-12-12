@@ -534,6 +534,47 @@ class TestArgsort(unittest.TestCase):
             a.argsort(-1, None, True)
 
 
+@pytest.mark.parametrize('dtype, uint_dtype', [
+    (numpy.float16, numpy.uint16),
+    (numpy.float32, numpy.uint32),
+    (numpy.float64, numpy.uint64),
+])
+@pytest.mark.parametrize('descending', [False, True])
+@pytest.mark.parametrize('size', [9, 3001, 200001])
+@pytest.mark.xfail(cupy.cuda.runtime.is_hip,
+                   reason='NaN-last radix sort is only implemented for CUDA')
+def test_sort_signed_nans_bits(dtype, uint_dtype, descending, size):
+    # NaNs of both signs with payloads, signed zeros, infinities and ties.
+    # Order of finite values agree between CuPy and NumPy. Sort and argsort
+    # are consistent. Check that Cupy implements [R, nan] extended order.
+    # test allows for disagreement between cupy.argsort and numpy.argsort
+    # regarding positions of NaN entries in the sorted array
+    rng = numpy.random.default_rng(size)
+    a = rng.choice(numpy.array(
+        [numpy.nan, -numpy.nan, 0.0, -0.0, numpy.inf, -numpy.inf, 1, -1, 2],
+        dtype=dtype), size)
+    bits = a.view(uint_dtype)
+    nan = numpy.isnan(a)
+    bits[nan] |= rng.integers(0, 8, int(nan.sum()), dtype=uint_dtype)
+    # Negating keeps NaNs last and ties in input order (NumPy >= 2.5).
+    order = numpy.argsort(-a if descending else a, kind='stable')
+    d = cupy.asarray(a)
+    cupy_order = cupy.argsort(d, descending=descending)
+    sd = cupy.sort(d, descending=descending)
+    # test consistency between cupy.sort and cupy.argsort
+    testing.assert_array_equal(sd.view(uint_dtype), bits[cupy_order.get()])
+    # require that all non-nan values's positions agree
+    nan_mask = cupy.isnan(sd)
+    finite_value_mask = cupy.logical_not(nan_mask)
+    finite_cupy_order = cupy_order[finite_value_mask]
+    testing.assert_array_equal(
+        finite_cupy_order, order[finite_value_mask.get()])
+    # all nans are placed after finite values, i.e., verify
+    # extended order is [R, nan]
+    n_finite = cupy.sum(finite_value_mask.astype(cupy.int32))
+    assert cupy.all(cupy.isnan(sd[n_finite:]))
+
+
 class TestSort_complex(unittest.TestCase):
 
     def test_sort_complex_zero_dim(self):

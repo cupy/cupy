@@ -18,33 +18,7 @@
 
 #include <cuda_fp16.h>
 
-#else  // #if __CUDACC_VER_MAJOR__ >= 9
-
-struct __half_raw {
-  unsigned short x;
-};
-
-struct half {
-private:
-  unsigned short data_;
-public:
-  __device__ half() {}
-  __device__ half(const half &v) : data_(v.data_) {}
-  __device__ half(float v) : data_(__float2half_rn(v)) {}
-
-  explicit __device__ half(const __half_raw &v) : data_(v.x) {}
-  explicit __device__ half(bool v) : data_(__float2half_rn(float(v))) {}
-  explicit __device__ half(double v) : data_(__float2half_rn(float(v))) {}
-  explicit __device__ half(int v) : data_(__float2half_rn(float(v))) {}
-  explicit __device__ half(unsigned int v) : data_(__float2half_rn(float(v))) {}
-  explicit __device__ half(long long v) : data_(__float2half_rn(float(v))) {}
-  explicit __device__ half(unsigned long long v) : data_(__float2half_rn(float(v))) {}
-
-  __device__ operator float() const {return __half2float(data_);}
-  __device__ operator __half_raw() const {__half_raw ret = {data_}; return ret;}
-};
-
-#endif  // #if __CUDACC_VER_MAJOR__ >= 9
+#endif
 
 
 class float16 {
@@ -82,6 +56,31 @@ public:
     *this = static_cast<float16>(rhs);
     return *this;
   }
+
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 530
+#define CUPY_FLOAT16_COMPARE_IMPL(op, func, lhs, rhs) \
+  func((lhs).data_, (rhs).data_)
+#else
+#define CUPY_FLOAT16_COMPARE_IMPL(op, func, lhs, rhs) \
+  (float(lhs) op float(rhs))
+#endif
+
+  // Mixed comparisons go through operator float().
+#define CUPY_FLOAT16_COMPARE(op, func)                                       \
+  template <typename T,                                                      \
+    typename = typename cupy::type_traits::enable_if<                        \
+      cupy::type_traits::is_same<T, float16>::value>::type>                  \
+  __device__ bool operator op(const T& rhs) const {                          \
+    return CUPY_FLOAT16_COMPARE_IMPL(op, func, *this, rhs);                  \
+  }
+  CUPY_FLOAT16_COMPARE(==, __heq)
+  CUPY_FLOAT16_COMPARE(!=, __hneu)  // unordered: true if either is NaN
+  CUPY_FLOAT16_COMPARE(<, __hlt)
+  CUPY_FLOAT16_COMPARE(<=, __hle)
+  CUPY_FLOAT16_COMPARE(>, __hgt)
+  CUPY_FLOAT16_COMPARE(>=, __hge)
+#undef CUPY_FLOAT16_COMPARE
+#undef CUPY_FLOAT16_COMPARE_IMPL
 
   static const unsigned short nan = 0x7e00u;
 

@@ -65,6 +65,12 @@ class _csr_base(_compressed._compressed_sparse_matrix):
         other = other.tocsr()
         other.sum_duplicates()
         dtype = numpy.promote_types(self.dtype, other.dtype)
+        if _sputils.is_16bit_float(dtype):
+            # Widen only values for cuSPARSE, then round back.
+            a = self._with_data(self.data.astype(cupy.float32), copy=False)
+            b = other._with_data(other.data.astype(cupy.float32), copy=False)
+            c = a._add_sparse(b, alpha, beta)
+            return c._with_data(c.data.astype(dtype), copy=False)
         if cusparse._needs_cupy_fallback(dtype):
             return self._as_csr_type(cusparse._cupy_csr_add(
                 self, other, alpha, beta))
@@ -84,8 +90,12 @@ class _csr_base(_compressed._compressed_sparse_matrix):
                 other, lambda a, o: a._comparison(o, op, op_name))
         cls = type(self)
         if _util.isscalarlike(other):
-            data = cupy.asarray(other, dtype=self.dtype).reshape(1)
-            if numpy.isnan(data[0]):
+            if self.dtype.kind in 'biu':
+                # Avoid narrowing the scalar before comparing integer data.
+                data = cupy.asarray(other).reshape(1)
+            else:
+                data = cupy.asarray(other, dtype=self.dtype).reshape(1)
+            if data.dtype.kind in 'fc' and numpy.isnan(data[0]):
                 if op_name == '_ne_':
                     return cls(cupy.ones(self.shape, dtype=numpy.bool_))
                 else:
@@ -205,6 +215,14 @@ class _csr_base(_compressed._compressed_sparse_matrix):
             self.sum_duplicates()
             other = other.tocsr()
             other.sum_duplicates()
+            dtype = numpy.promote_types(self.dtype, other.dtype)
+            if _sputils.is_16bit_float(dtype):
+                # Accumulate 16-bit float products in float32 with cuSPARSE.
+                a = self._with_data(self.data.astype(cupy.float32), copy=False)
+                b = other._with_data(
+                    other.data.astype(cupy.float32), copy=False)
+                c = a._matmul_dispatch(b)
+                return c._with_data(c.data.astype(dtype), copy=False)
             a, b = cusparse._cast_common_type(self, other)
             return self._as_csr_type(
                 cusparse._cupy_spgemm_int64(a, b, alpha=1))
@@ -251,34 +269,7 @@ class _csr_base(_compressed._compressed_sparse_matrix):
         elif _base.issparse(other):
             return self._matmul_dispatch(other.tocsr())
         elif _base.isdense(other):
-            if other.ndim == 0:
-                self.sum_duplicates()
-                return self._with_data(self.data * other)
-            elif other.ndim == 1:
-                self.sum_duplicates()
-                other = cupy.asfortranarray(other)
-                # Legacy csrmv/csrmm2 are int32-only (still available on
-                # HIP); int64 indices must use the generic SpMV/SpMM.
-                is_int64 = self.indices.dtype == cupy.int64
-                if not is_int64 and cusparse.check_availability('csrmv'):
-                    csrmv = cusparse.csrmv
-                elif cusparse.check_availability('spmv'):
-                    csrmv = cusparse.spmv
-                else:
-                    raise RuntimeError('no cuSPARSE spmv backend available')
-                return csrmv(self, other)
-            elif other.ndim == 2:
-                self.sum_duplicates()
-                is_int64 = self.indices.dtype == cupy.int64
-                if not is_int64 and cusparse.check_availability('csrmm2'):
-                    csrmm = cusparse.csrmm2
-                elif cusparse.check_availability('spmm'):
-                    csrmm = cusparse.spmm
-                else:
-                    raise RuntimeError('no cuSPARSE spmm backend available')
-                return csrmm(self, cupy.asfortranarray(other))
-            else:
-                raise ValueError('could not interpret dimensions')
+            return self._matmul_dense(other)
         else:
             return NotImplemented
 
@@ -291,19 +282,19 @@ class _csr_base(_compressed._compressed_sparse_matrix):
     def __truediv__(self, other):
         """Point-wise division by another matrix, vector or scalar"""
         if _util.isscalarlike(other):
-            # Pick the result dtype.  scipy upcasts any dtype that's
-            # castable to float64 (bool/int*/float16/float32/...) before
-            # dividing; mirror that behaviour, and additionally fall
-            # back to float64 for any non-cuSPARSE-supported dtype so
-            # the result remains usable with cuSPARSE-backed ops.
-            # Real-vs-complex follows numpy's natural promotion
-            # (``result_type(float64, complex64) -> complex128``).
             dtype = self.dtype
-            if dtype == numpy.float32:
-                dtype = numpy.float64
-            dtype = cupy.result_type(dtype, other)
+            if _sputils.is_16bit_float(dtype):
+                # Use dense division promotion for 16-bit floats.
+                dtype = (cupy.zeros(0, dtype) / other).dtype
+            else:
+                # Match SciPy by widening bool, integer and float32 dividends.
+                if dtype.kind in 'biu' or dtype == numpy.float32:
+                    dtype = numpy.dtype(numpy.float64)
+                dtype = cupy.result_type(dtype, other)
             if not _sputils.is_sparse_data_dtype(dtype):
-                dtype = numpy.dtype(numpy.float64)
+                # Cap extended precision while preserving real/complex kind.
+                dtype = numpy.dtype(numpy.complex128 if dtype.kind == 'c'
+                                    else numpy.float64)
             d = cupy.reciprocal(other, dtype=dtype)
             return multiply_by_scalar(self, d)
         if self.ndim != 2:
@@ -312,12 +303,17 @@ class _csr_base(_compressed._compressed_sparse_matrix):
             return self._run_1d_backing_op(
                 other, lambda a, o: a.__truediv__(o))
         if _util.isdense(other):
-            other = cupy.atleast_2d(other)
+            # The division kernel requires both operands in the result dtype.
+            dtype = numpy.promote_types(self.dtype, other.dtype)
+            if dtype.kind in 'biu':
+                dtype = numpy.promote_types(numpy.float64, dtype)
+            other = cupy.atleast_2d(other).astype(dtype, copy=False)
             other = cupy.broadcast_to(other, self.shape)
             check_shape_for_pointwise_op(self.shape, other.shape)
             ret = self.tocoo()
             ret.data = _cupy_divide_by_dense()(
-                ret.data, ret.row, ret.col, ret.shape[1], other)
+                ret.data.astype(dtype, copy=False),
+                ret.row, ret.col, ret.shape[1], other)
             return ret
         elif _base.issparse(other):
             # Note: If broadcasting is needed, an exception is raised here for
@@ -377,9 +373,10 @@ class _csr_base(_compressed._compressed_sparse_matrix):
         cls = type(self)
         if _util.isscalarlike(other):
             dtype = cupy.result_type(self.dtype, other)
-            other = cupy.asarray(other)
+            # Convert directly so out-of-range Python scalars raise instead of
+            # wrap.
+            other = cupy.asarray(other, dtype=dtype)
             if dense_check(other):
-                other = other.astype(dtype, copy=False)
                 new_array = cupy_op(self.todense(), other)
                 return cls(new_array)
             else:
@@ -928,7 +925,7 @@ def cupy_multiply_by_dense():
         if (OUT_N > DN_N && DN_N == 1) {
             n_dn = (I)0;
         }
-        OUT_DATA = (O)(SP_DATA[i_sp] * DN_DATA[n_dn + (DN_N * m_dn)]);
+        OUT_DATA = (O)SP_DATA[i_sp] * (O)DN_DATA[n_dn + (DN_N * m_dn)];
         OUT_INDICES = n_out;
         ''',
         'cupyx_scipy_sparse_csr_multiply_by_dense',
@@ -1044,7 +1041,7 @@ def cupy_multiply_by_csr_step1():
         if (i_b >= (I)0) {
             atomicAdd(&NNZ_EACH_ROW[m_c+1], (I)1);
             FLAGS[i+1] = 1;
-            C_DATA = (C)(A_DATA[i_a] * B_DATA[i_b]);
+            C_DATA = (C)A_DATA[i_a] * (C)B_DATA[i_b];
             C_INDICES = n_c;
         }
         ''',
@@ -1369,6 +1366,10 @@ def cupy_binopt_csr_step2(op_name):
 
 
 def csr2dense(a, order):
+    if a.dtype.char in 'bBhH' and not a.has_canonical_format:
+        # Narrow integers use direct stores, so coalesce duplicates first.
+        a = a.copy()
+        a.sum_duplicates()
     out = cupy.zeros(a.shape, dtype=a.dtype, order=order)
     m, n = a.shape
     idx_dtype = a.indptr.dtype
@@ -1382,6 +1383,9 @@ def csr2dense(a, order):
 def _cupy_csr2dense(dtype):
     if dtype == '?':
         op = "if (DATA) OUT[index] = true;"
+    elif dtype.char in 'bBhH':
+        # Duplicates were coalesced by csr2dense.
+        op = "OUT[index] = DATA;"
     else:
         op = "atomicAdd(&OUT[index], DATA);"
 

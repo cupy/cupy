@@ -30,6 +30,20 @@ TEST_VALUES = numpy.array(
     dtype=BF16)
 
 
+def _assert_sorting_equal(result, expected, reference, axis):
+    if reference.ndim > 1 and axis is not None:
+        testing.assert_array_equal(result, expected)
+        return
+
+    # One-dimensional native radix can reorder distinct NaN encodings.
+    # Check the ordered numeric prefix and the exact contents of the NaN tail.
+    first_nan = numpy.count_nonzero(~numpy.isnan(reference))
+    actual = result.get()
+    numpy.testing.assert_array_equal(actual[:first_nan], expected[:first_nan])
+    numpy.testing.assert_array_equal(
+        numpy.sort(actual[first_nan:]), numpy.sort(expected[first_nan:]))
+
+
 @pytest.mark.parametrize('axis', [None, 0, 1, -1])
 @pytest.mark.parametrize('shape', [(16,), (2, 8)])
 @pytest.mark.parametrize('descending', [False, True])
@@ -51,12 +65,11 @@ def test_sorting(func, use_method, descending, axis, shape):
     reference = values.astype(numpy.float32)
     keys = -reference if descending else reference
     indices = numpy.argsort(keys, axis=axis, kind='stable')
+    bits = values.view(numpy.uint16)
     if func == 'argsort':
         expected = indices
-    elif axis is None:
-        expected = reference.ravel()[indices]
     else:
-        expected = numpy.take_along_axis(reference, indices, axis=axis)
+        expected = numpy.take_along_axis(bits, indices, axis=axis)
 
     a = cupy.asarray(values)
     if use_method:
@@ -67,8 +80,8 @@ def test_sorting(func, use_method, descending, axis, shape):
         result = getattr(cupy, func)(a, axis=axis, descending=descending)
     if func == 'sort':
         assert result.dtype == BF16
-        result = result.astype(numpy.float32)
-    testing.assert_array_equal(result, expected)
+        result = result.view(numpy.uint16)
+    _assert_sorting_equal(result, expected, reference, axis)
 
 
 @pytest.mark.parametrize('descending', [False, True])
@@ -86,9 +99,11 @@ def test_sorting_all_encodings(func, descending):
 
     result = getattr(cupy, func)(cupy.asarray(values), descending=descending)
     if func == 'argsort':
-        testing.assert_array_equal(result, indices)
+        expected = indices
     else:
-        testing.assert_array_equal(result.view(numpy.uint16), bits[indices])
+        result = result.view(numpy.uint16)
+        expected = bits[indices]
+    _assert_sorting_equal(result, expected, reference, axis=-1)
 
 
 def test_lexsort():
@@ -261,6 +276,13 @@ def test_binary_exact(xp, func):
         return getattr(xp, func)(x, y)
 
 
+def test_nextafter_subnormal():
+    x = cupy.array([0x0001, 0x8001], dtype=cupy.uint16).view(BF16)
+    direction = cupy.array([0x0003, 0x8003], dtype=cupy.uint16).view(BF16)
+    result = cupy.nextafter(x, direction)
+    testing.assert_array_equal(result.view(cupy.uint16), [0x0002, 0x8002])
+
+
 @testing.numpy_cupy_allclose(rtol=TOL, atol=TOL)
 def test_clip(xp):
     # XXX(seberg): Unimplemented in ml_dtypes if this fails add loop.
@@ -303,7 +325,6 @@ def test_ldexp(xp):
     ((1, 10, 20_000), (2, 20_000, 10)),
 ])
 @testing.numpy_cupy_allclose(rtol=TOL, atol=TOL)
-@pytest.mark.skipif(runtime.is_hip, reason="Matrix version crashed CI.")
 def test_matmul(xp, shapes):
     shape_a, shape_b = shapes
     a = testing.shaped_arange(shape_a, xp, dtype=BF16)
@@ -420,6 +441,37 @@ def test_astype_from_bfloat16(xp, to_dtype):
     if numpy.dtype(to_dtype).kind == "i":
         a = a[xp.isfinite(a)]
     return a.astype(to_dtype)
+
+
+# Values that double-round through float32, plus rounding boundaries.
+ROUNDING_VALUES = [
+    (numpy.float64, 1.0 + 2.0**-8 + 2.0**-26, 0x3f81),
+    (numpy.float64, numpy.nextafter(1.01171875, 0.0), 0x3f81),
+    (numpy.float64, 1.0 + 2.0**-8, 0x3f80),
+    (numpy.float64, 127.5 * 2.0**-133, 0x0080),
+    (numpy.float64, numpy.nextafter(2.0**-134, numpy.inf), 0x0001),
+    (numpy.float64, numpy.nextafter(
+        (2.0 - 2.0**-8) * 2.0**127, 0.0), 0x7f7f),
+    (numpy.float64, -(1.0 + 2.0**-8 + 2.0**-26), 0xbf81),
+    (numpy.int32, 16842753, 0x4b81),
+    (numpy.uint32, 16842753, 0x4b81),
+    (numpy.int64, 16973823, 0x4b81),
+    (numpy.uint64, 16973823, 0x4b81),
+    (numpy.int64, -16973823, 0xcb81),
+    (numpy.int32, -16973823, 0xcb81),
+    (numpy.int64, 16973824, 0x4b82),
+    (numpy.int32, -(2**31), 0xcf00),
+    (numpy.uint32, 2**32 - 1, 0x4f80),
+    (numpy.int64, -(2**63), 0xdf00),
+    (numpy.uint64, 2**64 - 1, 0x5f80),
+]
+
+
+@pytest.mark.parametrize('source_dtype, value, expected', ROUNDING_VALUES)
+def test_astype_to_bfloat16_rounding(source_dtype, value, expected):
+    a = cupy.asarray(numpy.array([value], dtype=source_dtype))
+    result = a.astype(BF16)
+    assert int(result.view(cupy.uint16).get()[0]) == expected
 
 
 @pytest.mark.parametrize('func', [

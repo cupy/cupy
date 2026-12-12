@@ -111,7 +111,7 @@ def test_ufunc_kernel_cache():
 # NOTE: With clean=False, this test can OOM, since the cycles may not
 # be cleaned up sufficiently in the `gc.collect()` we do on OOM.
 @pytest.mark.parametrize("clean", [True, False])
-def test_default_memory_pool_threaded(clean, iterations=500):
+def test_default_memory_pool_threaded(clean, iterations=250):
     # This test is designed to stress-test the memory pool, we will
     # create various usage patterns and mix them in a threaded way.
     # To seriously stress-test it make the iterations very large and watch

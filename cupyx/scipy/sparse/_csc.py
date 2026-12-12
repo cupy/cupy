@@ -9,7 +9,6 @@ except ImportError:
     _scipy_available = False
 
 import cupy
-from cupy_backends.cuda.api import driver
 from cupy_backends.cuda.api import runtime
 import cupyx.scipy.sparse
 from cupyx.scipy.sparse import _base
@@ -168,57 +167,7 @@ class _csc_base(_compressed._compressed_sparse_matrix):
         elif cupyx.scipy.sparse.issparse(other):
             return self._matmul_dispatch(other.tocsr())
         elif _base.isdense(other):
-            if other.ndim == 0:
-                self.sum_duplicates()
-                return self._with_data(self.data * other)
-            elif other.ndim == 1:
-                self.sum_duplicates()
-                # Legacy csrmv is int32-only.  For int64 indices CUDA uses
-                # the generic SpMV below, but hipSPARSE SpMV rejects a
-                # transposed int64 CSR (HIPSPARSE_STATUS_NOT_SUPPORTED as
-                # of ROCm 7.2), so on HIP multiply in CSR form instead.
-                is_int64 = self.indices.dtype == cupy.int64
-                if is_int64 and runtime.is_hip:
-                    return self.tocsr()._matmul_dispatch(other)
-                if (
-                    not is_int64
-                    and cusparse.check_availability('csrmv')
-                    and (
-                        not runtime.is_hip
-                        or driver.get_build_version() >= 5_00_00000
-                    )
-                ):
-                    # trans=True is buggy as of ROCm 4.2.0
-                    csrmv = cusparse.csrmv
-                elif (cusparse.check_availability('spmv')
-                        and not runtime.is_hip):
-                    # trans=True is buggy as of ROCm 4.2.0
-                    # (I got HIPSPARSE_STATUS_INTERNAL_ERROR...)
-                    csrmv = cusparse.spmv
-                else:
-                    raise RuntimeError('no cuSPARSE spmv backend available')
-                return csrmv(self.T, cupy.asfortranarray(other), transa=True)
-            elif other.ndim == 2:
-                self.sum_duplicates()
-                # Legacy csrmm2 is int32-only; int64 uses the generic SpMM.
-                is_int64 = self.indices.dtype == cupy.int64
-                if (
-                    not is_int64
-                    and cusparse.check_availability('csrmm2')
-                    and (
-                        not runtime.is_hip
-                        or driver.get_build_version() >= 5_00_00000
-                    )
-                ):
-                    # trans=True is buggy as of ROCm 4.2.0
-                    csrmm = cusparse.csrmm2
-                elif cusparse.check_availability('spmm'):
-                    csrmm = cusparse.spmm
-                else:
-                    raise RuntimeError('no cuSPARSE spmm backend available')
-                return csrmm(self.T, cupy.asfortranarray(other), transa=True)
-            else:
-                raise ValueError('could not interpret dimensions')
+            return self._matmul_dense(other)
         else:
             return NotImplemented
 
