@@ -32,7 +32,8 @@ using thrust_bfloat16 = __nv_bfloat16;
 // CUB's radix sort ranks NaNs by their bits, so NaNs with the sign bit set would sort first;
 // NumPy puts every NaN last. CUB already folds -0.0 onto +0.0 when extracting digits; this also
 // folds every NaN onto the largest key (rank only, bits kept). Ascending only: descending sorts
-// pad partial tiles with the smallest key, which this would fold onto the largest.
+// pad partial tiles with the smallest key, which this would fold onto the largest, so descending
+// float sorts flip sign bits and sort ascending instead (see flip_sign_bit).
 #if CCCL_VERSION != 3005000
 #error "Revalidate the NaN-last radix-sort digit extractor for this CCCL version"
 #endif
@@ -414,7 +415,8 @@ struct select_cmp<thrust::tuple<size_t, thrust_bfloat16>, Descending> {
 
 // Comparator for a 1-D sort. Ascending floats use the backend's less to allow radix sort, which
 // puts every NaN last through the digit extractor above. This only holds when thrust sorts the
-// values themselves; a comparison sort needs the NaN aware select_cmp.
+// values themselves; a comparison sort needs the NaN aware select_cmp. On CUDA, descending
+// float sorts do not use this; they go through flip_sign_bit below.
 template <typename T, bool Descending>
 using direct_cmp_t = std::conditional_t<
     !Descending && std::is_floating_point<T>::value,
@@ -465,6 +467,19 @@ void bfloat16_radix_sort(thrust::device_ptr<thrust_bfloat16> data_first,
     thrust::stable_sort_by_key(policy, keys_first, keys_first + size,
                                values_first, cupy_thrust_cmp::less<unsigned short>{});
 }
+
+// A descending float sort is an ascending one on sign-flipped values: ties keep their input
+// order and NaNs stay NaNs, so the radix sort above still puts them last. Flip the bits rather
+// than negate, since negation may not preserve NaN sign or payload on the GPU.
+struct flip_sign_bit {
+    __device__ __forceinline__ float operator()(float x) const {
+        return __uint_as_float(__float_as_uint(x) ^ 0x80000000u);
+    }
+    __device__ __forceinline__ double operator()(double x) const {
+        return __longlong_as_double(
+            __double_as_longlong(x) ^ static_cast<long long>(0x8000000000000000ull));
+    }
+};
 #endif
 
 
@@ -499,6 +514,11 @@ struct _sort {
             if constexpr (std::is_same<T, thrust_bfloat16>::value) {
                 return bfloat16_radix_sort<Descending>(
                     dp_data_first, dp_data_first, size, stream_, alloc);
+            } else if constexpr (Descending && std::is_floating_point<T>::value) {
+                auto policy = cuda::par_nosync(alloc).on(stream_);
+                transform(policy, dp_data_first, dp_data_last, dp_data_first, flip_sign_bit{});
+                stable_sort(policy, dp_data_first, dp_data_last, cupy_thrust_cmp::less<T>{});
+                transform(policy, dp_data_first, dp_data_last, dp_data_first, flip_sign_bit{});
             } else
             #endif
             {
@@ -628,6 +648,12 @@ struct _argsort {
             if constexpr (std::is_same<T, thrust_bfloat16>::value) {
                 return bfloat16_radix_sort<Descending>(
                     dp_data_first, dp_idx_first, size, stream_, alloc);
+            } else if constexpr (Descending && std::is_floating_point<T>::value) {
+                // The data is a scratch copy that the sort reorders anyway: no need to flip back.
+                auto policy = cuda::par_nosync(alloc).on(stream_);
+                transform(policy, dp_data_first, dp_data_last, dp_data_first, flip_sign_bit{});
+                stable_sort_by_key(policy, dp_data_first, dp_data_last, dp_idx_first,
+                                   cupy_thrust_cmp::less<T>{});
             } else
             #endif
             {
