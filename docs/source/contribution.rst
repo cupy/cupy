@@ -293,9 +293,9 @@ In order to run unit tests at the repository root, you first have to build Cytho
 
   In addition, you need to manually install the build-time dependencies listed in the ``build-system.requires`` section of ``pyproject.toml`` before running the above command::
 
-    $ pip install "setuptools>=77" wheel "Cython>=3.1,<3.2" numpy packaging
+    $ pip install "setuptools>=77" wheel "Cython>=3.2,<3.3" numpy packaging "cuda-pathfinder>=1.5"
 
-  For CUDA, also install cuda-bindings matching your CUDA minor version and nvmath-python::
+  For CUDA, also install nvmath-python and a cuda-bindings no newer than your CUDA minor version::
 
     $ pip install nvmath-python "cuda-bindings==13.0.*"  # e.g., for CUDA 13.0
 

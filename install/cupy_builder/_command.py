@@ -13,6 +13,9 @@ from typing import Any
 import setuptools
 import setuptools.command.build_ext
 
+# _build_shared.py: verbatim copy from NVIDIA/cuda-python; keep it identical.
+from _build_shared import configure_msvc_for_sccache
+from _build_shared import drop_empty_venv_include_dir
 import cupy_builder
 import cupy_builder.install_build as build
 from cupy_builder._context import Context
@@ -114,6 +117,12 @@ class custom_build_ext(setuptools.command.build_ext.build_ext):
         '._streamCallbackFunc',
         '._HostFnFunc',
     )
+
+    def finalize_options(self) -> None:
+        super().finalize_options()
+        # A per-build venv path on every -I line defeats sccache's
+        # preprocessor cache; see _build_shared.drop_empty_venv_include_dir().
+        self.include_dirs = drop_empty_venv_include_dir(self.include_dirs)
 
     def _cythonize(self, nthreads: int) -> None:
         # Defer importing Cython as it may be installed via setup_requires if
@@ -238,6 +247,7 @@ class custom_build_ext(setuptools.command.build_ext.build_ext):
             # state as the init code is not locked and is not idempotent.
             # https://github.com/pypa/setuptools/blob/v60.0.0/setuptools/_distutils/_msvccompiler.py#L322-L327
             self.compiler.initialize()
+            configure_msvc_for_sccache(self.compiler)
             if hasattr(self.compiler, 'cc'):
                 cc = self.compiler.cc
                 print(f'Detected host compiler: {cc}')
