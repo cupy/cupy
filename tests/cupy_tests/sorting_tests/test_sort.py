@@ -562,6 +562,9 @@ def test_sort_signed_nans_bits(dtype, uint_dtype, descending, size):
     d = cupy.asarray(a)
     cupy_order = cupy.argsort(d, descending=descending)
     sd = cupy.sort(d, descending=descending)
+    in_place = d.copy()
+    in_place.sort(descending=descending)
+    testing.assert_array_equal(in_place.view(uint_dtype), sd.view(uint_dtype))
     # test consistency between cupy.sort and cupy.argsort
     testing.assert_array_equal(sd.view(uint_dtype), bits[cupy_order.get()])
     testing.assert_array_equal(cupy.sort(cupy_order), cupy.arange(size))

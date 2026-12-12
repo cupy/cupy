@@ -19,6 +19,29 @@ from cupy._core.core cimport _ndarray_base
 from cupy._core cimport internal
 
 
+_SIGN_BIT = {
+    numpy.dtype(numpy.float32): numpy.uint32(1 << 31),
+    numpy.dtype(numpy.float64): numpy.uint64(1 << 63),
+}
+
+
+cdef bint _descending_by_sign_flip(dtype, bint descending):
+    # On CUDA, a 1-D descending float32/float64 argsort is an ascending radix
+    # sort of the sign-flipped keys (see flip_sign_bit in cupy_thrust.cu).
+    # The cuda_compute accelerator sorts descending natively.
+    if (not descending or runtime._is_hip_environment
+            or dtype not in _SIGN_BIT):
+        return False
+    return (_accelerator.ACCELERATOR_CUDA_COMPUTE
+            not in _accelerator._routine_accelerators)
+
+
+cdef _flip_sign_bits(a):
+    # Bitwise, unlike negation, keeps NaN sign and payload intact.
+    sign = _SIGN_BIT[a.dtype]
+    return cupy.bitwise_xor(a.view(sign.dtype), sign).view(a.dtype)
+
+
 cdef _ndarray_sort(_ndarray_base self, int axis, bint descending=False):
     cdef int ndim = <int>(self._shape.size())
     cdef _ndarray_base data, result
@@ -102,7 +125,11 @@ cdef _ndarray_base _ndarray_argsort(_ndarray_base self, axis,
 
     _axis = internal._normalize_axis_index(_axis, ndim)
 
-    if _axis == ndim - 1:
+    if data.ndim == 1 and _descending_by_sign_flip(data.dtype, descending):
+        # One pass both copies the keys and flips them.
+        data = _flip_sign_bits(data)
+        descending = False
+    elif _axis == ndim - 1:
         data = data.copy()
     else:
         data = _manipulation.rollaxis(data, _axis, ndim).copy()
