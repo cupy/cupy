@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import unittest.mock as mock
 
 import numpy
 import pytest
@@ -152,6 +153,37 @@ class TestCuTensor:
             d,
             rtol=self.tol, atol=self.tol
         )
+
+
+@pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
+@pytest.mark.thread_unsafe(reason='patches cupyx._cutensor.reduction')
+def test_reduction_fallback():
+    if not cutensor.check_availability('reduction'):
+        pytest.skip('Reduction is unavailable')
+    x = cupy.ones(4, dtype=cupy.float32)
+    args = (x, None, None, None, False, ct.OP_MIN, 1, 0)
+    with mock.patch('cupyx._cutensor.reduction') as reduction:
+        reduction.side_effect = ct.CuTensorError(ct.STATUS_NOT_SUPPORTED)
+        assert cutensor._try_reduction_routine(*args) is None
+
+        reduction.side_effect = ct.CuTensorError(ct.STATUS_INTERNAL_ERROR)
+        with pytest.raises(ct.CuTensorError) as exc:
+            cutensor._try_reduction_routine(*args)
+        assert exc.value.status == ct.STATUS_INTERNAL_ERROR
+
+
+@pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
+@pytest.mark.thread_unsafe(reason='changes routine accelerators')
+def test_ptp_fallback_after_max():
+    x = cupy.array([1, 3], dtype=cupy.float32)
+    old = cupy._core.get_routine_accelerators()
+    try:
+        cupy._core.set_routine_accelerators(['cutensor'])
+        with mock.patch.object(cutensor, '_try_reduction_routine',
+                               side_effect=[x[1], None]):
+            assert cupy.ptp(x).item() == 2
+    finally:
+        cupy._core.set_routine_accelerators(old)
 
 
 @pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
