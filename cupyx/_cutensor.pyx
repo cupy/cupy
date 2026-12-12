@@ -2,6 +2,7 @@ import numpy as _numpy
 
 import cupy as _cupy
 from cupy import _util
+from cupy_backends.cuda.libs import cutensor as _libs_cutensor
 
 cimport cython
 from libcpp cimport vector
@@ -996,6 +997,10 @@ def _try_reduction_routine(
             beta, out_arg, _create_mode_with_cache(out_axis),
             op_reduce=reduce_op)
     except ValueError:
+        return None
+    except _libs_cutensor.CuTensorError as e:
+        if e.status != cutensor.STATUS_NOT_SUPPORTED:
+            raise
         return None
     return out
 
