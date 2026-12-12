@@ -940,9 +940,14 @@ class TestLanczosGramDecoupleGuard:
             cupy.ones(ncv, dtype=dtype), cupy.asarray(beta_np),
             1, ncv, 64.0 * float(numpy.finfo(dtype).eps))
 
-    def test_large_beta_at_gram_position_fails_closed(self):
-        with pytest.raises(RuntimeError, match='too large to decouple'):
-            self._call(0.5)
+    def test_large_beta_at_gram_position_is_declined(self):
+        # The Gram branch infers position 4, but beta[4] = 0.5 sits far above
+        # ortho_rtol * anorm, so decoupling there would discard a real
+        # coupling. The branch must DECLINE the position -- leave beta[4]
+        # intact and carry on -- not zero it and not abort the solve.
+        anorm, shift, work, _, beta_host = self._call(0.5)
+        assert numpy.isfinite(anorm) and anorm > 0
+        assert beta_host[4] == 0.5
 
     def test_small_beta_at_gram_position_is_repaired(self):
         # Same corrupt basis, but the coupling there really is negligible:
