@@ -193,8 +193,8 @@ jobs:
               -name "libcufft_static_*.a" -or \
               -name "cupy_callback_*.dll" \
             \) -delete
-            # Cap per-job kernel cache so the 8-job matrix stays within the 10 GiB repo cache budget.
-            python .pfnci/trim_cupy_kernel_cache.py --max-size $((1024*1024*1024)) --rm
+            # Match .pfnci/linux/tests/actions/cleanup.sh's 3 GiB per-lane cap.
+            python .pfnci/trim_cupy_kernel_cache.py --max-size $((3*1024*1024*1024)) --rm
           fi
 
       - name: Save CuPy kernel cache
