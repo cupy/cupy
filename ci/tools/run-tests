@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+
+# A utility script to install the correct packages and run the tests.
+
+set -euo pipefail
+
+echo "Installing numba-cuda-mlir wheel"
+wheels=("${NUMBA_CUDA_MLIR_CUDA_ARTIFACTS_DIR}"/*.whl)
+if [[ ${#wheels[@]} -ne 1 || ! -e "${wheels[0]}" ]]; then
+  echo "Expected exactly one numba-cuda-mlir wheel in ${NUMBA_CUDA_MLIR_CUDA_ARTIFACTS_DIR}, found ${#wheels[@]}"
+  printf '%s\n' "${wheels[@]}"
+  exit 1
+fi
+wheel="${wheels[0]}"
+pip_wheel="${wheel}"
+if command -v cygpath >/dev/null 2>&1; then
+  pip_wheel="$(cygpath -w "${wheel}")"
+fi
+
+coverage_packages=()
+pytest_args=(-v --tb=short --ignore=tests/benchmarks --ignore=tests/test_symbol_isolation.py -n auto --dist loadscope)
+if [[ "${NUMBA_CUDA_MLIR_COVERAGE:-0}" == "1" ]]; then
+  coverage_packages=(pytest-cov coverage)
+  pytest_args+=(--cov=numba-cuda-mlir --cov=cuda --cov-report=term-missing)
+fi
+
+CUDA_BINDINGS_SPEC="cuda-bindings==${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}.*"
+if [[ "${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}" == "12.2" ]]; then
+  CUDA_BINDINGS_SPEC="cuda-bindings>=12.9.1,<13.0.0"
+fi
+
+CUDA_TOOLKIT_SPEC="cuda-toolkit[cccl,cudart]==${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}.*"
+
+# For CUDA 13, also pin cuda-toolkit when using a local CTK, and pin nvJitLink
+# in both modes. Otherwise the test-cu13 group's "cuda-toolkit[cccl]==13.*" and
+# cuda-toolkit's nvidia-nvjitlink lower bound float to the newest release,
+# whose embedded ptxas emits cubins the matrix CTK's cuobjdump cannot parse.
+# CUDA 12 is left alone: its 12.2 wheels have no aarch64 builds, so an exact
+# pin cannot resolve for the arm64 local-CTK entry.
+CUDA_PINS=()
+LOCAL_CTK_PINS=()
+if [[ "${TEST_CUDA_MAJOR}" == 13 ]]; then
+  CUDA_PINS=("nvidia-nvjitlink==${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}.*")
+  LOCAL_CTK_PINS=("${CUDA_TOOLKIT_SPEC}")
+fi
+
+if [[ "${LOCAL_CTK}" == 1 ]]; then
+  pip install "${pip_wheel}" --group "test-cu${TEST_CUDA_MAJOR}" \
+    "${CUDA_BINDINGS_SPEC}" "cuda-core[cu${TEST_CUDA_MAJOR}]" \
+    "${LOCAL_CTK_PINS[@]}" "${CUDA_PINS[@]}" \
+    "${coverage_packages[@]}"
+else
+  pip install "${pip_wheel}[cu${TEST_CUDA_MAJOR}]" --group "test-cu${TEST_CUDA_MAJOR}" \
+    "${CUDA_BINDINGS_SPEC}" "cuda-core[cu${TEST_CUDA_MAJOR}]" \
+    "${CUDA_TOOLKIT_SPEC}" "${CUDA_PINS[@]}" \
+    "${coverage_packages[@]}"
+fi
+
+echo "Running numba-cuda-mlir tests"
+export NUMBA_CUDA_MLIR_ICE_FULL_TB=1
+${SANITIZER_CMD} pytest "${pytest_args[@]}"
+
+if [[ "${NUMBA_CUDA_MLIR_COVERAGE:-0}" == "1" ]]; then
+  echo "Generating markdown coverage report"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    python -m coverage report --format markdown >> "${GITHUB_STEP_SUMMARY}"
+  else
+    python -m coverage report --format markdown
+  fi
+fi

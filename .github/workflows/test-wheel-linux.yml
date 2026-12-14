@@ -1,0 +1,206 @@
+name: "CI: Test wheels"
+
+on:
+  workflow_call:
+    inputs:
+      build-type:
+        type: string
+        required: true
+      host-platform:
+        type: string
+        required: true
+      test-script:
+        type: string
+        default: "run-tests"
+      test-dependencies:
+        type: string
+        # Some tests check that debug information survives all the way into the
+        # generated cubin, which needs llvm-dwarfdump to read the DIEs back.
+        # This job is a bare Ubuntu container testing an installed wheel, not a
+        # conda env, so apt is the only option -- hence the whole llvm
+        # metapackage for one tool. llvm-dwarfdump also has to go in
+        # test-dependent-exes: that list short-circuits the apt install when
+        # every entry is already present.
+        default: "jq wget libgl1 libegl1 llvm"
+      test-dependent-exes:
+        type: string
+        default: "jq wget llvm-dwarfdump"
+      matrix_filter:
+        type: string
+        default: "."
+      extra-cuda-components:
+        type: string
+        default: ""
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -xeuo pipefail {0}
+
+jobs:
+  compute-matrix:
+    runs-on: ubuntu-latest
+    env:
+      BUILD_TYPE: ${{ inputs.build-type }}
+      ARCH: ${{ (inputs.host-platform == 'linux-64' && 'amd64') ||
+                (inputs.host-platform == 'linux-aarch64' && 'arm64') }}
+    outputs:
+      MATRIX: ${{ steps.compute-matrix.outputs.MATRIX }}
+    steps:
+      - name: Checkout ${{ github.event.repository.name }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Validate Test Type
+        run: |
+          if [[ "$BUILD_TYPE" != "pull-request" ]] && [[ "$BUILD_TYPE" != "nightly" ]] && [[ "$BUILD_TYPE" != "branch" ]]; then
+              echo "Invalid build type! Must be one of 'nightly', 'pull-request', or 'branch'."
+              exit 1
+          fi
+
+      - name: Compute Python Test Matrix
+        id: compute-matrix
+        run: |
+          # Use the nightly matrix for branch tests
+          MATRIX_TYPE="${BUILD_TYPE}"
+          if [[ "${MATRIX_TYPE}" == "branch" ]]; then
+            MATRIX_TYPE="nightly"
+          fi
+
+          # Read base matrix from YAML file for the specific architecture
+          TEST_MATRIX=$(yq -o json ".linux[\"${MATRIX_TYPE}\"] | map(select(.ARCH == \"${ARCH}\"))" ci/test-matrix.yml)
+
+          # Apply matrix filter and wrap in include structure
+          MATRIX=$(echo "$TEST_MATRIX" | jq -c '${{ inputs.matrix_filter }} | if (. | length) > 0 then {include: .} else "Error: Empty matrix\n" | halt_error(1) end')
+
+          echo "MATRIX=${MATRIX}" | tee --append "${GITHUB_OUTPUT}"
+
+  test:
+    name: py${{ matrix.PY_VER }}, ${{ matrix.CUDA_VER }}, ${{ (matrix.LOCAL_CTK == '1' && 'local') || 'wheels' }}, ${{ matrix.GPU }}${{ matrix.GPU_COUNT != '1' && format('(x{0})', matrix.GPU_COUNT) || '' }}${{ matrix.FLAVOR && format(', {0}', matrix.FLAVOR) || '' }}
+    needs: compute-matrix
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.compute-matrix.outputs.MATRIX) }}
+    runs-on: "${{ matrix.FLAVOR || 'linux' }}-${{ matrix.ARCH }}-gpu-${{ matrix.GPU }}-${{ matrix.DRIVER }}-${{ matrix.GPU_COUNT }}"
+    timeout-minutes: 30
+    # The build stage could fail but we want the CI to keep moving.
+    if: ${{ github.repository_owner == 'nvidia' && !cancelled() }}
+    # Our self-hosted runners require a container
+    container:
+      options: -u root --security-opt seccomp=unconfined --shm-size 16g
+      image: ubuntu:22.04
+      env:
+        NVIDIA_VISIBLE_DEVICES: ${{ env.NVIDIA_VISIBLE_DEVICES }}
+        PIP_CACHE_DIR: "/tmp/pip-cache"
+    steps:
+      - name: Ensure GPU is working
+        run: nvidia-smi
+
+      - name: Checkout ${{ github.event.repository.name }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup proxy cache
+        uses: nv-gha-runners/setup-proxy-cache@main
+        continue-on-error: true
+        with:
+          enable-apt: true
+
+      - name: Install dependencies
+        uses: ./.github/actions/install_unix_deps
+        continue-on-error: false
+        with:
+          # for artifact fetching, graphics libs
+          dependencies: ${{ inputs.test-dependencies }}
+          dependent_exes: ${{ inputs.test-dependent-exes }}
+
+      - name: Set environment variables
+        env:
+          CUDA_VER: ${{ matrix.CUDA_VER }}
+          HOST_PLATFORM: ${{ inputs.host-platform }}
+          LOCAL_CTK: ${{ matrix.LOCAL_CTK }}
+          PY_VER: ${{ matrix.PY_VER }}
+          SHA: ${{ github.sha }}
+        run: ./ci/tools/env-vars test
+
+      - name: Download numba-cuda-mlir build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ env.NUMBA_CUDA_MLIR_CUDA_ARTIFACT_NAME }}
+          path: ${{ env.NUMBA_CUDA_MLIR_CUDA_ARTIFACTS_DIR }}
+
+      - name: Display structure of downloaded numba-cuda-mlir artifacts
+        run: |
+          pwd
+          ls -lahR $NUMBA_CUDA_MLIR_CUDA_ARTIFACTS_DIR
+
+      - name: Set up Python ${{ matrix.PY_VER }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.PY_VER }}
+          allow-prereleases: ${{ startsWith(matrix.PY_VER, '3.15') }}
+          # Resolve the newest patch from the GitHub-maintained manifest so
+          # setup-python cannot pick a cached pre-eMudhra-fix release. The
+          # update-pip action asserts the floor and will fail if the resolved
+          # version is still below it (CVE-2026-115557).
+          check-latest: true
+        env:
+          # we use self-hosted runners on which setup-python behaves weirdly...
+          AGENT_TOOLSDIRECTORY: "/opt/hostedtoolcache"
+
+      - name: Update pip
+        uses: ./.github/actions/update-pip
+
+      - name: Set up mini CTK
+        if: ${{ matrix.LOCAL_CTK == '1' }}
+        uses: ./.github/actions/fetch_ctk
+        continue-on-error: false
+        with:
+          host-platform: ${{ inputs.host-platform }}
+          cuda-version: ${{ matrix.CUDA_VER }}
+          cuda-components: "cuda_nvcc,cuda_cudart,cuda_crt,libnvvm,cuda_nvrtc,cuda_cccl,libnvjitlink,cuda_cuobjdump"
+
+      # Overlay only the extra components (e.g. cuda_gdb,cuda_nvdisasm) on top of
+      # the shared mini CTK above.
+      - name: Set up extra CTK components
+        if: ${{ inputs.extra-cuda-components != '' }}
+        uses: ./.github/actions/fetch_ctk
+        continue-on-error: false
+        with:
+          host-platform: ${{ inputs.host-platform }}
+          cuda-version: ${{ matrix.CUDA_VER }}
+          cuda-components: ${{ inputs.extra-cuda-components }}
+
+#      - name: Set up latest cuda_sanitizer_api
+#        if: ${{ env.SETUP_SANITIZER == '1' }}
+#        uses: ./.github/actions/fetch_ctk
+#        continue-on-error: false
+#        with:
+#          host-platform: ${{ inputs.host-platform }}
+#          cuda-version: ${{ env.LATEST_CUDA_VERSION }}
+#          cuda-components: "cuda_sanitizer_api"
+#
+#      - name: Set up compute-sanitizer
+#        run: setup-sanitizer
+
+      - name: Run numba-cuda-mlir tests
+        env:
+          CUDA_VER: ${{ matrix.CUDA_VER }}
+          LOCAL_CTK: ${{ matrix.LOCAL_CTK }}
+          TEST_SCRIPT: ${{ inputs.test-script }}
+        run: |
+          if [[ "${LOCAL_CTK}" != 1 ]]; then
+            export NUMBA_CUDA_MLIR_TEST_WHEEL_ONLY=1
+            export NUMBA_CUDA_MLIR_CUDA_TEST_WHEEL_ONLY=1
+            export NUMBA_CUDA_TEST_WHEEL_ONLY=1
+          fi
+          case "${TEST_SCRIPT}" in
+            run-tests|run-coverage-tests|run-cuda-gdb-tests) ;;
+            *) echo "Unsupported test script: ${TEST_SCRIPT}"; exit 1 ;;
+          esac
+          "${TEST_SCRIPT}"
+
+      - name: Upload cuda-gdb test results
+        if: ${{ always() && inputs.test-script == 'run-cuda-gdb-tests' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cuda-gdb-test-results-${{ inputs.host-platform }}-py${{ matrix.PY_VER }}-cu${{ env.TEST_CUDA_MAJOR }}
+          path: cuda-gdb-junit-results.xml
+          if-no-files-found: ignore
