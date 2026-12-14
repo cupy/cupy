@@ -76,7 +76,7 @@ class _ExplicitFreePlan:
         self.free()
 
 
-@pytest.mark.thread_unsafe(reason='mutates the global accelerators')
+@pytest.mark.thread_unsafe(reason='fixture prepares main thread cache')
 @pytest.mark.parametrize('use_nvmath', [False, True])
 @pytest.mark.parametrize('name, shape, value_type', [
     (name, shape, value_type)
