@@ -345,18 +345,27 @@ def _preload_library(lib):
         return
     _preload_libs[lib] = {}
 
-    # Starting here, we assume exeucting on CUDA.
+    # Starting here, we assume executing on CUDA.
+    # cuTENSOR's extension links against both libcutensorMg and libcutensor,
+    # which cuda-pathfinder exposes as separate dynamic-library names.
+    pathfinder_libs = (
+        ('cutensorMg', 'cutensor') if lib == 'cutensor' else (lib,)
+    )
     from cuda.pathfinder import (
         load_nvidia_dynamic_lib, DynamicLibNotFoundError)
     try:
-        loaded_dl = load_nvidia_dynamic_lib(lib)
+        loaded_dls = [
+            load_nvidia_dynamic_lib(name) for name in pathfinder_libs
+        ]
     except DynamicLibNotFoundError as e:
         # Note: This is very noisy. We might want to consider printing the
         # exception only when turning on the verbose mode.
         _log(f'{lib} could not be loaded by cuda-pathfinder: {e}')
     else:
-        _preload_libs[lib]['pathfinder'] = loaded_dl
-        _log(f'{lib} is loaded by cuda-pathfinder: {loaded_dl}')
+        _preload_libs[lib]['pathfinder'] = (
+            loaded_dls[0] if len(loaded_dls) == 1 else loaded_dls
+        )
+        _log(f'{lib} is loaded by cuda-pathfinder: {loaded_dls}')
         return
 
     # Use CuPy's existing preload mechanism as fallback. For example, this is
