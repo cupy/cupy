@@ -39,6 +39,7 @@ runs:
         echo "CTK_CACHE_COMPONENTS=${CTK_CACHE_COMPONENTS}" >> $GITHUB_ENV
 
     - name: Install dependencies
+      if: ${{ runner.os == 'Linux' }}
       uses: ./.github/actions/install_unix_deps
       continue-on-error: false
       with:

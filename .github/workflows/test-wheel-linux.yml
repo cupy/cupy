@@ -144,6 +144,7 @@ jobs:
         uses: ./.github/actions/setup-hardened-python
         with:
           python-version: ${{ matrix.PY_VER }}
+          venv: ${{ runner.temp }}/venv
 
       - name: Set up mini CTK
         if: ${{ matrix.LOCAL_CTK == '1' }}
@@ -168,9 +169,9 @@ jobs:
         uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
         with:
           path: ${{ runner.temp }}/cupy_kernel_cache
-          key: cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-py${{ matrix.PY_VER }}-${{ github.sha }}
+          key: cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-${{ github.sha }}-py${{ matrix.PY_VER }}
           restore-keys: |
-            cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-py${{ matrix.PY_VER }}-
+            cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-
 
       - name: Run CuPy tests
         env:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# Install the built CuPy wheel and its runtime/test dependencies, then run
-# the unit test suite (matching the per-PR PFN CI mini lanes).
+# Install the built CuPy wheel and its runtime/test dependencies (resolved
+# dynamically from .pfnci/{schema,matrix}.yaml), then run the unit test suite.
 
 set -euo pipefail
 
@@ -18,78 +18,76 @@ if command -v cygpath >/dev/null 2>&1; then
   pip_wheel="$(cygpath -w "${wheel}")"
 fi
 
-# Per-CUDA-minor package pins matching .pfnci/matrix.yaml's @push / mini lanes.
-# Minimum cuda-bindings and nvmath-python are pinned on the lowest supported
-# minor of each major (12.0, 13.0) to match FlexCI's floor coverage.
+# Resolve per-CUDA-minor package pins and CUPY_ACCELERATORS from .pfnci/
+# so there is one source of truth shared with PFN CI.
+python -m pip install -q PyYAML
+resolved_json="$(python - "${TEST_CUDA_MAJOR}" "${TEST_CUDA_MINOR}" "${HOST_PLATFORM}" <<'EOF'
+import json
+import sys
+import yaml
+
+sys.path.insert(0, ".pfnci")
+import generate  # noqa: E402
+
+cuda_major, cuda_minor, host_platform = sys.argv[1], sys.argv[2], sys.argv[3]
+target = f"cuda{cuda_major}{cuda_minor}"
+
+with open(".pfnci/schema.yaml", encoding="utf-8") as f:
+    schema = yaml.safe_load(f)
+with open(".pfnci/matrix.yaml", encoding="utf-8") as f:
+    matrixes = [generate.Matrix(r) for r in yaml.safe_load(f)]
+generate.expand_inherited_matrixes(matrixes)
+
+match = next(
+    (m for m in matrixes if not m._extern and m.system == "linux" and m.target == target),
+    None,
+)
+
+pkgs = []
+accelerators = "cutensor,cub,nvmath"
+if match is not None:
+    pkgs.extend(generate.LinuxGenerator(schema, match)._python_packages())
+    if match.cutensor is not None:
+        pkgs.append(f"cutensor-cu{cuda_major}")
+    if match.nccl is not None and host_platform.startswith("linux"):
+        pkgs.append(f"nvidia-nccl-cu{cuda_major}")
+    if match.cusparselt is not None:
+        spec = schema["cusparselt"][match.cusparselt]["spec"]
+        pkgs.append(f"nvidia-cusparselt-cu{cuda_major}=={spec}")
+    env = match.env()
+    if "CUPY_ACCELERATORS" in env:
+        accelerators = env["CUPY_ACCELERATORS"]
+else:
+    pkgs.extend(["ml_dtypes", f"cutensor-cu{cuda_major}"])
+    if host_platform.startswith("linux"):
+        pkgs.append(f"nvidia-nccl-cu{cuda_major}")
+
+print(json.dumps({"pkgs": pkgs, "accelerators": accelerators}))
+EOF
+)"
+
 test_pkgs=(
   pytest-timeout
   pytest-xdist
   pytest-run-parallel
-  "cython==3.2.*,!=3.2.6"
-  "cutensor-cu${TEST_CUDA_MAJOR}"
 )
-if [[ "${HOST_PLATFORM}" == linux* ]]; then
-  test_pkgs+=("nvidia-nccl-cu${TEST_CUDA_MAJOR}")
-fi
+while IFS= read -r pkg; do
+  [[ -n "${pkg}" ]] && test_pkgs+=("${pkg}")
+done < <(python -c 'import json, sys; print("\n".join(json.loads(sys.argv[1])["pkgs"]))' "${resolved_json}")
 
-case "${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}" in
-  12.0)
-    test_pkgs+=(
-      "numpy==2.0.*"
-      "scipy==1.14.*"
-      "optuna==3.*"
-      "ml_dtypes==0.5.*"
-      "cuda-bindings==12.9.*"
-      "cuda-core[minimal-sysctk12]"
-      "nvmath-python==1.1.0"
-    )
-    ;;
-  12.9)
-    test_pkgs+=(
-      "numpy==2.3.*"
-      "scipy==1.17.*"
-      "optuna==4.*"
-      "ml_dtypes==0.7.*"
-      "nvidia-cusparselt-cu12==0.8.1.*"
-    )
-    ;;
-  13.0)
-    test_pkgs+=(
-      "numpy==2.4.*"
-      "scipy==1.16.*"
-      "optuna==4.*"
-      "ml_dtypes==0.7.*"
-      "cuda-bindings==13.0.*"
-      "cuda-core[minimal-sysctk13]"
-      "nvmath-python==1.1.0"
-      "nvidia-cusparselt-cu13==0.9.1.*"
-    )
-    ;;
-  13.5)
-    test_pkgs+=(
-      "numpy==2.5.*"
-      "scipy==1.18.*"
-      "optuna==5.*"
-      "ml_dtypes==0.7.*"
-      "cuda-bindings==13.5.*"
-      "cuda-core[minimal-sysctk13]"
-      "nvidia-cusparselt-cu13==0.10.0.*"
-    )
-    ;;
-  *)
-    test_pkgs+=("ml_dtypes")
-    ;;
-esac
+CUPY_ACCELERATORS="$(python -c 'import json, sys; print(json.loads(sys.argv[1])["accelerators"])' "${resolved_json}")"
+export CUPY_ACCELERATORS
+
+echo "Resolved test packages: ${test_pkgs[*]}"
+echo "Resolved CUPY_ACCELERATORS=${CUPY_ACCELERATORS}"
 
 if [[ "${LOCAL_CTK}" == "1" ]]; then
   python -m pip install -v "${pip_wheel}[all,test]" "${test_pkgs[@]}"
 else
   ctk_extras="cudart,nvrtc,nvcc,cublas,cufft,cusolver,cusparse,curand,nvjitlink"
-  ctk_pins=("cuda-toolkit[${ctk_extras}]==${CUDA_VER}")
-  python -m pip install -v "${pip_wheel}[all,test,ctk]" "${ctk_pins[@]}" "${test_pkgs[@]}"
+  python -m pip install -v "${pip_wheel}[all,test,ctk]" "cuda-toolkit[${ctk_extras}]==${CUDA_VER}" "${test_pkgs[@]}"
 fi
 
-export CUPY_ACCELERATORS="cutensor,cub,nvmath"
 export CUPY_DUMP_CUDA_SOURCE_ON_ERROR="1"
 export CUPY_NVRTC_USE_PCH="1"
 export CUPY_TEST_GPU_LIMIT="${GPU_COUNT:-1}"
