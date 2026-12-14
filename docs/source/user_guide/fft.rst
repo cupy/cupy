@@ -98,7 +98,7 @@ FFT plan cache
 
 However, there are occasions when users may *not* want to manage the FFT plans by themselves. Moreover, plans could also be reused internally in CuPy's routines, to which user-managed plans would not be applicable. Therefore, starting CuPy v8 we provide a built-in plan cache, enabled by default. The plan cache is done on a *per device, per thread* basis, and can be retrieved by the :func:`~cupy.fft.config.get_plan_cache` API.
 
-Plans are also cached per CUDA stream, so transforms on different streams don't share a working area. More streams mean more cached plans, under the same cache limits.
+Plans are also cached per CUDA stream, so transforms on different streams don't share a working area. When possible, reuse the same streams so their plans are reused too. If you use many streams, check that the cache limits are large enough to hold all their plans.
 
 With the ``nvmath`` backend (on by default on CUDA-Python builds, see :envvar:`CUPY_ACCELERATORS`), the cache holds `nvmath-python <https://docs.nvidia.com/cuda/nvmath-python/>`_ plans, as in the example below, plus cuFFT plans for calls that use CuPy's native path.
 

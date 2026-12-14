@@ -134,29 +134,34 @@ class TestPlanCacheStreams:
         assert cache.get_curr_size() == 2
         assert all(node.plan is not plans[1] for _, node in cache)
 
-    def test_concurrent_transforms(self, name, value_type):
-        # Large shapes with a prime length (C2R output 2 * 4097) make a race
-        # more likely if plans were shared across streams.
+    def test_concurrent_transforms(self, name, value_type, use_nvmath):
+        # Large shapes whose length has large prime factors (4097 = 17 * 241)
+        # make a race more likely if plans were shared across streams.
         shape = (1024, 4098 if value_type == 'C2R' else 4097)
+        # No scaling in either direction, so nvmath needs no callback, which
+        # cuFFT may not support at this size.
+        norm = 'forward' if name.startswith('i') else 'backward'
         dtype = numpy.float32 if value_type == 'R2C' else numpy.complex64
         arrays = [testing.shaped_random(
             shape, numpy, dtype, scale=1, seed=i)
             for i in range(2)]
-        references = [getattr(numpy.fft, name)(a) for a in arrays]
+        references = [getattr(numpy.fft, name)(a, norm=norm) for a in arrays]
         inputs = [cupy.asarray(a) for a in arrays]
         cupy.cuda.get_current_stream().synchronize()
         streams = [cupy.cuda.Stream(non_blocking=True) for _ in range(2)]
         fft = getattr(cupy.fft, name)
+        cache = config.get_plan_cache()
         # Warm up both plans before issuing concurrent transforms.
         for stream, a in zip(streams, inputs):
             with stream:
-                fft(a)
+                fft(a, norm=norm)
+                assert (next(iter(cache))[0][0] == 'nvmath') == use_nvmath
             stream.synchronize()
         outputs = []
         for _ in range(5):
             for stream, a, ref in zip(streams, inputs, references):
                 with stream:
-                    outputs.append((fft(a), ref))
+                    outputs.append((fft(a, norm=norm), ref))
         for stream in streams:
             stream.synchronize()
         for output, ref in outputs:
