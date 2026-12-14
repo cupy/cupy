@@ -183,7 +183,8 @@ jobs:
           "${TEST_SCRIPT}"
 
       - name: Trim CuPy kernel cache
-        if: ${{ !cancelled() }}
+        if: ${{ always() && steps.kernel-cache.outcome == 'success' }}
+        continue-on-error: true
         env:
           CUPY_CACHE_DIR: ${{ runner.temp }}\cupy_kernel_cache
         run: |
@@ -198,7 +199,7 @@ jobs:
           fi
 
       - name: Save CuPy kernel cache
-        if: ${{ !cancelled() && steps.kernel-cache.outputs.cache-hit != 'true' }}
+        if: ${{ always() && steps.kernel-cache.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
         continue-on-error: true
         with:
