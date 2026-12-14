@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 
-# A utility script to install the correct packages and run the tests.
+# Install the built CuPy wheel and its runtime/test dependencies, then run
+# the unit test suite (matching the per-PR PFN CI mini lanes).
 
 set -euo pipefail
 
-echo "Installing numba-cuda-mlir wheel"
-wheels=("${NUMBA_CUDA_MLIR_CUDA_ARTIFACTS_DIR}"/*.whl)
+echo "Installing CuPy wheel"
+wheels=("${CUPY_WHEEL_ARTIFACTS_DIR}"/*.whl)
 if [[ ${#wheels[@]} -ne 1 || ! -e "${wheels[0]}" ]]; then
-  echo "Expected exactly one numba-cuda-mlir wheel in ${NUMBA_CUDA_MLIR_CUDA_ARTIFACTS_DIR}, found ${#wheels[@]}"
+  echo "Expected exactly one CuPy wheel in ${CUPY_WHEEL_ARTIFACTS_DIR}, found ${#wheels[@]}"
   printf '%s\n' "${wheels[@]}"
   exit 1
 fi
@@ -17,54 +18,124 @@ if command -v cygpath >/dev/null 2>&1; then
   pip_wheel="$(cygpath -w "${wheel}")"
 fi
 
-coverage_packages=()
-pytest_args=(-v --tb=short --ignore=tests/benchmarks --ignore=tests/test_symbol_isolation.py -n auto --dist loadscope)
-if [[ "${NUMBA_CUDA_MLIR_COVERAGE:-0}" == "1" ]]; then
-  coverage_packages=(pytest-cov coverage)
-  pytest_args+=(--cov=numba-cuda-mlir --cov=cuda --cov-report=term-missing)
+# Per-CUDA-minor package pins matching .pfnci/matrix.yaml's @push / mini lanes.
+# Minimum cuda-bindings and nvmath-python are pinned on the lowest supported
+# minor of each major (12.0, 13.0) to match FlexCI's floor coverage.
+test_pkgs=(
+  pytest-timeout
+  pytest-xdist
+  pytest-run-parallel
+  "cython==3.2.*,!=3.2.6"
+  "cutensor-cu${TEST_CUDA_MAJOR}"
+)
+if [[ "${HOST_PLATFORM}" == linux* ]]; then
+  test_pkgs+=("nvidia-nccl-cu${TEST_CUDA_MAJOR}")
 fi
 
-CUDA_BINDINGS_SPEC="cuda-bindings==${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}.*"
-if [[ "${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}" == "12.2" ]]; then
-  CUDA_BINDINGS_SPEC="cuda-bindings>=12.9.1,<13.0.0"
-fi
+case "${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}" in
+  12.0)
+    test_pkgs+=(
+      "numpy==2.0.*"
+      "scipy==1.14.*"
+      "optuna==3.*"
+      "ml_dtypes==0.5.*"
+      "cuda-bindings==12.9.*"
+      "cuda-core[minimal-sysctk12]"
+      "nvmath-python==1.1.0"
+    )
+    ;;
+  12.9)
+    test_pkgs+=(
+      "numpy==2.3.*"
+      "scipy==1.17.*"
+      "optuna==4.*"
+      "ml_dtypes==0.7.*"
+      "nvidia-cusparselt-cu12==0.8.1.*"
+    )
+    ;;
+  13.0)
+    test_pkgs+=(
+      "numpy==2.4.*"
+      "scipy==1.16.*"
+      "optuna==4.*"
+      "ml_dtypes==0.7.*"
+      "cuda-bindings==13.0.*"
+      "cuda-core[minimal-sysctk13]"
+      "nvmath-python==1.1.0"
+      "nvidia-cusparselt-cu13==0.9.1.*"
+    )
+    ;;
+  13.5)
+    test_pkgs+=(
+      "numpy==2.5.*"
+      "scipy==1.18.*"
+      "optuna==5.*"
+      "ml_dtypes==0.7.*"
+      "cuda-bindings==13.5.*"
+      "cuda-core[minimal-sysctk13]"
+      "nvidia-cusparselt-cu13==0.10.0.*"
+    )
+    ;;
+  *)
+    test_pkgs+=("ml_dtypes")
+    ;;
+esac
 
-CUDA_TOOLKIT_SPEC="cuda-toolkit[cccl,cudart]==${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}.*"
-
-# For CUDA 13, also pin cuda-toolkit when using a local CTK, and pin nvJitLink
-# in both modes. Otherwise the test-cu13 group's "cuda-toolkit[cccl]==13.*" and
-# cuda-toolkit's nvidia-nvjitlink lower bound float to the newest release,
-# whose embedded ptxas emits cubins the matrix CTK's cuobjdump cannot parse.
-# CUDA 12 is left alone: its 12.2 wheels have no aarch64 builds, so an exact
-# pin cannot resolve for the arm64 local-CTK entry.
-CUDA_PINS=()
-LOCAL_CTK_PINS=()
-if [[ "${TEST_CUDA_MAJOR}" == 13 ]]; then
-  CUDA_PINS=("nvidia-nvjitlink==${TEST_CUDA_MAJOR}.${TEST_CUDA_MINOR}.*")
-  LOCAL_CTK_PINS=("${CUDA_TOOLKIT_SPEC}")
-fi
-
-if [[ "${LOCAL_CTK}" == 1 ]]; then
-  pip install "${pip_wheel}" --group "test-cu${TEST_CUDA_MAJOR}" \
-    "${CUDA_BINDINGS_SPEC}" "cuda-core[cu${TEST_CUDA_MAJOR}]" \
-    "${LOCAL_CTK_PINS[@]}" "${CUDA_PINS[@]}" \
-    "${coverage_packages[@]}"
+if [[ "${LOCAL_CTK}" == "1" ]]; then
+  python -m pip install -v "${pip_wheel}[all,test]" "${test_pkgs[@]}"
 else
-  pip install "${pip_wheel}[cu${TEST_CUDA_MAJOR}]" --group "test-cu${TEST_CUDA_MAJOR}" \
-    "${CUDA_BINDINGS_SPEC}" "cuda-core[cu${TEST_CUDA_MAJOR}]" \
-    "${CUDA_TOOLKIT_SPEC}" "${CUDA_PINS[@]}" \
-    "${coverage_packages[@]}"
+  ctk_extras="cudart,nvrtc,nvcc,cublas,cufft,cusolver,cusparse,curand,nvjitlink"
+  ctk_pins=("cuda-toolkit[${ctk_extras}]==${CUDA_VER}")
+  python -m pip install -v "${pip_wheel}[all,test,ctk]" "${ctk_pins[@]}" "${test_pkgs[@]}"
 fi
 
-echo "Running numba-cuda-mlir tests"
-export NUMBA_CUDA_MLIR_ICE_FULL_TB=1
-${SANITIZER_CMD} pytest "${pytest_args[@]}"
+export CUPY_ACCELERATORS="cutensor,cub,nvmath"
+export CUPY_DUMP_CUDA_SOURCE_ON_ERROR="1"
+export CUPY_NVRTC_USE_PCH="1"
+export CUPY_TEST_GPU_LIMIT="${GPU_COUNT:-1}"
+export CUPY_TEST_FULL_COMBINATION="${CUPY_TEST_FULL_COMBINATION:-0}"
 
-if [[ "${NUMBA_CUDA_MLIR_COVERAGE:-0}" == "1" ]]; then
-  echo "Generating markdown coverage report"
-  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-    python -m coverage report --format markdown >> "${GITHUB_STEP_SUMMARY}"
-  else
-    python -m coverage report --format markdown
-  fi
+# Build-vs-runtime CUDA minor check fails when testing a wheel built against a
+# newer minor (e.g., 12.9/13.5 wheel on 12.0/13.0 runtime), matching FlexCI.
+pytest_opts=(
+  -rfEX
+  --timeout 300
+  --maxfail 500
+  --showlocals
+  --durations 10
+  -m "not slow and not multi_gpu"
+  --deselect "tests/install_tests/test_cupy_builder/test_features.py::test_CUDA_cuda"
+)
+
+if [[ "${PY_VER}" == *t ]]; then
+  export OMP_NUM_THREADS=1
+  export CUPY_TEST_RANDOM_SUBSAMPLE=1
+  pytest_opts+=(--parallel-threads=2)
+fi
+
+if [[ -n "${CUPY_CI_PYTEST_EXTRA_OPTS:-}" ]]; then
+  read -r -a extra_pytest_opts <<< "${CUPY_CI_PYTEST_EXTRA_OPTS}"
+  pytest_opts+=("${extra_pytest_opts[@]}")
+fi
+
+echo "CuPy Configuration:"
+pushd tests
+python -c 'import cupy; print(cupy); cupy.show_config(_full=True)'
+
+echo "Running CuPy tests"
+test_retval=0
+python -m pytest "${pytest_opts[@]}" . || test_retval=$?
+popd
+
+if [[ ${test_retval} -ne 0 ]]; then
+  echo "Result: FAIL (${test_retval})"
+  exit "${test_retval}"
+fi
+
+# Validate that importing cupy does not import cupyx (matches unittest.sh).
+if [[ "${HOST_PLATFORM}" == linux* ]]; then
+  ! python -Ximporttime -c "import cupy" 2>&1 | grep -q cupyx || {
+    echo "Found forbidden import 'cupyx'"
+    exit 1
+  }
 fi

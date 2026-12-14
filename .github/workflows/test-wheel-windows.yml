@@ -9,6 +9,14 @@ on:
       host-platform:
         type: string
         required: true
+      ref:
+        description: "Git ref to check out (defaults to github.sha)"
+        type: string
+        default: ""
+      artifact-suffix:
+        description: "Suffix keying the wheel artifact name (defaults to github.sha)"
+        type: string
+        default: ""
       test-script:
         type: string
         default: "run-tests"
@@ -23,14 +31,20 @@ defaults:
 jobs:
   compute-matrix:
     runs-on: ubuntu-latest
+    if: ${{ github.repository_owner == 'NVIDIA-dev' }}
     env:
       BUILD_TYPE: ${{ inputs.build-type }}
-      ARCH: ${{ (inputs.host-platform == 'win-64' && 'amd64') }}
+      ARCH: ${{ (inputs.host-platform == 'win-64' && 'amd64') ||
+                (inputs.host-platform == 'win-arm64' && 'arm64') }}
     outputs:
       MATRIX: ${{ steps.compute-matrix.outputs.MATRIX }}
     steps:
       - name: Checkout ${{ github.event.repository.name }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
+          sparse-checkout: ci
 
       - name: Validate Test Type
         run: |
@@ -60,11 +74,17 @@ jobs:
       max-parallel: 5
       matrix: ${{ fromJSON(needs.compute-matrix.outputs.MATRIX) }}
     runs-on: "windows-${{ matrix.ARCH }}-gpu-${{ matrix.GPU }}-${{ matrix.DRIVER }}-${{ matrix.GPU_COUNT }}"
-    timeout-minutes: 30
-    if: ${{ github.repository_owner == 'nvidia' && !cancelled() }}
+    timeout-minutes: 330
+    if: ${{ github.repository_owner == 'NVIDIA-dev' && !cancelled() }}
     steps:
+      - name: Enable Git symlinks (Windows, must precede checkout)
+        run: git config --global core.symlinks true
+
       - name: Checkout ${{ github.event.repository.name }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
 
       - name: Setup proxy cache
         uses: nv-gha-runners/setup-proxy-cache@main
@@ -72,13 +92,12 @@ jobs:
         with:
           enable-apt: true
 
-      - name: Update driver
+      - name: Configure driver mode
         shell: pwsh
         env:
           DRIVER_MODE: ${{ matrix.DRIVER_MODE }}
-          GPU_TYPE: ${{ matrix.GPU }}
         run: |
-          ci/tools/install_gpu_driver.ps1
+          ci/tools/configure_driver_mode.ps1
 
       - name: Ensure GPU is working
         shell: pwsh
@@ -93,6 +112,16 @@ jobs:
           }
           Write-Output "Driver mode verified: ${{ matrix.DRIVER_MODE }}"
 
+      - name: Verify LongPathsEnabled
+        shell: pwsh
+        run: |
+          $val = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled').LongPathsEnabled
+          echo "LongPathsEnabled = $val"
+          if ($val -ne 1) {
+            echo "::error::LongPathsEnabled is not set to 1"
+            exit 1
+          }
+
       - name: Set environment variables
         env:
           CUDA_VER: ${{ matrix.CUDA_VER }}
@@ -100,16 +129,17 @@ jobs:
           LOCAL_CTK: ${{ matrix.LOCAL_CTK }}
           PY_VER: ${{ matrix.PY_VER }}
           SHA: ${{ github.sha }}
+          ARTIFACT_SUFFIX: ${{ inputs.artifact-suffix }}
         run: ./ci/tools/env-vars test
 
-      - name: Download numba-cuda-mlir build artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      - name: Download CuPy wheel artifact
+        uses: ./.github/actions/download-artifact-retry
         with:
-          name: ${{ env.NUMBA_CUDA_MLIR_CUDA_ARTIFACT_NAME }}
+          name: ${{ env.CUPY_WHEEL_ARTIFACT_NAME }}
           path: dist
 
-      - name: Display structure of downloaded numba-cuda-mlir artifacts
-        run: ls -lahR "$NUMBA_CUDA_MLIR_CUDA_ARTIFACTS_DIR"
+      - name: Display structure of downloaded CuPy artifacts
+        run: ls -lahR "${CUPY_WHEEL_ARTIFACTS_DIR}"
 
       - name: Set up Python ${{ matrix.PY_VER }}
         uses: ./.github/actions/setup-hardened-python
@@ -123,21 +153,53 @@ jobs:
         with:
           host-platform: ${{ inputs.host-platform }}
           cuda-version: ${{ matrix.CUDA_VER }}
-          cuda-components: "cuda_nvcc,cuda_cudart,cuda_crt,libnvvm,cuda_nvrtc,cuda_cccl,libnvjitlink,cuda_cuobjdump"
+          cuda-components: "cuda_nvcc,cuda_cudart,cuda_crt,libnvvm,cuda_nvrtc,cuda_cccl,libnvjitlink,libcublas,libcufft,libcurand,libcusparse,libcusolver"
 
-      - name: Run numba-cuda-mlir tests
+      - name: Restore CuPy kernel cache
+        id: kernel-cache
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
+        with:
+          path: ${{ runner.temp }}\cupy_kernel_cache
+          key: cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-py${{ matrix.PY_VER }}-${{ github.sha }}
+          restore-keys: |
+            cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-py${{ matrix.PY_VER }}-
+
+      - name: Run CuPy tests
         env:
           CUDA_VER: ${{ matrix.CUDA_VER }}
+          HOST_PLATFORM: ${{ inputs.host-platform }}
           LOCAL_CTK: ${{ matrix.LOCAL_CTK }}
+          PY_VER: ${{ matrix.PY_VER }}
+          GPU_COUNT: ${{ matrix.GPU_COUNT }}
           TEST_SCRIPT: ${{ inputs.test-script }}
+          CUPY_CACHE_DIR: ${{ runner.temp }}\cupy_kernel_cache
         run: |
-          if [[ "${LOCAL_CTK}" != 1 ]]; then
-            export NUMBA_CUDA_MLIR_TEST_WHEEL_ONLY=1
-            export NUMBA_CUDA_MLIR_CUDA_TEST_WHEEL_ONLY=1
-            export NUMBA_CUDA_TEST_WHEEL_ONLY=1
-          fi
+          mkdir -p "$(cygpath -u "${CUPY_CACHE_DIR}")"
           case "${TEST_SCRIPT}" in
-            run-tests|run-coverage-tests) ;;
+            run-tests) ;;
             *) echo "Unsupported test script: ${TEST_SCRIPT}"; exit 1 ;;
           esac
           "${TEST_SCRIPT}"
+
+      - name: Trim CuPy kernel cache
+        if: ${{ !cancelled() }}
+        env:
+          CUPY_CACHE_DIR: ${{ runner.temp }}\cupy_kernel_cache
+        run: |
+          cache_dir_posix="$(cygpath -u "${CUPY_CACHE_DIR}")"
+          if [[ -d "${cache_dir_posix}" ]]; then
+            find "${cache_dir_posix}" -type f \( \
+              -name "libcufft_static_*.a" -or \
+              -name "cupy_callback_*.dll" \
+            \) -delete
+            # Cap per-job kernel cache so the 8-job matrix stays within the 10 GiB repo cache budget.
+            python .pfnci/trim_cupy_kernel_cache.py --max-size $((1024*1024*1024)) --rm
+          fi
+
+      - name: Save CuPy kernel cache
+        if: ${{ !cancelled() && steps.kernel-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}\cupy_kernel_cache
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
