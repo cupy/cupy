@@ -78,8 +78,10 @@ class _UfuncRoutine:
 
         params_code = ', '.join(['{} &{}_'.format(t, s) for t, _, s in params])
         typedef = ['typedef {} {}_type;'.format(t, s) for _, t, s in params]
-        read = ['{} {} = ({}) {}_;'.format(t, s, t, s) for _, t, s in params]
-        write = ['{}_ = {};'.format(s, s) for _, _, s in out_params]
+        read = ['{} {} = cupy::cast<{}>({}_);'.format(t, s, t, s)
+                for _, t, s in params]
+        write = ['{}_ = cupy::cast<{}>({});'.format(s, raw_t, s)
+                 for raw_t, _, s in out_params]
 
         return _codeblock.CodeBlock(
             '__device__ void {}({})'.format(self.name, params_code),
@@ -293,7 +295,7 @@ __device__ void ${name}(
         ptrdiff_t i = _i + (tid & (block_stride - 1));
         for (ptrdiff_t j = i + _j; j < in_ind.size(); j += j_stride) {
             in_ind.set(j);
-            s = ${op_name}(s, static_cast<_type_reduce>(in_arr[in_ind.get()]));
+            s = ${op_name}(s, cupy::cast<_type_reduce>(in_arr[in_ind.get()]));
         }
         sdata[tid] = s;
         __syncthreads();

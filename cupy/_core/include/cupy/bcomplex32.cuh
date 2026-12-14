@@ -4,6 +4,5 @@
 #include "cupy/bfloat16.cuh"
 #include "cupy/narrow_complex.cuh"
 
-// A complex number made up of two `bfloat16` values, matching
-// `ml_dtypes.bcomplex32`.  See narrow_complex.cuh for the implementation.
-typedef cupy::narrow_complex<bfloat16> bcomplex32;
+// Native CCCL complex representation, matching ml_dtypes.bcomplex32.
+using bcomplex32 = cuda::std::complex<__nv_bfloat16>;

@@ -135,10 +135,13 @@ def test_device_component_type(dtype):
         [0, 0x8000], [1, 0x8001], [0x3c00, 0xbc00],
         [0x7c00, 0xfc00], [0x7f80, 0xff80], [0x7fff, 0xffff],
     ], dtype=numpy.uint16)
-    component = COMPONENT[dtype].name
+    component = 'half' if dtype == C32 else '__nv_bfloat16'
+    wrapper = COMPONENT[dtype].name
     kernel = cupy.ElementwiseKernel(
         f'{dtype.name} x', 'uint16 re, uint16 im',
         f'''
+        static_assert(cuda::std::is_same<{dtype.name},
+            cuda::std::complex<{component}>>::value, "native complex type");
         static_assert(cuda::std::is_same<decltype(x.real()),
                                         {component}>::value, "real type");
         static_assert(cuda::std::is_same<decltype(x.imag()),
@@ -147,8 +150,8 @@ def test_device_component_type(dtype):
                                         {component}>::value, "free real type");
         static_assert(cuda::std::is_same<decltype(imag(x)),
                                         {component}>::value, "free imag type");
-        re = real(x).to_bits();
-        im = imag(x).to_bits();
+        re = cupy::cast<{wrapper}>(real(x)).to_bits();
+        im = cupy::cast<{wrapper}>(imag(x)).to_bits();
         ''', 'test_narrow_complex_component_type')
     re, im = kernel(cupy.asarray(bits.reshape(-1).view(dtype)))
     testing.assert_array_equal(re, bits[:, 0])
@@ -586,7 +589,7 @@ def test_comparison_subnormals(dtype, op):
     numpy.float64, numpy.complex64, numpy.complex128,
 ])
 @pytest.mark.parametrize('op', ['==', '!='])
-def test_comparison_mixed(dtype, other_dtype, op):
+def test_cast_mixed_comparison(dtype, other_dtype, op):
     values = numpy.array([0, 1, -1, 1j, numpy.nan], dtype=numpy.complex64)
     other = numpy.array([0, 1, -1, 2], dtype=other_dtype)
     if numpy.dtype(other_dtype).kind in 'fc':
@@ -596,7 +599,9 @@ def test_comparison_mixed(dtype, other_dtype, op):
     b = cupy.asarray(other)[None, :]
     kernel = cupy.ElementwiseKernel(
         'A x, B y', 'bool forward, bool reverse',
-        f'forward = x {op} y; reverse = y {op} x;',
+        f'''auto a = cupy::cast<complex<double>>(x);
+        auto b = cupy::cast<complex<double>>(y);
+        forward = a {op} b; reverse = b {op} a;''',
         'test_narrow_complex_comparison_mixed')
     forward, reverse = kernel(a, b)
     expected = values[:, None].astype(numpy.complex128) == other[None, :]

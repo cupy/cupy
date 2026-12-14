@@ -18,6 +18,11 @@
 
 #include <cuda_fp16.h>
 
+// Require numeric half arithmetic, rather than legacy storage-only semantics.
+static_assert(cupy::type_traits::is_same<
+                  decltype(half() + half()), half>::value,
+              "CuPy requires numeric CUDA half operators");
+
 #endif
 
 

@@ -839,7 +839,7 @@ else:
 
 _sum_auto_dtype = create_reduction_func(
     'cupy_sum', _sumprod_types,
-    ('in0', 'a + b', 'out0 = type_out0_raw(a)', None), 0,
+    ('in0', 'a + b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 0,
     compute_opkind='PLUS')
 
 
@@ -850,14 +850,15 @@ _sum_keep_dtype = create_reduction_func(
      ('e->e', (None, None, None, 'float')),
      *bf16_loop(code=(None, None, None, 'float')),
      'f->f', 'd->d', *_narrow_complex_sumprod_types, 'F->F', 'D->D'),
-    ('in0', 'a + b', 'out0 = type_out0_raw(a)', None), 0,
+    ('in0', 'a + b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 0,
     compute_opkind='PLUS')
 
 
 _nansum_auto_dtype = create_reduction_func(
     'cupy_nansum', _sumprod_types,
     ('(in0 == in0) ? in0 : type_in0_raw(0)',
-     'a + b', 'out0 = type_out0_raw(a)', None), 0, compute_opkind='PLUS')
+     'a + b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 0,
+    compute_opkind='PLUS')
 
 
 _nansum_keep_dtype = create_reduction_func(
@@ -868,7 +869,8 @@ _nansum_keep_dtype = create_reduction_func(
      *bf16_loop(code=(None, None, None, 'float')),
      'f->f', 'd->d', *_narrow_complex_sumprod_types, 'F->F', 'D->D'),
     ('(in0 == in0) ? in0 : type_in0_raw(0)',
-     'a + b', 'out0 = type_out0_raw(a)', None), 0, compute_opkind='PLUS')
+     'a + b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 0,
+    compute_opkind='PLUS')
 
 
 _nansum_complex_dtype = create_reduction_func(
@@ -880,12 +882,13 @@ _nansum_complex_dtype = create_reduction_func(
                  (in0.imag() == in0.imag())
                      ? in0.imag() : decltype(in0.imag())(0))
     ''',
-     'a + b', 'out0 = type_out0_raw(a)', None), 0, compute_opkind='PLUS')
+     'a + b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 0,
+    compute_opkind='PLUS')
 
 
 _prod_auto_dtype = create_reduction_func(
     'cupy_prod', _sumprod_types,
-    ('in0', 'a * b', 'out0 = type_out0_raw(a)', None), 1,
+    ('in0', 'a * b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 1,
     compute_opkind='MULTIPLIES')
 
 
@@ -896,14 +899,15 @@ _prod_keep_dtype = create_reduction_func(
      ('e->e', (None, None, None, 'float')),
      *bf16_loop(code=(None, None, None, 'float')),
      'f->f', 'd->d', *_narrow_complex_sumprod_types, 'F->F', 'D->D'),
-    ('in0', 'a * b', 'out0 = type_out0_raw(a)', None), 1,
+    ('in0', 'a * b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 1,
     compute_opkind='MULTIPLIES')
 
 
 _nanprod_auto_dtype = create_reduction_func(
     'cupy_nanprod', _sumprod_types,
     ('(in0 == in0) ? in0 : type_in0_raw(1)',
-     'a * b', 'out0 = type_out0_raw(a)', None), 1, compute_opkind='MULTIPLIES')
+     'a * b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 1,
+    compute_opkind='MULTIPLIES')
 
 
 _nanprod_keep_dtype = create_reduction_func(
@@ -914,7 +918,8 @@ _nanprod_keep_dtype = create_reduction_func(
      *bf16_loop(code=(None, None, None, 'float')),
      'f->f', 'd->d', *_narrow_complex_sumprod_types, 'F->F', 'D->D'),
     ('(in0 == in0) ? in0 : type_in0_raw(1)',
-     'a * b', 'out0 = type_out0_raw(a)', None), 1, compute_opkind='MULTIPLIES')
+     'a * b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 1,
+    compute_opkind='MULTIPLIES')
 
 
 _nanprod_complex_dtype = create_reduction_func(
@@ -926,7 +931,8 @@ _nanprod_complex_dtype = create_reduction_func(
                  (in0.imag() == in0.imag())
                      ? in0.imag() : decltype(in0.imag())(1))
     ''',
-     'a * b', 'out0 = type_out0_raw(a)', None), 1, compute_opkind='MULTIPLIES')
+     'a * b', 'out0 = cupy::cast<type_out0_raw>(a)', None), 1,
+    compute_opkind='MULTIPLIES')
 
 cdef create_arithmetic(
         name, op, boolop, doc, cutensor_op=None, scatter_op=None):
@@ -963,8 +969,8 @@ _conjugate = create_ufunc(
     'cupy_conjugate',
     ('b->b', 'B->B', 'h->h', 'H->H', 'i->i', 'I->I', 'l->l', 'L->L', 'q->q',
      'Q->Q', 'e->e', *bf16_loop(), 'f->f', 'd->d',
-     *c32_loop(code='out0 = conj(in0)'),
-     *bc32_loop(code='out0 = conj(in0)'),
+     *c32_loop(code='out0 = cupy::conj(in0)'),
+     *bc32_loop(code='out0 = cupy::conj(in0)'),
      ('F->F', 'out0 = conj(in0)'),
      ('D->D', 'out0 = conj(in0)')),
     'out0 = in0',
@@ -995,8 +1001,12 @@ _angle = create_ufunc(
 _angle_deg = create_ufunc(
     'cupy_angle_deg',
     ('?->d', 'e->e', *bf16_loop(), 'f->f', 'd->d',
-     *c32_loop(1, 'e', 'out0 = arg(in0) * (180.0 / M_PI)'),
-     *bc32_loop(1, (BF16,), 'out0 = arg(in0) * (180.0 / M_PI)'),
+     *c32_loop(1, 'e',
+               'out0 = arg(cupy::cast<cuda::std::complex<float>>(in0)) '
+               '* (180.0 / M_PI)'),
+     *bc32_loop(1, (BF16,),
+                'out0 = arg(cupy::cast<cuda::std::complex<float>>(in0)) '
+                '* (180.0 / M_PI)'),
      ('F->f', 'out0 = arg(in0) * (180.0 / M_PI)'),
      ('D->d', 'out0 = arg(in0) * (180.0 / M_PI)')),
     '''

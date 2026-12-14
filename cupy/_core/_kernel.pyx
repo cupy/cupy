@@ -1472,8 +1472,9 @@ cdef class ElementwiseKernel:
 cdef str fix_cast_expr(src_type, dst_type, str expr):
     cdef char src_kind = get_kind(src_type)
     cdef char dst_kind = get_kind(dst_type)
+    cdef str dst_name = _scalar.get_typename(dst_type, set())
     if src_kind == dst_kind:
-        return expr
+        return f'cupy::cast<{dst_name}>({expr})'
     if src_kind == 'b':
         # HIP has an issue with bool conversions detailed below
         if runtime._is_hip_environment:
@@ -1484,8 +1485,8 @@ cdef str fix_cast_expr(src_type, dst_type, str expr):
         if dst_kind == 'b':
             return f'({expr}) != {_scalar.get_typename(src_type)}()'
         else:  # dst_kind in 'iuf' (int, uint, float)
-            return f'({expr}).real()'
-    return expr
+            return f'cupy::cast<{dst_name}>(({expr}).real())'
+    return f'cupy::cast<{dst_name}>({expr})'
 
 
 cdef function.Function _get_ufunc_kernel(

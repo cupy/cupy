@@ -232,6 +232,13 @@ if (abs_val == 0) {
   out0 = out0_type(in0.real() / abs_val, in0.imag() / abs_val);
 }
 '''
+# Widen the magnitude and division so large components cannot overflow.
+_narrow_complex_sign = '''
+auto value = cupy::cast<complex<float>>(in0);
+auto magnitude = abs(value);
+out0 = magnitude == 0 ? out0_type(0)
+                      : cupy::cast<out0_type>(value / magnitude);
+'''
 _float_sign = '''
 if (in0 < 0 || in0 > 0) {
   out0 = copysign(static_cast<in0_type>(1), in0);
@@ -248,7 +255,8 @@ sign = _core.create_ufunc(
      ('l->l', _signed_sign), ('L->L', _unsigned_sign),
      ('q->q', _signed_sign), ('Q->Q', _unsigned_sign),
      'e->e', *bf16_loop(), 'f->f', 'd->d',
-     *c32_loop(code=_complex_sign), *bc32_loop(code=_complex_sign),
+     *c32_loop(code=_narrow_complex_sign),
+     *bc32_loop(code=_narrow_complex_sign),
      ('F->F', _complex_sign), ('D->D', _complex_sign)),
     _float_sign,
     doc='''Elementwise sign function.
@@ -503,25 +511,26 @@ def _get_interp_kernel(is_complex):
     code = r'''
         U x_idx = idx[i] - 1;
 
-        if ( _isnan<V>(x[i]) ) { y = x[i]; }
-        else if (x_idx < 0) { y = left[0]; }
+        if ( _isnan<V>(x[i]) ) { y = cupy::cast<Z>(x[i]); }
+        else if (x_idx < 0) { y = cupy::cast<Z>(left[0]); }
         else if (x[i] == fx[len - 1]) {
             // searchsorted cannot handle both of the boundary points,
             // so we must detect and correct ourselves...
-            y = fy[len - 1];
+            y = cupy::cast<Z>(fy[len - 1]);
         }
-        else if (x_idx >= len - 1) { y = right[0]; }
-        else if (x[i] == fx[x_idx]) { y = fy[x_idx]; }
+        else if (x_idx >= len - 1) { y = cupy::cast<Z>(right[0]); }
+        else if (x[i] == fx[x_idx]) { y = cupy::cast<Z>(fy[x_idx]); }
         else {
-            const Z slope = ((value_t)fy[x_idx+1] - (value_t)fy[x_idx]) / \
+            const Z slope = (cupy::cast<value_t>(fy[x_idx+1]) -
+                             cupy::cast<value_t>(fy[x_idx])) /
                             ((real_t)fx[x_idx+1] - (real_t)fx[x_idx]);
             Z out = slope * ((real_t)x[i] - (real_t)fx[x_idx]) \
-                    + (value_t)fy[x_idx];
+                    + cupy::cast<value_t>(fy[x_idx]);
             if (_isnan<Z>(out)) {
                 out = slope * ((real_t)x[i] - (real_t)fx[x_idx+1]) \
-                      + (value_t)fy[x_idx+1];
+                      + cupy::cast<value_t>(fy[x_idx+1]);
                 if (_isnan<Z>(out) && (fy[x_idx] == fy[x_idx+1])) {
-                    out = fy[x_idx];
+                    out = cupy::cast<Z>(fy[x_idx]);
                 }
             }
             y = out;

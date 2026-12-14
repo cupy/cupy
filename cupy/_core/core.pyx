@@ -2453,6 +2453,7 @@ cdef cached_object _rocm_include_dir
 cdef list cupy_header_list = [
     'cupy/complex.cuh',
     'cupy/carray.cuh',
+    'cupy/cast.cuh',
     'cupy/atomics.cuh',
     'cupy/math_constants.h',
 ]
