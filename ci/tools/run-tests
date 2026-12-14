@@ -67,8 +67,6 @@ EOF
 )"
 
 test_pkgs=(
-  setuptools
-  wheel
   pytest-timeout
   pytest-xdist
   pytest-run-parallel
