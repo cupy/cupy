@@ -78,13 +78,9 @@ class _ExplicitFreePlan:
 
 @pytest.mark.thread_unsafe(reason='fixture prepares main thread cache')
 @pytest.mark.parametrize('use_nvmath', [False, True])
-@pytest.mark.parametrize('name, shape, value_type', [
-    (name, shape, value_type)
-    for shape, names in (
-        ((16, 127), ('fft', 'ifft', 'rfft', 'irfft')),
-        ((17, 31), ('fftn', 'ifftn', 'rfftn', 'irfftn')),
-    )
-    for name, value_type in zip(names, ('C2C', 'C2C', 'R2C', 'C2R'))
+@pytest.mark.parametrize('name, value_type', [
+    ('fft', 'C2C'), ('ifft', 'C2C'), ('rfft', 'R2C'), ('irfft', 'C2R'),
+    ('fftn', 'C2C'), ('ifftn', 'C2C'), ('rfftn', 'R2C'), ('irfftn', 'C2R'),
 ])
 class TestPlanCacheStreams:
 
@@ -97,10 +93,10 @@ class TestPlanCacheStreams:
         with _fresh_plan_cache(2, use_nvmath):
             yield
 
-    def test_stream_plan_reuse(self, name, shape, value_type, use_nvmath):
+    def test_stream_plan_reuse(self, name, value_type, use_nvmath):
         cache = config.get_plan_cache()
         dtype = cupy.float32 if value_type == 'R2C' else cupy.complex64
-        a = testing.shaped_random(shape, cupy, dtype)
+        a = testing.shaped_random((16, 127), cupy, dtype)
         cupy.cuda.get_current_stream().synchronize()
         axes = None if name.endswith('n') else -1
         fft = getattr(cupy.fft, name)
@@ -138,7 +134,10 @@ class TestPlanCacheStreams:
         assert cache.get_curr_size() == 2
         assert all(node.plan is not plans[1] for _, node in cache)
 
-    def test_concurrent_transforms(self, name, shape, value_type):
+    def test_concurrent_transforms(self, name, value_type):
+        # Large shapes with a prime length (C2R output 2 * 4097) make a race
+        # more likely if plans were shared across streams.
+        shape = (1024, 4098 if value_type == 'C2R' else 4097)
         dtype = numpy.float32 if value_type == 'R2C' else numpy.complex64
         arrays = [testing.shaped_random(
             shape, numpy, dtype, scale=1, seed=i)
@@ -161,7 +160,9 @@ class TestPlanCacheStreams:
         for stream in streams:
             stream.synchronize()
         for output, ref in outputs:
-            testing.assert_allclose(output, ref, rtol=1e-5, atol=1e-5)
+            # float32 error grows with size, so scale atol by the output.
+            testing.assert_allclose(
+                output, ref, rtol=1e-3, atol=1e-3 * numpy.abs(ref).max())
 
 
 class TestPlanCache(unittest.TestCase):
