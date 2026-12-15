@@ -62,8 +62,7 @@ def _legacy_callback_toolchain_skip_reason():
         ]
         try:
             proc = subprocess.run(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, check=False,
+                cmd, capture_output=True, text=True, check=False,
             )
         except OSError as e:
             return f'failed to invoke nvcc: {e}'
