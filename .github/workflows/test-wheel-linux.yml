@@ -1,0 +1,263 @@
+name: "CI: Test wheels"
+
+on:
+  workflow_call:
+    inputs:
+      build-type:
+        type: string
+        required: true
+      host-platform:
+        type: string
+        required: true
+      ref:
+        description: "Git ref to check out (defaults to github.sha)"
+        type: string
+        default: ""
+      artifact-suffix:
+        description: "Suffix keying the wheel artifact name (defaults to github.sha)"
+        type: string
+        default: ""
+      test-script:
+        type: string
+        default: "run-tests"
+      test-dependencies:
+        type: string
+        default: "jq wget"
+      test-dependent-exes:
+        type: string
+        default: "jq wget"
+      matrix_filter:
+        type: string
+        default: "."
+      extra-cuda-components:
+        type: string
+        default: ""
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -xeuo pipefail {0}
+
+jobs:
+  compute-matrix:
+    runs-on: ubuntu-latest
+    if: ${{ github.repository_owner == 'NVIDIA-dev' }}
+    env:
+      BUILD_TYPE: ${{ inputs.build-type }}
+      ARCH: ${{ (inputs.host-platform == 'linux-64' && 'amd64') ||
+                (inputs.host-platform == 'linux-aarch64' && 'arm64') }}
+    outputs:
+      MATRIX: ${{ steps.compute-matrix.outputs.MATRIX }}
+    steps:
+      - name: Checkout ${{ github.event.repository.name }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
+          sparse-checkout: ci
+
+      - name: Validate Test Type
+        run: |
+          if [[ "$BUILD_TYPE" != "pull-request" ]] && [[ "$BUILD_TYPE" != "nightly" ]] && [[ "$BUILD_TYPE" != "branch" ]]; then
+              echo "Invalid build type! Must be one of 'nightly', 'pull-request', or 'branch'."
+              exit 1
+          fi
+
+      - name: Compute Python Test Matrix
+        id: compute-matrix
+        run: |
+          MATRIX_TYPE="${BUILD_TYPE}"
+          if [[ "${MATRIX_TYPE}" == "branch" ]]; then
+            MATRIX_TYPE="nightly"
+          fi
+
+          TEST_MATRIX=$(yq -o json ".linux[\"${MATRIX_TYPE}\"] | map(select(.ARCH == \"${ARCH}\"))" ci/test-matrix.yml)
+          MATRIX=$(echo "$TEST_MATRIX" | jq -c '${{ inputs.matrix_filter }} | if (. | length) > 0 then {include: .} else "Error: Empty matrix\n" | halt_error(1) end')
+
+          echo "MATRIX=${MATRIX}" | tee --append "${GITHUB_OUTPUT}"
+
+  test:
+    name: py${{ matrix.PY_VER }}, ${{ matrix.CUDA_VER }}, ${{ (matrix.LOCAL_CTK == '1' && 'local') || 'wheels' }}, ${{ matrix.GPU }}${{ matrix.GPU_COUNT != '1' && format('(x{0})', matrix.GPU_COUNT) || '' }}${{ matrix.FLAVOR && format(', {0}', matrix.FLAVOR) || '' }}
+    needs: compute-matrix
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.compute-matrix.outputs.MATRIX) }}
+    runs-on: "${{ matrix.FLAVOR || 'linux' }}-${{ matrix.ARCH }}-gpu-${{ matrix.GPU }}-${{ matrix.DRIVER }}-${{ matrix.GPU_COUNT }}"
+    timeout-minutes: 330
+    if: ${{ github.repository_owner == 'NVIDIA-dev' && !cancelled() }}
+    # Self-hosted GPU runners require a container.
+    container:
+      options: -u root --security-opt seccomp=unconfined --shm-size 16g
+      image: ubuntu:24.04
+      env:
+        NVIDIA_VISIBLE_DEVICES: ${{ env.NVIDIA_VISIBLE_DEVICES }}
+        PIP_CACHE_DIR: "/tmp/pip-cache"
+    steps:
+      - name: Ensure GPU is working
+        run: nvidia-smi
+
+      # Header-cache builder tests scan the checkout's vendored headers.
+      # Git is needed to fetch submodules instead of downloading an archive.
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y git
+
+      - name: Checkout ${{ github.event.repository.name }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
+          submodules: false
+
+      - name: Checkout submodules
+        run: |
+          # checkout's safe.directory setting uses a temporary HOME.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule sync --recursive
+          git submodule update --init --force --depth=1 --filter=blob:none --recursive
+
+      - name: Setup proxy cache
+        uses: nv-gha-runners/setup-proxy-cache@main
+        continue-on-error: true
+        with:
+          enable-apt: true
+
+      - name: Install dependencies
+        uses: ./.github/actions/install_unix_deps
+        continue-on-error: false
+        with:
+          dependencies: ${{ inputs.test-dependencies }}
+          dependent_exes: ${{ inputs.test-dependent-exes }}
+
+      - name: Update container CA certificates
+        run: |
+          apt-get update
+          apt-get install --only-upgrade -y ca-certificates
+
+      - name: Set environment variables
+        env:
+          CUDA_VER: ${{ matrix.CUDA_VER }}
+          HOST_PLATFORM: ${{ inputs.host-platform }}
+          LOCAL_CTK: ${{ matrix.LOCAL_CTK }}
+          PY_VER: ${{ matrix.PY_VER }}
+          SHA: ${{ github.sha }}
+          ARTIFACT_SUFFIX: ${{ inputs.artifact-suffix }}
+        run: ./ci/tools/env-vars test
+
+      - name: Download CuPy wheel artifact
+        uses: ./.github/actions/download-artifact-retry
+        with:
+          name: ${{ env.CUPY_WHEEL_ARTIFACT_NAME }}
+          path: ${{ env.CUPY_WHEEL_ARTIFACTS_DIR }}
+
+      - name: Display structure of downloaded CuPy artifacts
+        run: |
+          pwd
+          ls -lahR "${CUPY_WHEEL_ARTIFACTS_DIR}"
+
+      - name: Set up Python ${{ matrix.PY_VER }}
+        uses: ./.github/actions/setup-hardened-python
+        with:
+          python-version: ${{ matrix.PY_VER }}
+          venv: ${{ runner.temp }}/venv
+
+      - name: Set up mini CTK
+        if: ${{ matrix.LOCAL_CTK == '1' }}
+        uses: ./.github/actions/fetch_ctk
+        continue-on-error: false
+        with:
+          host-platform: ${{ inputs.host-platform }}
+          cuda-version: ${{ matrix.CUDA_VER }}
+          cuda-components: "cuda_nvcc,cuda_cudart,cuda_crt,libnvvm,cuda_nvrtc,cuda_cccl,libnvjitlink,libcublas,libcufft,libcurand,libcusparse,libcusolver"
+
+      - name: Set up extra CTK components
+        if: ${{ inputs.extra-cuda-components != '' }}
+        uses: ./.github/actions/fetch_ctk
+        continue-on-error: false
+        with:
+          host-platform: ${{ inputs.host-platform }}
+          cuda-version: ${{ matrix.CUDA_VER }}
+          cuda-components: ${{ inputs.extra-cuda-components }}
+
+      - name: Restore CuPy kernel cache
+        id: kernel-cache
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
+        with:
+          path: ${{ runner.temp }}/cupy_kernel_cache
+          key: cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ env.TEST_CUDA_MAJOR }}.${{ env.TEST_CUDA_MINOR }}-${{ github.run_id }}-${{ github.run_attempt }}-py${{ matrix.PY_VER }}
+          restore-keys: |
+            cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ env.TEST_CUDA_MAJOR }}.${{ env.TEST_CUDA_MINOR }}-
+
+      - name: Record pre-test kernel cache state
+        id: kernel-cache-before
+        env:
+          CUPY_CACHE_DIR: ${{ runner.temp }}/cupy_kernel_cache
+        run: |
+          mkdir -p "${CUPY_CACHE_DIR}"
+          digest="$(find "${CUPY_CACHE_DIR}" -maxdepth 1 -type f | LC_ALL=C sort | sha256sum | awk '{print $1}')"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run CuPy tests
+        env:
+          NUMPY_VER: ${{ matrix.NUMPY_VER }}
+          CUDA_VER: ${{ matrix.CUDA_VER }}
+          HOST_PLATFORM: ${{ inputs.host-platform }}
+          LOCAL_CTK: ${{ matrix.LOCAL_CTK }}
+          PY_VER: ${{ matrix.PY_VER }}
+          GPU_COUNT: ${{ matrix.GPU_COUNT }}
+          TEST_SCRIPT: ${{ inputs.test-script }}
+          CUPY_CACHE_DIR: ${{ runner.temp }}/cupy_kernel_cache
+        run: |
+          mkdir -p "${CUPY_CACHE_DIR}"
+          case "${TEST_SCRIPT}" in
+            run-tests) ;;
+            *) echo "Unsupported test script: ${TEST_SCRIPT}"; exit 1 ;;
+          esac
+          # Run in its own process group so Trim can reap it on cancel.
+          setsid bash -c 'echo $$ > "$1"; shift; exec "$@"' _ \
+            "${RUNNER_TEMP}/run_tests.pgid" "${TEST_SCRIPT}"
+          rm -f "${RUNNER_TEMP}/run_tests.pgid"
+
+      - name: Trim CuPy kernel cache
+        id: kernel-cache-trim
+        if: ${{ always() && steps.kernel-cache.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          CUPY_CACHE_DIR: ${{ runner.temp }}/cupy_kernel_cache
+          BEFORE_DIGEST: ${{ steps.kernel-cache-before.outputs.digest || '' }}
+        run: |
+          # Container cancellation kills host `docker exec` without stopping
+          # the in-container pytest process; reap its process group before tar.
+          if [[ -s "${RUNNER_TEMP}/run_tests.pgid" ]]; then
+            pgid="$(cat "${RUNNER_TEMP}/run_tests.pgid")"
+            kill -9 -- "-${pgid}" 2>/dev/null || true
+            for _ in $(seq 1 50); do
+              kill -0 -- "-${pgid}" 2>/dev/null || break
+              sleep 0.1
+            done
+            rm -f "${RUNNER_TEMP}/run_tests.pgid"
+          fi
+          changed=false
+          if [[ -d "${CUPY_CACHE_DIR}" ]]; then
+            find "${CUPY_CACHE_DIR}" -type f \( \
+              -name "libcufft_static_*.a" -or \
+              -name "cupy_callback_*.so" -or \
+              -name "tmp*" \
+            \) -delete
+            # Match .pfnci/linux/tests/actions/cleanup.sh's 3 GiB per-lane cap.
+            python .pfnci/trim_cupy_kernel_cache.py --max-size $((3*1024*1024*1024)) --rm
+            after_digest="$(find "${CUPY_CACHE_DIR}" -maxdepth 1 -type f | LC_ALL=C sort | sha256sum | awk '{print $1}')"
+            echo "Kernel cache digest: before=${BEFORE_DIGEST}, after=${after_digest}"
+            if [[ "${after_digest}" != "${BEFORE_DIGEST}" ]]; then
+              changed=true
+            fi
+          fi
+          echo "changed=${changed}" >> "${GITHUB_OUTPUT}"
+
+      - name: Save CuPy kernel cache
+        if: ${{ always() && steps.kernel-cache.outcome == 'success' && steps.kernel-cache-trim.outputs.changed == 'true' }}
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/cupy_kernel_cache
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}

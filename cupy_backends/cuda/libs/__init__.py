@@ -28,10 +28,16 @@ _submodules_runtime_link = (
 def __getattr__(name):
     if not _runtime.is_hip and name in _submodules:
         try:
-            pathfinder_name = name
             if name == 'cusparselt':
-                pathfinder_name = 'cusparseLt'
-            _pathfinder.load_nvidia_dynamic_lib(pathfinder_name)
+                pathfinder_names = ('cusparseLt',)
+            elif name == 'cutensor':
+                # cutensor's extension links against both libcutensorMg and
+                # libcutensor, which cuda-pathfinder exposes separately.
+                pathfinder_names = ('cutensorMg', 'cutensor')
+            else:
+                pathfinder_names = (name,)
+            for pathfinder_name in pathfinder_names:
+                _pathfinder.load_nvidia_dynamic_lib(pathfinder_name)
         except _pathfinder.DynamicLibNotFoundError as e:
             if _os.environ.get('CUPY_CI') is None:
                 raise ImportError(str(e)) from e

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+
+# Install the built CuPy wheel and its runtime/test dependencies (resolved
+# dynamically from .pfnci/{schema,matrix}.yaml), then run the unit test suite.
+
+set -euo pipefail
+
+echo "Installing CuPy wheel"
+wheels=("${CUPY_WHEEL_ARTIFACTS_DIR}"/*.whl)
+if [[ ${#wheels[@]} -ne 1 || ! -e "${wheels[0]}" ]]; then
+  echo "Expected exactly one CuPy wheel in ${CUPY_WHEEL_ARTIFACTS_DIR}, found ${#wheels[@]}"
+  printf '%s\n' "${wheels[@]}"
+  exit 1
+fi
+wheel="${wheels[0]}"
+pip_wheel="${wheel}"
+if command -v cygpath >/dev/null 2>&1; then
+  pip_wheel="$(cygpath -w "${wheel}")"
+fi
+
+# Resolve per-CUDA-minor package pins and CUPY_ACCELERATORS from .pfnci/
+# so there is one source of truth shared with PFN CI.
+python -m pip install -q PyYAML
+resolved_json="$(python - "${TEST_CUDA_MAJOR}" "${TEST_CUDA_MINOR}" "${HOST_PLATFORM}" <<'EOF'
+import json
+import os
+import sys
+import yaml
+
+sys.path.insert(0, ".pfnci")
+import generate  # noqa: E402
+
+cuda_major, cuda_minor, host_platform = sys.argv[1], sys.argv[2], sys.argv[3]
+target = f"cuda{cuda_major}{cuda_minor}"
+
+with open(".pfnci/schema.yaml", encoding="utf-8") as f:
+    schema = yaml.safe_load(f)
+with open(".pfnci/matrix.yaml", encoding="utf-8") as f:
+    matrixes = [generate.Matrix(r) for r in yaml.safe_load(f)]
+generate.expand_inherited_matrixes(matrixes)
+
+match = next(
+    (m for m in matrixes if not m._extern and m.system == "linux" and m.target == target),
+    None,
+)
+
+pkgs = []
+accelerators = "cutensor,cub,nvmath"
+if match is not None:
+    pkgs.extend(generate.LinuxGenerator(schema, match)._python_packages())
+    if match.cutensor is not None:
+        spec = schema["cutensor"][match.cutensor]["spec"]
+        pkgs.append(f"cutensor-cu{cuda_major}=={spec}")
+    if match.nccl is not None and host_platform.startswith("linux"):
+        spec = schema["nccl"][match.nccl]["spec"]
+        pkgs.append(f"nvidia-nccl-cu{cuda_major}=={spec}")
+    if match.cusparselt is not None:
+        spec = schema["cusparselt"][match.cusparselt]["spec"]
+        pkgs.append(f"nvidia-cusparselt-cu{cuda_major}=={spec}")
+    env = match.env()
+    if "CUPY_ACCELERATORS" in env:
+        accelerators = env["CUPY_ACCELERATORS"]
+else:
+    pkgs.extend(["ml_dtypes", f"cutensor-cu{cuda_major}"])
+    if host_platform.startswith("linux"):
+        pkgs.append(f"nvidia-nccl-cu{cuda_major}")
+
+if numpy_version := os.environ.get("NUMPY_VER"):
+    pkgs = [p for p in pkgs if not p.startswith("numpy")]
+    pkgs.append(f'numpy{schema["numpy"][numpy_version]["spec"]}')
+
+print(json.dumps({"pkgs": pkgs, "accelerators": accelerators}))
+EOF
+)"
+
+test_pkgs=(
+  pytest-timeout
+  pytest-xdist
+  pytest-run-parallel
+)
+while IFS= read -r pkg; do
+  [[ -n "${pkg}" ]] && test_pkgs+=("${pkg}")
+done < <(python -c 'import json, sys; print("\n".join(json.loads(sys.argv[1])["pkgs"]))' "${resolved_json}")
+
+CUPY_ACCELERATORS="$(python -c 'import json, sys; print(json.loads(sys.argv[1])["accelerators"])' "${resolved_json}")"
+export CUPY_ACCELERATORS
+
+echo "Resolved test packages: ${test_pkgs[*]}"
+echo "Resolved CUPY_ACCELERATORS=${CUPY_ACCELERATORS}"
+
+if [[ "${LOCAL_CTK}" == "1" ]]; then
+  python -m pip install -v "${pip_wheel}[all,test]" "${test_pkgs[@]}"
+else
+  ctk_extras="cudart,nvrtc,nvcc,cublas,cufft,cusolver,cusparse,curand,nvjitlink"
+  python -m pip install -v "${pip_wheel}[all,test,ctk]" "cuda-toolkit[${ctk_extras}]==${CUDA_VER}" "${test_pkgs[@]}"
+fi
+
+export CUPY_DUMP_CUDA_SOURCE_ON_ERROR="1"
+export CUPY_NVRTC_USE_PCH="1"
+export CUPY_TEST_GPU_LIMIT="${GPU_COUNT:-1}"
+export CUPY_TEST_FULL_COMBINATION="${CUPY_TEST_FULL_COMBINATION:-0}"
+
+# Build-vs-runtime CUDA minor check fails when testing a wheel built against a
+# newer minor (e.g., 12.9/13.5 wheel on 12.0/13.0 runtime), matching FlexCI.
+pytest_opts=(
+  -rfEX
+  --timeout 600
+  --maxfail 500
+  --showlocals
+  --durations 10
+  -m "not slow and not multi_gpu"
+  --deselect "tests/install_tests/test_cupy_builder/test_features.py::test_CUDA_cuda"
+)
+
+if [[ "${PY_VER}" == *t ]]; then
+  export OMP_NUM_THREADS=1
+  export CUPY_TEST_RANDOM_SUBSAMPLE=1
+  pytest_opts+=(--parallel-threads=2)
+fi
+
+if [[ -n "${CUPY_CI_PYTEST_EXTRA_OPTS:-}" ]]; then
+  read -r -a extra_pytest_opts <<< "${CUPY_CI_PYTEST_EXTRA_OPTS}"
+  pytest_opts+=("${extra_pytest_opts[@]}")
+fi
+
+echo "CuPy Configuration:"
+pushd tests
+python -c 'import cupy; print(cupy); cupy.show_config(_full=True)'
+
+echo "Running CuPy tests"
+test_retval=0
+python -m pytest "${pytest_opts[@]}" . || test_retval=$?
+popd
+
+if [[ ${test_retval} -ne 0 ]]; then
+  echo "Result: FAIL (${test_retval})"
+  exit "${test_retval}"
+fi
+
+# Validate that importing cupy does not import cupyx (matches unittest.sh).
+if [[ "${HOST_PLATFORM}" == linux* ]]; then
+  ! python -Ximporttime -c "import cupy" 2>&1 | grep -q cupyx || {
+    echo "Found forbidden import 'cupyx'"
+    exit 1
+  }
+fi
