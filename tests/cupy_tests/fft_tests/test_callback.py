@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
+import subprocess
 import string
 import sys
+import sysconfig
 import tempfile
 from unittest import mock
 
@@ -30,6 +33,50 @@ def cuda_version():
 cb_ver_for_test = ('legacy', 'jit')
 
 
+@functools.cache
+def _legacy_callback_toolchain_skip_reason():
+    nvcc_str = cupy.cuda.get_nvcc_path()
+    if nvcc_str is None:
+        return 'nvcc is not found'
+    cxx = sysconfig.get_config_var('CXX') or os.environ.get('CXX')
+    if not cxx:
+        return 'C++ host compiler is not configured'
+    ccbin = cxx.split()[0]
+    nvcc = nvcc_str.split(' ')
+    for i, flag in enumerate(nvcc):
+        if flag in ('-ccbin', '--compiler-bindir') and i + 1 < len(nvcc):
+            nvcc[i + 1] = ccbin
+            break
+    else:
+        nvcc += ['-ccbin', ccbin]
+    arch = get_compute_capability()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        src = os.path.join(tmpdir, 'probe.cu')
+        out = os.path.join(tmpdir, 'probe.so')
+        with open(src, 'w', encoding='utf-8') as f:
+            f.write('__global__ void _cupy_probe() {}\n')
+        cmd = nvcc + [
+            '-shared', f'-arch=sm_{arch}', '-Xcompiler', '-fPIC', src,
+            '-Xlinker', '-Bsymbolic', '-lcufft_static', '-lculibos',
+            '-lpthread', '-o', out,
+        ]
+        try:
+            proc = subprocess.run(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, check=False,
+            )
+        except OSError as e:
+            return f'failed to invoke nvcc: {e}'
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).strip().splitlines()
+            detail = err[-1] if err else f'exit code {proc.returncode}'
+            return (
+                'nvcc cannot compile/link cuFFT legacy callback '
+                f'({detail})'
+            )
+    return None
+
+
 def check_should_skip_legacy_test():
     if not sys.platform.startswith('linux'):
         pytest.skip('legacy callbacks are only supported on Linux')
@@ -44,6 +91,9 @@ def check_should_skip_legacy_test():
     if cufft.getVersion() == 11303 and get_compute_capability() == '120':
         pytest.skip('cuFFT legacy callbacks in CUDA 12.8.0 do not support '
                     'cc 12.0')
+    reason = _legacy_callback_toolchain_skip_reason()
+    if reason is not None:
+        pytest.skip(reason)
 
 
 def check_should_skip_jit_test():
