@@ -77,6 +77,60 @@ jobs:
     timeout-minutes: 330
     if: ${{ github.repository_owner == 'NVIDIA-dev' && !cancelled() }}
     steps:
+      # Windows ARM64 GPU runners do not pre-install Git for Windows; fetch a
+      # checksum-verified PortableGit before any bash or checkout step.
+      - name: Set up Git for Windows ARM64
+        if: ${{ inputs.host-platform == 'win-arm64' }}
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          GIT_VERSION: '2.55.0.3'
+        run: |
+          if (-not $env:RUNNER_TOOL_CACHE) {
+            throw "RUNNER_TOOL_CACHE is not set."
+          }
+
+          $gitRoot = Join-Path $env:RUNNER_TOOL_CACHE "PortableGit\$env:GIT_VERSION\arm64"
+          $git = Join-Path $gitRoot "cmd\git.exe"
+          # `shell: bash` steps need Git's bash on PATH; otherwise bash resolves
+          # to the WSL launcher in System32.
+          $bash = Join-Path $gitRoot "bin\bash.exe"
+          $complete = "$gitRoot.complete"
+          if (-not ((Test-Path $git) -and (Test-Path $bash) -and (Test-Path $complete))) {
+            $archive = Join-Path $env:RUNNER_TEMP "PortableGit-$env:GIT_VERSION-arm64.7z.exe"
+            $archiveUrl = "https://github.com/git-for-windows/git/releases/download/v2.55.0.windows.3/PortableGit-2.55.0.3-arm64.7z.exe"
+            $expectedHash = "3bf26b94d9399b16a890776e468334f501742861576cbcdea2d9134643c374bd"
+
+            Invoke-WebRequest -UseBasicParsing -Uri $archiveUrl -OutFile $archive
+            $actualHash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+              throw "PortableGit checksum mismatch: expected $expectedHash, got $actualHash."
+            }
+
+            if (Test-Path $gitRoot) {
+              Remove-Item -Recurse -Force $gitRoot
+            }
+            New-Item -ItemType Directory -Force -Path $gitRoot | Out-Null
+            # PortableGit is a 7-Zip self-extractor; -y suppresses its prompts.
+            $process = Start-Process -FilePath $archive -ArgumentList @("-y", "-o`"$gitRoot`"") -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+              throw "PortableGit extraction exited with code $($process.ExitCode)."
+            }
+
+            foreach ($required in @($git, $bash)) {
+              if (-not (Test-Path $required)) {
+                throw "Not found after extracting PortableGit: $required"
+              }
+            }
+            New-Item -ItemType File -Force -Path $complete | Out-Null
+          }
+
+          & $git version --build-options
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bash --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @((Split-Path $git), (Split-Path $bash)) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Enable Git symlinks (Windows, must precede checkout)
         run: git config --global core.symlinks true
 
@@ -98,7 +152,12 @@ jobs:
         with:
           enable-apt: true
 
+      - name: Prepare GB300 runtime prerequisites
+        if: ${{ inputs.host-platform == 'win-arm64' && matrix.GPU == 'gb300' }}
+        uses: ./.github/actions/setup-woa-gb300
+
       - name: Configure driver mode
+        if: ${{ inputs.host-platform != 'win-arm64' }}
         shell: pwsh
         env:
           DRIVER_MODE: ${{ matrix.DRIVER_MODE }}

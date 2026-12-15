@@ -48,22 +48,28 @@ pkgs = []
 accelerators = "cutensor,cub,nvmath"
 if match is not None:
     pkgs.extend(generate.LinuxGenerator(schema, match)._python_packages())
-    if match.cutensor is not None:
+    # No cuTENSOR or cuSPARSELt wheels exist for win-arm64 yet.
+    if match.cutensor is not None and host_platform != "win-arm64":
         spec = schema["cutensor"][match.cutensor]["spec"]
         pkgs.append(f"cutensor-cu{cuda_major}=={spec}")
     if match.nccl is not None and host_platform.startswith("linux"):
         spec = schema["nccl"][match.nccl]["spec"]
         pkgs.append(f"nvidia-nccl-cu{cuda_major}=={spec}")
-    if match.cusparselt is not None:
+    if match.cusparselt is not None and host_platform != "win-arm64":
         spec = schema["cusparselt"][match.cusparselt]["spec"]
         pkgs.append(f"nvidia-cusparselt-cu{cuda_major}=={spec}")
     env = match.env()
     if "CUPY_ACCELERATORS" in env:
         accelerators = env["CUPY_ACCELERATORS"]
 else:
-    pkgs.extend(["ml_dtypes", f"cutensor-cu{cuda_major}"])
+    pkgs.append("ml_dtypes")
+    if host_platform != "win-arm64":
+        pkgs.append(f"cutensor-cu{cuda_major}")
     if host_platform.startswith("linux"):
         pkgs.append(f"nvidia-nccl-cu{cuda_major}")
+
+if host_platform == "win-arm64":
+    accelerators = ",".join(a for a in accelerators.split(",") if a != "cutensor")
 
 if numpy_version := os.environ.get("NUMPY_VER"):
     pkgs = [p for p in pkgs if not p.startswith("numpy")]

@@ -4,7 +4,6 @@ description: Prepare the ARM64 runtime and test prerequisites on a GB300 VM afte
 runs:
   using: composite
   steps:
-    # See https://gitlab-master.nvidia.com/jcichra/projects/-/blob/main/2026/woa/WOA-RUNNER-GUIDE.md
     - name: Wait for the GB300 GPU
       shell: pwsh
       run: |
@@ -60,10 +59,3 @@ runs:
         Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
         git config --global core.symlinks true
         if ($LASTEXITCODE -ne 0) { throw "Failed to enable Git symlinks" }
-        # The sample requires OpenGL 2.0; MCDM only exposes Windows' OpenGL 1.1.
-        # The runbook and installed-wheel jobs invoke pytest from different directories.
-        $deselect = @(
-          '--deselect=tests/example_tests/test_samples.py::test_sample[cuda_core/glInteropMipmapLod]'
-          '--deselect=cuda_core/tests/example_tests/test_samples.py::test_sample[cuda_core/glInteropMipmapLod]'
-        ) -join ' '
-        "PYTEST_ADDOPTS=$env:PYTEST_ADDOPTS $deselect" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

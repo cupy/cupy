@@ -296,6 +296,21 @@ jobs:
       ref: ${{ needs.guard.outputs.ref }}
       artifact-suffix: ${{ needs.guard.outputs.artifact_suffix }}
 
+  test-linux-aarch64:
+    needs:
+      - guard
+      - build-linux-aarch64
+    if: github.repository_owner == 'NVIDIA-dev' && needs.guard.outputs.mode == 'test'
+    permissions:
+      contents: read
+    name: Test linux-aarch64
+    uses: ./.github/workflows/test-wheel-linux.yml
+    with:
+      build-type: pull-request
+      host-platform: linux-aarch64
+      ref: ${{ needs.guard.outputs.ref }}
+      artifact-suffix: ${{ needs.guard.outputs.artifact_suffix }}
+
   test-win-64:
     needs:
       - guard
@@ -308,6 +323,24 @@ jobs:
     with:
       build-type: pull-request
       host-platform: win-64
+      ref: ${{ needs.guard.outputs.ref }}
+      artifact-suffix: ${{ needs.guard.outputs.artifact_suffix }}
+
+  test-win-arm64:
+    needs:
+      - guard
+      - build-win-arm64
+    if: |
+      github.repository_owner == 'NVIDIA-dev' &&
+      needs.guard.outputs.mode == 'test' &&
+      startsWith(fromJSON(needs.guard.outputs.cuda_versions)[0], '13.')
+    permissions:
+      contents: read
+    name: Test win-arm64
+    uses: ./.github/workflows/test-wheel-windows.yml
+    with:
+      build-type: pull-request
+      host-platform: win-arm64
       ref: ${{ needs.guard.outputs.ref }}
       artifact-suffix: ${{ needs.guard.outputs.artifact_suffix }}
 
@@ -417,7 +450,9 @@ jobs:
       - build-windows
       - build-win-arm64
       - test-linux-64
+      - test-linux-aarch64
       - test-win-64
+      - test-win-arm64
       - build-sentinel
     steps:
       - name: Exit
@@ -447,13 +482,21 @@ jobs:
               check_result "build-win-arm64" "skipped" "${{ needs.build-win-arm64.result }}"
             fi
             if [[ "${{ github.repository_owner }}" == "NVIDIA-dev" ]]; then
-              check_result "test-linux-64"     "success" "${{ needs.test-linux-64.result }}"
-              check_result "test-win-64"       "success" "${{ needs.test-win-64.result }}"
-              check_result "build-sentinel"    "skipped" "${{ needs.build-sentinel.result }}"
+              check_result "test-linux-64"      "success" "${{ needs.test-linux-64.result }}"
+              check_result "test-linux-aarch64" "success" "${{ needs.test-linux-aarch64.result }}"
+              check_result "test-win-64"        "success" "${{ needs.test-win-64.result }}"
+              if [[ "${{ fromJSON(needs.guard.outputs.cuda_versions)[0] }}" == 13.* ]]; then
+                check_result "test-win-arm64"   "success" "${{ needs.test-win-arm64.result }}"
+              else
+                check_result "test-win-arm64"   "skipped" "${{ needs.test-win-arm64.result }}"
+              fi
+              check_result "build-sentinel"     "skipped" "${{ needs.build-sentinel.result }}"
             else
-              check_result "test-linux-64"     "skipped" "${{ needs.test-linux-64.result }}"
-              check_result "test-win-64"       "skipped" "${{ needs.test-win-64.result }}"
-              check_result "build-sentinel"    "success" "${{ needs.build-sentinel.result }}"
+              check_result "test-linux-64"      "skipped" "${{ needs.test-linux-64.result }}"
+              check_result "test-linux-aarch64" "skipped" "${{ needs.test-linux-aarch64.result }}"
+              check_result "test-win-64"        "skipped" "${{ needs.test-win-64.result }}"
+              check_result "test-win-arm64"     "skipped" "${{ needs.test-win-arm64.result }}"
+              check_result "build-sentinel"     "success" "${{ needs.build-sentinel.result }}"
             fi
             ;;
           doc-only)
@@ -464,7 +507,9 @@ jobs:
             check_result "build-windows"       "skipped" "${{ needs.build-windows.result }}"
             check_result "build-win-arm64"     "skipped" "${{ needs.build-win-arm64.result }}"
             check_result "test-linux-64"       "skipped" "${{ needs.test-linux-64.result }}"
+            check_result "test-linux-aarch64"  "skipped" "${{ needs.test-linux-aarch64.result }}"
             check_result "test-win-64"         "skipped" "${{ needs.test-win-64.result }}"
+            check_result "test-win-arm64"      "skipped" "${{ needs.test-win-arm64.result }}"
             check_result "build-sentinel"      "success" "${{ needs.build-sentinel.result }}"
             ;;
           skip)
@@ -473,7 +518,9 @@ jobs:
             check_result "build-windows"       "skipped" "${{ needs.build-windows.result }}"
             check_result "build-win-arm64"     "skipped" "${{ needs.build-win-arm64.result }}"
             check_result "test-linux-64"       "skipped" "${{ needs.test-linux-64.result }}"
+            check_result "test-linux-aarch64"  "skipped" "${{ needs.test-linux-aarch64.result }}"
             check_result "test-win-64"         "skipped" "${{ needs.test-win-64.result }}"
+            check_result "test-win-arm64"      "skipped" "${{ needs.test-win-arm64.result }}"
             check_result "build-sentinel"      "success" "${{ needs.build-sentinel.result }}"
             ;;
           no-op)
