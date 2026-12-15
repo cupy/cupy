@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import importlib as _importlib
 import os as _os
+import sys as _sys
+import types as _types
+import warnings as _warnings
 
 from cupy_backends.cuda.api import runtime as _runtime
 
@@ -17,20 +20,45 @@ if not _runtime.is_hip:
 # Note: Do NOT add "nvrtc" here. It is run-time linked instead of dynamically
 # linked, so its loading is further deferred (to inside SoftLink).
 _submodules = (
-    'cublas', 'cusolver', 'cusparse', 'curand', 'nccl', 'cutensor',
-    'cusparselt',
+    'cublas', 'cusolver', 'cusparse', 'curand', 'nccl', '_cutensor',
+    '_cusparselt',
 )
 _submodules_runtime_link = (
-    'nvrtc', 'nvtx'
+    'nvrtc', 'nvtx', 'cutensor', 'cusparselt',
 )
+
+
+def _warn_deprecated(message: str) -> None:
+    skip = {
+        'cupy_backends.cuda.libs',
+        'cupy_backends.cuda.libs.cutensor',
+        'cupy_backends.cuda.libs.cusparselt',
+        'cupy.cuda.cutensor',
+        'importlib',
+    }
+    level = 2
+    frame: _types.FrameType | None = _sys._getframe(1)
+    while frame is not None:
+        fname = frame.f_code.co_filename
+        if 'importlib' in fname and '_bootstrap' in fname:
+            frame = frame.f_back
+            continue
+        if frame.f_globals.get('__name__') in skip:
+            level += 1
+            frame = frame.f_back
+            continue
+        break
+    _warnings.warn(message, DeprecationWarning, stacklevel=level)
 
 
 def __getattr__(name):
     if not _runtime.is_hip and name in _submodules:
         try:
             pathfinder_name = name
-            if name == 'cusparselt':
+            if name == '_cusparselt':
                 pathfinder_name = 'cusparseLt'
+            elif name == '_cutensor':
+                pathfinder_name = 'cutensor'
             _pathfinder.load_nvidia_dynamic_lib(pathfinder_name)
         except _pathfinder.DynamicLibNotFoundError as e:
             if _os.environ.get('CUPY_CI') is None:
