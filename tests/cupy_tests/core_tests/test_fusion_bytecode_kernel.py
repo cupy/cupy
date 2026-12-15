@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 import cupy as cp
-from cupy._core._fusion_bytecode import Unsupported, fuse
+from cupy._core._fusion_bytecode import Unsupported
+from cupy._core._fusion_bytecode import FusedFunction as fuse
 
 
 def filter_agg(data):
@@ -74,8 +75,9 @@ def gpu():
 def test_filter_agg(gpu, dtype, size):
     host = np.arange(size, dtype=dtype) - 17
     data = cp.asarray(host)
-    compiled = fuse(filter_agg)
+    compiled = cp.fuse(filter_agg, kernel_name='count_even')
     actual = compiled(data)
+    assert compiled.diagnostics['backend'] == 'scheduled_cuda'
     assert actual.shape == ()
     assert actual.dtype == np.dtype('int64')
     assert int(actual) == np.count_nonzero(host % 2 == 0)
@@ -250,7 +252,7 @@ def test_cooperative_mask_updates(gpu, sigma, iterations):
 
 
 def test_score_bypasses_iterative_scheduler(gpu):
-    from examples.fusion.bytecode_prototype import score
+    from examples.fusion._bytecode_benchmark_cases import score
     from cupy._core._fusion_bytecode_kernel import Executable
 
     data = cp.ones((64, 64), dtype=cp.float32)

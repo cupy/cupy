@@ -131,7 +131,6 @@ _cuda_files = [
     'cupy._core.core',
     'cupy._core.flags',
     'cupy._core.internal',
-    'cupy._core.fusion',
     'cupy._core.new_fusion',
     'cupy._core.numpy_allocator',
     'cupy._core.raw',

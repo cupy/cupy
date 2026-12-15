@@ -3,6 +3,7 @@ import string
 
 from libcpp cimport vector
 
+from cupy._core cimport _accelerator
 from cupy._core cimport _carray
 from cupy._core.core cimport _ndarray_init
 from cupy._core.core cimport compile_with_cache
@@ -17,6 +18,7 @@ from cupy._core import _dtype
 from cupy._core import _scalar
 from cupy import _util
 from cupy._core import _codeblock
+from cupy._core._cub_reduction import _CUB_REDUCE_SIZE_THRESHOLD
 from cupy._core import _fusion_op
 from cupy._core._fusion_variable import _TraceVariable
 from cupy._core._fusion_variable import _TraceScalar
@@ -72,6 +74,7 @@ cdef class FusedKernel:
         readonly str _submodule_code
         readonly str _cuda_body
         readonly dict _cuda_params_memo
+        readonly tuple _mapped_reduction
         readonly list _block_strides
         readonly bint _use_grid_sync
 
@@ -93,6 +96,8 @@ cdef class FusedKernel:
         self._name = name
         self._params = sorted(params, key=lambda x: x.serial_number)
         self._cuda_params_memo = {}
+        self._mapped_reduction = _fusion_op._build_mapped_reduction(
+            name, trace_result)
 
         type_decls = set()
 
@@ -206,17 +211,7 @@ cdef class FusedKernel:
     cdef _execute_stages(self, tuple args, list arrays, list block_strides):
         # Keep original ranks here: reductions use the axes rotated by the
         # tracer, before _reduce_dims collapses contiguous dimensions.
-        cdef _ndarray_base array
-        layouts = []
-        for a in arrays:
-            if isinstance(a, _ndarray_base):
-                array = a
-                layouts.append((array.ndim, array._c_contiguous,
-                                array._index_32_bits))
-            else:
-                layouts.append(None)
-        cuda_params = self._get_cuda_params(
-            ('staged',) + tuple(layouts), arrays)
+        cuda_params = self._get_cuda_params(arrays)
         kernel_args = self._get_inout_args(args, arrays) + block_strides
         preamble = self._get_typedefs(args) + self._submodule_code
         for index, stage in enumerate(self._stages):
@@ -340,11 +335,9 @@ cdef class FusedKernel:
         shared_mem = block_size * 32  # max bytesize of reduce_ctype.
         return block_strides, block_size, shared_mem
 
-    cdef tuple _reduce_dims(self, list ndarray_list):
-        """Reduce number of dimensions of ndarrays and returns the cache key.
-        """
+    cdef void _reduce_dims(self, list ndarray_list):
+        """Collapse contiguous dimensions of the kernel's array arguments."""
         cdef list params = self._params
-        cdef list ndims = []
         cdef _ndarray_base array
         cdef int i
 
@@ -353,11 +346,7 @@ cdef class FusedKernel:
             if param.ndim <= 1:
                 continue
             array = ndarray_list[i]
-            array = array.reduced_view()
-            ndarray_list[i] = array
-            ndims.append(array.ndim)
-
-        return tuple(ndims)
+            ndarray_list[i] = array.reduced_view()
 
     cdef list _get_inout_args(self, tuple args, list ndarray_list):
         """Get the arguments passed to ``kern.linear_launch``.
@@ -379,10 +368,18 @@ cdef class FusedKernel:
 
         return params + indexers
 
-    cdef str _get_cuda_params(self, tuple key, list ndarray_list):
+    cdef str _get_cuda_params(self, list ndarray_list):
         """Get a string of parameters of CUDA main function code.
         """
         cdef int i
+        cdef _ndarray_base array
+        layouts = []
+        for a in ndarray_list:
+            if isinstance(a, _ndarray_base):
+                array = a
+                layouts.append((array.ndim, array._c_contiguous,
+                                array._index_32_bits))
+        key = tuple(layouts)
 
         if key in self._cuda_params_memo:
             return self._cuda_params_memo[key]
@@ -421,9 +418,29 @@ cdef class FusedKernel:
         return f'typedef {index_type} IndexT;\n'
 
     def execute(self, tuple args, list shapes):
+        cdef _ndarray_base source
+        cdef Py_ssize_t axis
+        multiprocessors, cooperative_launch = _get_device_limits()
+        if (self._mapped_reduction is not None
+                and _accelerator.ACCELERATOR_CUB
+                in _accelerator._reduction_accelerators):
+            reducer, input_index, axis = self._mapped_reduction
+            source = args[input_index]
+            if source._shape[axis] >= _CUB_REDUCE_SIZE_THRESHOLD:
+                if source.ndim == 1:
+                    # Inline the map once the full reduction needs staging.
+                    if (source._c_contiguous
+                            and source.size > _default_block_size
+                            * multiprocessors):
+                        return reducer(source, axis=axis)
+                elif ((axis == 1 and source._c_contiguous)
+                      or (axis == 0 and source._f_contiguous)
+                      or not (source._c_contiguous or source._f_contiguous)):
+                    # ReductionKernel uses its stride-aware kernel for views
+                    # that are ineligible for CUB's block reducer.
+                    return reducer(source, axis=axis)
         ndarray_list = self._get_ndarray_list(args, shapes)
         ret = self._get_return_value(ndarray_list)
-        multiprocessors, cooperative_launch = _get_device_limits()
         block_strides, block_size, shared_mem = (
             self._get_kernel_size(ndarray_list))
         if self._should_split_reductions(
@@ -431,9 +448,9 @@ cdef class FusedKernel:
                 multiprocessors, cooperative_launch):
             self._execute_stages(args, ndarray_list, block_strides)
             return ret
-        reduce_key = self._reduce_dims(ndarray_list)
+        self._reduce_dims(ndarray_list)
         inout_args = self._get_inout_args(args, ndarray_list)
-        cuda_params = self._get_cuda_params(reduce_key, ndarray_list)
+        cuda_params = self._get_cuda_params(ndarray_list)
         typedef = self._get_typedefs(args)
         kern = _cuda_compile(
             typedef + self._submodule_code,

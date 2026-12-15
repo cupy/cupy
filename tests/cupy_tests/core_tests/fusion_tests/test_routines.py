@@ -385,7 +385,6 @@ class TestFusionManipulation:
         return lambda cond, x, y: xp.copyto(x, y)
 
     # TODO(imanishi): Support complex dtypes
-    @pytest.mark.xfail(reason='Issue #5848')
     @testing.for_all_dtypes_combination(
         names=('dtype1', 'dtype2'), no_complex=True)
     @fusion_utils.check_fusion(accept_error=(TypeError,))

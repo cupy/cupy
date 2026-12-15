@@ -1,18 +1,15 @@
-"""Experimental bytecode frontend for the existing CuPy fusion engines.
-
-This module is private. It never executes the decorated function. Instead it
-interprets a deliberately small bytecode subset and emits a callable containing
-only registered CuPy operations. See examples/fusion/bytecode_prototype.py.
-"""
+"""Bytecode frontend for CuPy fusion."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import builtins
 import dis
+import functools
 import inspect
 import operator
 import sys
+import threading
 import time
 import types
 from typing import Any
@@ -20,29 +17,27 @@ from typing import Any
 import numpy as np
 
 import cupy as cp
-from cupy._core import fusion, new_fusion, _fusion_thread_local
+from cupy._core import new_fusion
 
 
 class Unsupported(TypeError):
     """An operation cannot be compiled without executing user code."""
 
 
-_PYTHON_DTYPES = {bool: np.uint8, int: np.int64,
-                  float: np.float64, complex: np.complex128}
+class _DevicePredicate(Unsupported):
+    """An array predicate requires device control-flow lowering."""
+
+
+_PYTHON_SCALARS = (bool, int, float, complex)
 _SCALAR_TYPES = frozenset(
     np.dtype(code).type for code in '?bBhHiIlLqQefdFD')
 
 
-def _normalize(value):
-    """Validate the kernel representation and retain weak-scalar origin."""
-    typ = type(value)
-    if typ in _PYTHON_DTYPES:
-        converted = _PYTHON_DTYPES[typ](value)
-        # Existing fusers distinguish weak Python scalars from NumPy scalars.
-        return converted if typ is bool else typ(converted)
-    if typ in _SCALAR_TYPES or typ is cp.ndarray:
-        return value
-    raise Unsupported(f'Unsupported numerical input: {typ.__name__}')
+def _is_python_scalar(value):
+    if isinstance(value, Value):
+        return (value.kind == 'host_scalar'
+                or type(value.sample) in _PYTHON_SCALARS)
+    return type(value) in _PYTHON_SCALARS
 
 
 @dataclass(eq=False)
@@ -92,7 +87,9 @@ class Operation:
 
 
 class Elementwise(Operation):
-    pass
+    def __init__(self, name, implementation, nin=None):
+        super().__init__(name, implementation)
+        self.nin = implementation.nin if nin is None else nin
 
 
 class LiteralSquare(Elementwise):
@@ -119,24 +116,6 @@ class Library(Operation):
         super().__init__(name, implementation, 'library', frozenset(keywords))
 
 
-def _contiguous(array):
-    if type(array) is not cp.ndarray or not array.flags.c_contiguous:
-        raise Unsupported('Indexing and mutation require C-contiguous arrays')
-    return array
-
-
-def _getitem(array, index):
-    return _contiguous(array)[index]
-
-
-def _setitem(array, index, value):
-    _contiguous(array)[index] = value
-
-
-def _inplace(array, value, operation):
-    return operation(_contiguous(array), value)
-
-
 def _literal_square(array):
     # Match ndarray.__pow__(array, 2), including boolean promotion. The
     # metadata branch runs during tracing, so this remains a fused map.
@@ -146,9 +125,9 @@ def _literal_square(array):
 
 
 _LITERAL_SQUARE = LiteralSquare('square', cp.square)
-_GETITEM = Library('getitem', _getitem)
-_SETITEM = Library('setitem', _setitem)
-_INPLACE = {symbol: Library(symbol, lambda a, b, op=op: _inplace(a, b, op))
+_GETITEM = Library('getitem', operator.getitem)
+_SETITEM = Library('setitem', operator.setitem)
+_INPLACE = {symbol: Library(symbol, op)
             for symbol, op in (
                 ('+=', operator.iadd), ('-=', operator.isub),
                 ('*=', operator.imul), ('/=', operator.itruediv))}
@@ -170,6 +149,7 @@ def _elementwise_operations():
 
 
 _OPERATIONS: list[Any] = _elementwise_operations()
+_OPERATIONS += [Elementwise('where', cp.where, 3)]
 _OPERATIONS += [Reduction(name, getattr(cp, name)) for name in (
     'sum', 'prod', 'min', 'max', 'all', 'any')]
 _OPERATIONS += [Allocation(name, getattr(cp, name)) for name in (
@@ -181,6 +161,7 @@ _OPERATIONS += [Library(name, getattr(cp, name), keywords)
                     ('reshape', ('shape', 'order')),
                     ('transpose', ('axes',)),
                     ('ascontiguousarray', ('dtype',)),
+                    ('copyto', ('casting', 'where')),
                     ('mean', ('axis', 'dtype', 'keepdims')),
                     ('std', ('axis', 'dtype', 'ddof', 'keepdims')))]
 _OPERATIONS += [Library('linalg.' + name, getattr(cp.linalg, name), keywords)
@@ -197,6 +178,14 @@ _BINARY = dict(zip(
      'remainder', 'power', 'bitwise_and', 'bitwise_or', 'bitwise_xor',
      'left_shift', 'right_shift')))
 _BINARY['@'] = 'matmul'
+_HOST_BINARY = {
+    symbol: Operation(implementation.__name__, implementation, 'host')
+    for symbol, implementation in zip(
+        ('+', '-', '*', '/', '//', '%', '**', '&', '|', '^', '<<', '>>'),
+        (operator.add, operator.sub, operator.mul, operator.truediv,
+         operator.floordiv, operator.mod, operator.pow, operator.and_,
+         operator.or_, operator.xor, operator.lshift, operator.rshift))
+}
 _COMPARE = {'<': 'less', '<=': 'less_equal', '==': 'equal',
             '!=': 'not_equal', '>': 'greater', '>=': 'greater_equal'}
 _HOST_COMPARE = {'<': operator.lt, '<=': operator.le, '==': operator.eq,
@@ -274,17 +263,19 @@ class Builder:
         self.loop_targets = set()
         self.unrolled = 0
 
-    def fail(self, reason):
+    def fail(self, reason, error=Unsupported):
         loc = self.location
-        raise Unsupported(
+        raise error(
             f'{loc.get("function", "function")}:'
             f'{loc.get("line", "?")} (bytecode '
             f'{loc.get("offset", "?")}): {reason}')
 
     def input(self, source, sample, *, receiver=False):
+        if sample is None:
+            return None
         if type(sample) is cp.ndarray:
             kind = 'array'
-        elif type(sample) in _PYTHON_DTYPES or type(sample) in _SCALAR_TYPES:
+        elif type(sample) in _PYTHON_SCALARS or type(sample) in _SCALAR_TYPES:
             kind = 'bool' if type(sample) in (bool, np.bool_) else 'scalar'
         elif receiver:
             kind = 'object'
@@ -297,9 +288,18 @@ class Builder:
                 not args or not isinstance(args[0], Value)
                 or args[0].kind != 'array')):
             self.fail('Indexing and mutation require an array operand')
-        if op.kind == 'map' and len(args) != op.implementation.nin:
-            self.fail(f'{op.name} requires {op.implementation.nin} inputs; '
-                      'positional output arguments are unsupported')
+        if op.kind == 'map':
+            if len(args) == op.nin + 1 and 'out' not in kwargs:
+                args, kwargs = args[:-1], dict(kwargs, out=args[-1])
+            if len(args) != op.nin:
+                self.fail(f'{op.name} requires {op.nin} inputs')
+            if 'out' in kwargs:
+                out = kwargs['out']
+                if not isinstance(out, Value) or out.kind != 'array':
+                    self.fail('The output argument requires an array')
+                if not isinstance(op.implementation, cp.ufunc):
+                    self.fail(f'Unsupported keyword for {op.name}: out')
+                op = Library(op.name, op.implementation, ('out',))
         if op.kind == 'reduction' and len(args) != 1:
             self.fail('Reduction options must be keywords; '
                       'out= is unsupported')
@@ -319,6 +319,8 @@ class Builder:
                       'an allocation boundary')
         kind = ('array' if op.kind in ('allocation', 'reduction') or any(
             v.kind == 'array' for v in _walk_values(args)) else 'scalar')
+        if op.kind == 'host':
+            kind = 'host_scalar'
         value = Value(f'v{len(self.nodes)}', kind)
         self.nodes.append(Node(op, tuple(args), dict(kwargs), value,
                                self.location.copy()))
@@ -335,7 +337,7 @@ class Builder:
         arrays = [v for v in samples if type(v) in (cp.ndarray, ArraySpec)]
         dtypes = [v.dtype if type(v) in (cp.ndarray, ArraySpec)
                   or type(v) in _SCALAR_TYPES else
-                  np.dtype('uint8') if type(v) is bool else type(v)
+                  np.dtype(bool) if type(v) is bool else type(v)
                   for v in samples]
         if node.operation.kind == 'map':
             ufunc = getattr(np, node.operation.name)
@@ -395,8 +397,10 @@ class Builder:
                         is not None):
                     self.fail('Custom attribute lookup is unsupported')
                 definition = inspect.getattr_static(typ, name, None)
+                if type(definition) is FusedFunction:
+                    return definition.func, obj
                 if type(definition) is types.FunctionType:
-                    return (definition, obj)
+                    return definition, obj
                 if (definition is not None and inspect.getattr_static(
                         type(definition), '__get__', None) is not None):
                     self.fail(f'Descriptor {name!r} is unsupported')
@@ -412,11 +416,10 @@ class Builder:
                     self.fail('Metadata currently requires an input array')
                 return Metadata(f'{obj.source}.{name}',
                                 getattr(obj.sample, name))
-            if name in ('sum', 'prod', 'min', 'max', 'all', 'any'):
-                return Method(obj, name)
             if name == 'T':
                 return self.operation(_BY_NAME['transpose'], (obj,), {})
-            if name in ('reshape', 'transpose'):
+            if name in ('sum', 'prod', 'min', 'max', 'all', 'any', 'mean',
+                        'std', 'reshape', 'transpose'):
                 return Method(obj, name)
             self.fail(f'Unsupported numerical attribute {name!r}')
         if type(obj) is types.ModuleType:
@@ -442,6 +445,9 @@ class Builder:
                       'a bound method')
         op = _BY_ID.get(id(function))
         if op is not None and op.matches(function):
+            return self.operation(op, args, kwargs)
+        if isinstance(function, cp.ufunc) and function.nout == 1:
+            op = Elementwise(function.name.removeprefix('cupy_'), function)
             return self.operation(op, args, kwargs)
         if function is abs:
             return self.operation(_BY_NAME['absolute'], args, kwargs)
@@ -486,8 +492,8 @@ class Builder:
                     plan = compile_kernel(function, samples,
                                           self.analyzer)
                 except Unsupported as error:
-                    raise Unsupported(f'{original}\nCallee lowering: '
-                                      f'{error}') from None
+                    raise type(original)(
+                        f'{original}\nCallee lowering: {error}') from None
                 operation = Library(function.__qualname__, plan.execute)
                 operation.plan = plan
                 self.callees.extend(plan.report['callees'])
@@ -503,6 +509,9 @@ class Builder:
         if isinstance(value, Value):
             if value.kind == 'bool' and value.source is not None:
                 return value.source, bool(value.sample)
+            if value.kind == 'array':
+                self.fail('Device-data predicates require a Python scalar '
+                          'or supported device control flow', _DevicePredicate)
             self.fail('Device-data predicates and non-boolean scalar '
                       'predicates are not supported yet')
         if type(value) in (bool, int, str, type(None)):
@@ -616,6 +625,10 @@ class Builder:
                             and left.kind == 'array':
                         stack.append(self.operation(_INPLACE[symbol],
                                                     (left, right), {}))
+                    elif (symbol in _HOST_BINARY and _is_python_scalar(left)
+                          and _is_python_scalar(right)):
+                        stack.append(self.operation(
+                            _HOST_BINARY[symbol], (left, right), {}))
                     elif symbol in _BINARY:
                         name, operands = _BINARY[symbol], (left, right)
                         if (symbol == '**' and type(right) is int
@@ -706,6 +719,11 @@ class Builder:
                     sample = operator.contains(rval, lval)
                     stack.append(Metadata(f'({lsrc} {symbol} {rsrc})',
                                           not sample if ins.arg else sample))
+                elif name == 'IS_OP':
+                    right, left = stack.pop(), stack.pop()
+                    if left is not None and right is not None:
+                        self.fail('Identity tests require None')
+                    stack.append((left is right) != bool(ins.arg))
                 elif name in _UNARY:
                     value = stack.pop()
                     if name == 'UNARY_NOT' and (
@@ -716,6 +734,11 @@ class Builder:
                         stack.append(Metadata(f'not ({source})', not sample))
                     else:
                         if name == 'UNARY_NOT':
+                            if (isinstance(value, Value)
+                                    and value.kind == 'array'):
+                                self.fail('Python not requires a host '
+                                          'predicate; array truth is not '
+                                          'elementwise', _DevicePredicate)
                             self.fail('Python not requires a host predicate; '
                                       'array truth is not elementwise')
                         stack.append(self.operation(_BY_NAME[_UNARY[name]],
@@ -724,6 +747,16 @@ class Builder:
                     # Branch handling validates provenance without evaluating
                     # array truth or a user-defined __bool__.
                     pass
+                elif name.startswith('POP_JUMP') and name.endswith(
+                        ('IF_NONE', 'IF_NOT_NONE')):
+                    value = stack.pop()
+                    if (value is not None and isinstance(value, Value)
+                            and value.source is None):
+                        self.fail('Identity tests require an input or literal')
+                    if (value is None) == name.endswith('IF_NONE'):
+                        if ins.argval <= ins.offset:
+                            self.fail('Loops are not supported yet')
+                        index = entry.offsets[ins.argval]
                 elif name.startswith('POP_JUMP') and (
                         'IF_FALSE' in name or 'IF_TRUE' in name):
                     source, sample = self.host(stack.pop())
@@ -770,62 +803,13 @@ class Builder:
             self.loop_targets = previous_targets
 
 
-class RegionKernel:
-    """Select a compiler before launch, without the old decorator's replay."""
-
-    def __init__(self, function, name):
-        self.function, self.name = function, name
-        self.cache = {}
-        self.backend = 'not_compiled'
-        self.legacy_rejection = None
-
-    def __call__(self, *args):
-        key = tuple((arg.dtype, arg.ndim) if type(arg) is cp.ndarray
-                    else (type(arg), getattr(arg, 'dtype', None))
-                    for arg in args)
-        cached = self.cache.get(key)
-        if cached is None:
-            if not any(type(arg) is cp.ndarray for arg in args):
-                cached = (self.function, {}, 'registered_cuda_operations')
-            else:
-                state = _fusion_thread_local.thread_local
-                previous = (getattr(state, 'is_old_fusing', False),
-                            getattr(state, 'history', None))
-                try:
-                    history = fusion._FusionHistory()
-                    state.history, state.is_old_fusing = history, True
-                    kernel, kwargs = history.get_fusion(
-                        self.function, args, self.name)
-                    cached = (kernel, kwargs, 'legacy_fusion')
-                except Exception as exc:
-                    if not (isinstance(exc, (NotImplementedError, TypeError,
-                                             AttributeError)) or
-                            (type(exc) is Exception and
-                             str(exc) == 'Shape mismatch')):
-                        raise
-                    # Only verified pure expressions enter the tracer. No
-                    # allocation or user callback can have executed here.
-                    self.legacy_rejection = f'{type(exc).__name__}: {exc}'
-                    cached = (new_fusion.Fusion(self.function, self.name), {},
-                              'new_fusion')
-                finally:
-                    state.is_old_fusing, state.history = previous
-            self.cache[key] = cached
-        kernel, kwargs, self.backend = cached
-        return kernel(*args, **kwargs)
-
-
 @dataclass
 class Region:
-    """Only compiler-owned, verified code is passed to a tracing backend."""
-    function: object
+    """Compiler-owned code passed to the tracing backend."""
+
     source: str
     fusion: object
     operations: tuple
-
-    @property
-    def backend(self):
-        return self.fusion.backend
 
 
 @dataclass
@@ -838,10 +822,10 @@ class Plan:
 
 
 class Emitter:
-    def __init__(self, builder, nargs, result):
+    def __init__(self, builder, nargs, result, name):
         self.builder, self.nargs, self.result = builder, nargs, result
-        self.bindings = {'_normalize': _normalize, '_bool': bool,
-                         '_dtype': np.dtype}
+        self.name = name
+        self.bindings = {'_bool': bool, '_dtype': np.dtype}
         self.regions = []
 
     def bind(self, value):
@@ -854,8 +838,7 @@ class Emitter:
             if names is not None:
                 return names[value]
             if value.source is not None:
-                return (value.source if value.kind in ('array', 'object')
-                        else f'_normalize({value.source})')
+                return value.source
             return value.name
         if isinstance(value, Metadata):
             return value.source
@@ -868,15 +851,8 @@ class Emitter:
                 self.render(v, names)
                 for v in (value.start, value.stop, value.step)
             ) + ')'
-        if type(value) in (type(None), bool, int, float, complex, str):
-            # Keep weak literal origin; scalar arithmetic uses registered
-            # ufuncs, never NumPy host arithmetic during analysis or tracing.
-            if type(value) is int:
-                # Input conversion is checked, but integer constants inside
-                # the function are represented directly in fixed-width form.
-                value = ((value + (1 << 63)) % (1 << 64)) - (1 << 63)
-            elif type(value) in _PYTHON_DTYPES:
-                value = _normalize(value)
+        if value is Ellipsis or type(value) in (
+                type(None), bool, int, float, complex, str):
             return self.bind(value)
         if type(value) in _SCALAR_TYPES or any(value is t for t in (
                 np.float16, np.float32, np.float64, np.int32, np.int64,
@@ -888,39 +864,21 @@ class Emitter:
         args = ', '.join(f'a{i}' for i in range(self.nargs))
         lines = [f'def execute({args}):']
         nodes = self.builder.nodes
-        # A multi-reduction grid-synchronized trace is often much slower than
-        # ordinary ReductionKernel launches. Start with explicit single-
-        # reduction stages, retaining the legacy fast path for each one.
+
+        def is_region_node(node):
+            if node.operation.kind == 'reduction':
+                return (node.keywords.get('dtype') is None
+                        and not node.keywords.get('keepdims', False))
+            return node.operation.kind == 'map'
+
+        # Give each reduction its own region when there are multiple
+        # reductions, so they can be scheduled independently.
         staged_reductions = sum(n.operation.kind == 'reduction'
                                 for n in nodes) > 1
-        if not staged_reductions:
-            # A CUB fused reduction cannot typedef its reduction output as
-            # one type and its final output as another. Keep a dtype-changing
-            # epilogue separate (for example, all(x)**2 must return int64).
-            for index, reduction in enumerate(nodes):
-                if reduction.operation.kind != 'reduction':
-                    continue
-                descendants = {reduction.output}
-                try:
-                    dtype = self.builder.sample(reduction.output).dtype
-                    for node in nodes[index + 1:]:
-                        if node.operation.kind != 'map':
-                            break
-                        operands = (node.arguments,
-                                    tuple(node.keywords.values()))
-                        if any(v in descendants
-                               for v in _walk_values(operands)):
-                            descendants.add(node.output)
-                            if self.builder.sample(node.output).dtype != dtype:
-                                staged_reductions = True
-                                break
-                except (Unsupported, AttributeError):
-                    pass
-                break
         start = 0
         while start < len(nodes):
             node = nodes[start]
-            if node.operation.kind not in ('map', 'reduction'):
+            if not is_region_node(node):
                 expr = node.operation.emit(node.arguments, node.keywords,
                                            self.render, self.bind)
                 lines.append(f'    {node.output.name} = {expr}')
@@ -928,8 +886,7 @@ class Emitter:
                 continue
             end = start
             map_rank = None
-            while (end < len(nodes)
-                   and nodes[end].operation.kind in ('map', 'reduction')):
+            while end < len(nodes) and is_region_node(nodes[end]):
                 rank = None
                 if nodes[end].operation.kind == 'map':
                     try:
@@ -975,10 +932,11 @@ class Emitter:
                 outputs[0] if len(outputs) == 1 else tuple(outputs), names))
             source = '\n'.join(body) + '\n'
             function = _compile_source(source, self.bindings, 'region')
-            fused = RegionKernel(function,
-                                 f'bytecode_region_{len(self.regions)}')
+            name = (f'{self.name}_{len(self.regions)}' if self.regions
+                    else self.name)
+            fused = new_fusion.Fusion(function, name)
             operations = tuple(n.operation.name for n in segment)
-            self.regions.append(Region(function, source, fused, operations))
+            self.regions.append(Region(source, fused, operations))
             target = ', '.join(v.name for v in outputs)
             params = ', '.join(self.render(v) for v in external)
             lines.append(f'    {target} = {self.bind(fused)}({params})')
@@ -998,13 +956,15 @@ class Emitter:
             'allocations': [n.location | {'operation': n.operation.name}
                             for n in nodes
                             if n.operation.kind == 'allocation'],
+            'host_operations': [n.operation.name for n in nodes
+                                if n.operation.kind == 'host'],
             'regions': [{'operations': list(r.operations), 'source': r.source,
-                         'backend': 'legacy_fusion_or_new_fusion'}
+                         'backend': 'new_fusion'}
                         for r in self.regions],
             'kernel_launches': None,
             'kernel_launch_note': 'Not instrumented; regions are not launches',
             'scalar_contract': {'int': 'int64', 'float': 'float64',
-                                'complex': 'complex128', 'bool': 'uint8',
+                                'complex': 'complex128', 'bool': 'bool',
                                 'numpy_warnings': False},
         }
         boundaries = [dict(operation=n.operation.name,
@@ -1019,36 +979,46 @@ class Emitter:
 
 
 class FusedFunction:
-    """Private prototype; call clear_cache after changing code or bindings."""
+    """Compile a Python function on demand and cache guarded plans."""
 
-    def __init__(self, function):
+    def __init__(self, function, kernel_name=None, *, allow_eager=False):
         if type(function) is not types.FunctionType:
             raise Unsupported('Decorate a Python function definition')
         self.func = function
-        self.__name__ = function.__name__
-        self.__doc__ = function.__doc__
-        self._signature = inspect.signature(function)
+        functools.update_wrapper(self, function, updated=())
+        self._device_kernel_name = kernel_name
+        if kernel_name is None:
+            kernel_name = function.__name__
+            if not kernel_name.isascii() or not kernel_name.isidentifier():
+                kernel_name = 'cupy_fused'
+        elif (not isinstance(kernel_name, str) or not kernel_name.isascii()
+              or not kernel_name.isidentifier()):
+            raise ValueError(f'Invalid kernel name: {kernel_name!r}')
+        self._kernel_name = kernel_name
+        self._allow_eager = allow_eager
+        self._set_signature()
+        self._analyzer = Analyzer()
+        self._plans = {}
+        self._cache_lock = threading.Lock()
+        self.diagnostics = None
+
+    def _set_signature(self):
+        self._signature = inspect.signature(self.func)
         self._positional = tuple(self._signature.parameters)
         self._fast_bind = all(
             p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
             for p in self._signature.parameters.values())
-        self._analyzer = Analyzer()
-        self._plans = {}
-        self.diagnostics = None
 
     def __get__(self, instance, owner=None):
         return self if instance is None else types.MethodType(self, instance)
 
     def clear_cache(self):
         """Clear this wrapper's plans and transitive callee analyses."""
-        self._analyzer = Analyzer()
-        self._plans.clear()
-        self._signature = inspect.signature(self.func)
-        self._positional = tuple(self._signature.parameters)
-        self._fast_bind = all(
-            p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
-            for p in self._signature.parameters.values())
-        self.diagnostics = None
+        with self._cache_lock:
+            self._analyzer = Analyzer()
+            self._plans.clear()
+            self._set_signature()
+            self.diagnostics = None
 
     def _arguments(self, args, kwargs):
         if (self._fast_bind and not kwargs
@@ -1067,10 +1037,12 @@ class FusedFunction:
             typ = type(arg)
             if typ is cp.ndarray:
                 key.append((arg.dtype, arg.ndim))
-            elif typ in _PYTHON_DTYPES:
-                # Validate before selecting a cached plan, including bools.
-                _normalize(arg)
+            elif typ in _PYTHON_SCALARS:
+                if typ is int:
+                    np.int64(arg)
                 key.append((typ, bool(arg) if typ is bool else None))
+            elif arg is None:
+                key.append(None)
             elif typ in _SCALAR_TYPES:
                 key.append((arg.dtype, bool(arg) if typ is np.bool_ else None))
             elif index == 0 and self._positional[0] in ('self', 'cls'):
@@ -1086,10 +1058,16 @@ class FusedFunction:
             self.diagnostics = {'status': 'rejected',
                                 'error': f'{type(exc).__name__}: {exc}'}
             raise
-        candidates = self._plans.get(key, ())
-        for plan in candidates:
+        for plan in self._plans.get(key, ()):
             if plan.accepts(*args):
                 return plan, True
+        with self._cache_lock:
+            for plan in self._plans.get(key, ()):
+                if plan.accepts(*args):
+                    return plan, True
+            return self._compile(args, key), False
+
+    def _compile(self, args, key):
         before = time.perf_counter()
         builder = Builder(self._analyzer)
         inputs = tuple(builder.input(
@@ -1106,16 +1084,20 @@ class FusedFunction:
                     positional.append(value)
             try:
                 result = builder.run(self.func, positional, keywords)
-                plan = Emitter(builder, len(args), result).build()
+                plan = Emitter(builder, len(args), result,
+                               self._kernel_name).build()
             except Unsupported as original:
                 # Iterative functions need device control flow, which cannot
                 # be represented by a straight-line tracing backend.
                 from cupy._core._fusion_bytecode_kernel import compile_kernel
                 try:
-                    plan = compile_kernel(self.func, args, self._analyzer)
+                    plan = compile_kernel(
+                        self.func, args, self._analyzer,
+                        self._device_kernel_name or 'iterative')
                 except Unsupported as kernel_error:
-                    raise Unsupported(f'{original}\nSingle-kernel lowering: '
-                                      f'{kernel_error}') from None
+                    raise type(original)(
+                        f'{original}\nSingle-kernel lowering: '
+                        f'{kernel_error}') from None
         except Exception as exc:
             self.diagnostics = {
                 'status': 'rejected',
@@ -1126,7 +1108,7 @@ class FusedFunction:
         plan.report['analysed_functions'] = len(self._analyzer.functions)
         plan.report['analysis_cache_hits'] = self._analyzer.hits
         self._plans.setdefault(key, []).append(plan)
-        return plan, False
+        return plan
 
     def explain(self, *args, **kwargs):
         """Analyse without user execution, allocation or CUDA compilation."""
@@ -1136,24 +1118,46 @@ class FusedFunction:
         return self.diagnostics
 
     def __call__(self, *args, **kwargs):
-        args = self._arguments(args, kwargs)
-        plan, hit = self._select(args)
-        # Execution errors propagate. Never retry the original function.
-        self.diagnostics = dict(plan.report, cache_hit=hit, status='executing')
+        if self._allow_eager and not any(isinstance(arg, cp.ndarray)
+                                         for arg in (*args, *kwargs.values())):
+            return self.func(*args, **kwargs)
         try:
-            result = plan.execute(*args)
+            arguments = self._arguments(args, kwargs)
+            plan, hit = self._select(arguments)
+        except Unsupported as exc:
+            if not self._allow_eager or isinstance(exc, _DevicePredicate):
+                raise
+            self.diagnostics = {'status': 'eager', 'reason': str(exc)}
+            return self.func(*args, **kwargs)
+        # Execution errors propagate. Never retry the original function.
+        report = dict(plan.report, cache_hit=hit, status='executing')
+        try:
+            result = plan.execute(*arguments)
         except Exception as exc:
-            self.diagnostics.update(status='execution_failed',
-                                    error=f'{type(exc).__name__}: {exc}')
+            self.diagnostics = dict(
+                report, status='execution_failed',
+                error=f'{type(exc).__name__}: {exc}')
             raise
-        self.diagnostics['status'] = 'executed'
-        self.diagnostics['regions'] = [
-            dict(info, backend=region.backend,
-                 legacy_rejection=region.fusion.legacy_rejection)
-            for info, region in zip(plan.report['regions'], plan.regions)]
+        report['status'] = 'executed'
+        self.diagnostics = report
         return result
 
 
-def fuse(function):
-    """Build a private bytecode-fusion prototype without changing cupy.fuse."""
-    return FusedFunction(function)
+def fuse(function=None, *, kernel_name=None):
+    """Fuse supported CuPy operations in a Python function.
+
+    Use as ``@cupy.fuse`` or ``@cupy.fuse(kernel_name='name')``.
+    Compiled plans are cached on the decorated function. Reuse that
+    function across calls to reuse its plans.
+
+    Calls with no CuPy arrays use ordinary Python execution. If bytecode
+    analysis cannot compile a function, it can execute eagerly before any
+    compiled work has run. Unsupported device predicates raise an error.
+
+    Args:
+        function (callable): Python function to decorate.
+        kernel_name (str): Name of the first generated kernel.
+    """
+    if function is None:
+        return functools.partial(fuse, kernel_name=kernel_name)
+    return FusedFunction(function, kernel_name, allow_eager=True)

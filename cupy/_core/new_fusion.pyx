@@ -1,5 +1,3 @@
-import functools
-
 import numpy
 
 from cupy._core.internal cimport safe_int_len
@@ -13,9 +11,6 @@ from cupy._core._fusion_variable import _AbstractDim
 
 
 _thread_local = _fusion_thread_local.thread_local
-_is_fusing = _fusion_thread_local.is_new_fusing
-_call_ufunc = _fusion_thread_local.call_ufunc
-_call_reduction = _fusion_thread_local.call_reduction
 
 
 cdef tuple _fusion_argument_types = (
@@ -25,18 +20,16 @@ cdef tuple _fusion_argument_types = (
 
 def _get_fused_kernel(name, func, args):
     try:
-        _thread_local.is_new_fusing = True
+        _thread_local.is_fusing = True
         trace_result = _fusion_trace.trace(func, args)
         kernel = _fusion_kernel.FusedKernel(name, trace_result)
     finally:
-        _thread_local.is_new_fusing = False
+        _thread_local.is_fusing = False
     return kernel
 
 
 class Fusion:
-    """Function class.
-
-    This class can be get by using `fuse` function
+    """Compile and cache the array trace of an emitted fusion region.
 
     Args:
         func (function): The function before fusing.
@@ -58,7 +51,7 @@ class Fusion:
         cdef int nargs = safe_int_len(args)
         cdef int i
 
-        if _is_fusing():
+        if _fusion_thread_local.is_fusing():
             # Inner function of composition of multiple fused functions.
             return self.func(*args)
 
@@ -89,7 +82,7 @@ class Fusion:
         for i in range(nargs):
             arg = args[i]
             if isinstance(arg, core.ndarray):
-                params_info.append(arg.dtype.char)
+                params_info.append(arg.dtype)
                 params_info.append(arg.ndim)
                 shape_info.append(arg.shape)
                 base = arg.base
@@ -100,7 +93,7 @@ class Fusion:
                         # args[i] and args[j] may share the same memory space.
                         params_info.append(base is args[j].base)
             elif isinstance(arg, numpy.generic):
-                params_info.append(arg.dtype.char)
+                params_info.append(arg.dtype)
             elif arg is None:
                 params_info.append(None)
             elif isinstance(arg, float):
@@ -161,16 +154,3 @@ class Fusion:
             kernel_list.append(kernel)
 
         return kernel.execute(args, shapes)
-
-
-def fuse(*args, **kwargs):
-    """Decorator that fuses a function.
-    """
-    def wrapper(f, kernel_name=None):
-        return Fusion(f, kernel_name)
-
-    if len(args) == 1 and len(kwargs) == 0 and callable(args[0]):
-        return functools.update_wrapper(wrapper(args[0]), args[0])
-    else:
-        return lambda f: functools.update_wrapper(
-            wrapper(f, *args, **kwargs), f)

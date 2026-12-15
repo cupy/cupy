@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 import cupy as cp
-from cupy._core._fusion_bytecode import Unsupported, fuse
+from cupy._core._fusion_bytecode import Unsupported
+from cupy._core._fusion_bytecode import FusedFunction as fuse
 
 
 def score(x):
@@ -38,7 +39,7 @@ def test_source_less_function_and_scalar_conversion():
     compiled = fuse(namespace['f'])
     report = compiled.explain(3)
     assert report['scalar_contract']['int'] == 'int64'
-    assert report['regions'][0]['operations'] == ['add']
+    assert report['host_operations'] == ['add']
     assert not report['cache_hit']
     assert compiled.explain(7)['cache_hit']
     with pytest.raises(OverflowError):
@@ -77,7 +78,7 @@ def test_binary_namespace_ufuncs(gpu, name):
     cp.testing.assert_allclose(fuse(function)(x, 1.), function(x, 1.))
 
 
-def test_added_ufuncs_in_existing_cupyx_helpers(gpu):
+def test_added_ufuncs_in_internal_helpers(gpu):
     from cupyx.scipy.signal import _bsplines
     from cupy._manipulation.add_remove import _unique_update_mask_equal_nan
 
@@ -87,8 +88,7 @@ def test_added_ufuncs_in_existing_cupyx_helpers(gpu):
         cp.testing.assert_allclose(actual, expected, rtol=2e-12)
     x = cp.asarray([0., cp.nan, 2., cp.nan])
     mask = cp.ones(4, dtype=bool)
-    compiled = fuse(_unique_update_mask_equal_nan.func)
-    assert compiled(mask, x) is None
+    _unique_update_mask_equal_nan(x, mask)
     cp.testing.assert_array_equal(mask, cp.asarray([True, False, True, False]))
 
 
@@ -99,7 +99,7 @@ def test_added_ufunc_output_and_multioutput_rejected():
     def multioutput(x):
         return cp.modf(x)
 
-    with pytest.raises(Unsupported, match='Unsupported keyword'):
+    with pytest.raises(Unsupported, match='output argument requires an array'):
         fuse(with_output).explain(1.)
     with pytest.raises(Unsupported):
         fuse(multioutput).explain(1.)
@@ -124,7 +124,7 @@ def test_unknown_untaken_branch_not_parsed():
         return callback(x)
 
     compiled = fuse(function)
-    assert compiled.explain(1, True)['regions'][0]['operations'] == ['add']
+    assert compiled.explain(1, True)['host_operations'] == ['add']
     with pytest.raises(Unsupported):
         compiled.explain(1, False)
     assert calls == []
@@ -151,10 +151,10 @@ def test_identity_analysis_cache_and_explicit_invalidation():
 
     helper.__code__ = replacement.__code__
     # Identity-only analysis intentionally preserves the old definition.
-    assert compiled.explain(2, True)['regions'][0]['operations'] == ['add']
+    assert compiled.explain(2, True)['host_operations'] == ['add']
     compiled.clear_cache()
     report = compiled.explain(2, True)
-    assert report['regions'][0]['operations'] == ['subtract']
+    assert report['host_operations'] == ['sub']
 
 
 def test_descriptors_are_rejected_without_execution():
@@ -209,7 +209,7 @@ def test_positional_output_rejected_without_execution():
     def function(x, out):
         return cp.add(x, x, out)
 
-    with pytest.raises(Unsupported, match='positional output'):
+    with pytest.raises(Unsupported, match='output argument requires an array'):
         fuse(function).explain(1, 2)
 
 
@@ -218,7 +218,7 @@ def test_keyword_only_and_default_binding():
         return x * scale
 
     compiled = fuse(function)
-    assert compiled.explain(2)['regions'][0]['operations'] == ['multiply']
+    assert compiled.explain(2)['host_operations'] == ['mul']
     assert compiled.explain(x=3, scale=4)['cache_hit']
 
 
@@ -226,7 +226,7 @@ def test_large_integer_constant_is_not_checked_as_an_input():
     def function(x):
         return x + 2**100
 
-    assert fuse(function).explain(2)['status'] == 'analysed'
+    assert fuse(function)(2) == 2 + 2**100
 
 
 def test_combined_local_instructions():
@@ -234,8 +234,8 @@ def test_combined_local_instructions():
         a, b = x + y, x * y
         return a + b
 
-    assert fuse(function).explain(2, 3)['regions'][0]['operations'] == [
-        'add', 'multiply', 'add']
+    assert fuse(function).explain(2, 3)['host_operations'] == [
+        'add', 'mul', 'add']
 
 
 @pytest.fixture
@@ -256,8 +256,7 @@ def test_score(gpu, shape):
     assert actual.dtype == expected.dtype
     cp.testing.assert_allclose(actual, expected, rtol=3e-5, atol=2e-6)
     assert compiled.diagnostics['status'] == 'executed'
-    assert compiled.diagnostics['regions'][0]['backend'] in (
-        'legacy_fusion', 'new_fusion')
+    assert compiled.diagnostics['regions'][0]['backend'] == 'new_fusion'
     assert compiled.diagnostics['kernel_launches'] is None
     compiled(x)
     assert compiled.diagnostics['cache_hit']
@@ -337,6 +336,30 @@ def test_tuple_outputs_and_strides(gpu):
         cp.testing.assert_allclose(actual, expected)
 
 
+def test_layout_change_reuses_plan(gpu):
+    @cp.fuse
+    def function(x):
+        return x * 2 + 1
+
+    base = cp.arange(16)
+    for x in (base[:8], base[::2], base[7::-1], base[:8]):
+        cp.testing.assert_array_equal(function(x), function.func(x))
+    assert function.diagnostics['cache_hit']
+
+
+def test_aliased_inputs_keep_their_own_dtype(gpu):
+    @cp.fuse
+    def function(x, y):
+        return x + y
+
+    x = cp.asarray([-1, 2, -3], dtype=cp.int32)
+    y = x.view(cp.uint32)
+    actual = function(x, y)
+    expected = x + y
+    assert actual.dtype == expected.dtype
+    cp.testing.assert_array_equal(actual, expected)
+
+
 def test_execution_failure_is_not_replayed(gpu):
     def function(x):
         return cp.ones_like(x) + x
@@ -358,7 +381,7 @@ def test_execution_failure_is_not_replayed(gpu):
     assert compiled.diagnostics['status'] == 'execution_failed'
 
 
-def test_new_fusion_fallback_and_state_restoration(gpu):
+def test_tracing_state_restoration(gpu):
     from cupy._core import _fusion_thread_local
 
     def function(x, y):
@@ -368,9 +391,7 @@ def test_new_fusion_fallback_and_state_restoration(gpu):
     x = cp.arange(4, dtype=cp.float32).reshape(4, 1)
     y = cp.arange(3, dtype=cp.float32).reshape(1, 3)
     cp.testing.assert_allclose(compiled(x, y), function(x, y))
-    state = _fusion_thread_local.thread_local
-    assert not state.is_old_fusing
-    assert not getattr(state, 'is_new_fusing', False)
+    assert not _fusion_thread_local.is_fusing()
 
 
 def test_explicit_numpy_scalar_dtypes_and_python_scalars(gpu):

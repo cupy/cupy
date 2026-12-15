@@ -123,8 +123,9 @@ def ctype(dtype):
 
 
 class Compiler:
-    def __init__(self, function, args, analyzer):
+    def __init__(self, function, args, analyzer, name):
         self.function = function
+        self.name = name
         self.entry = analyzer.analyse(function)
         self.args = args
         self.locals = {}
@@ -722,7 +723,7 @@ class Compiler:
                       'filtered views')
         self.parameters.append(f'{ctype(self.result_dtype)}* output')
         self.parameters.append('unsigned long long* partials')
-        source = (_PREAMBLE + '\nextern "C" __global__ void iterative('
+        source = (_PREAMBLE + f'\nextern "C" __global__ void {self.name}('
                   + ', '.join(self.parameters) + ') {\n'
                   + 'const long long _rank = (long long)blockIdx.x * '
                   'blockDim.x + threadIdx.x;\n'
@@ -730,7 +731,7 @@ class Compiler:
                   '(long long)blockDim.x * gridDim.x;\n'
                   + '\n'.join(self.declarations + self.lines) + '\n}\n')
         execute = Executable(source, self.array_arg, self.buffers,
-                             self.result_dtype)
+                             self.result_dtype, name=self.name)
         report = {'status': 'analysed',
                   'callees': [self.function.__qualname__],
                   'guards': [], 'allocations': [], 'regions': [],
@@ -750,9 +751,11 @@ class Executable:
     single_block_limit = 16384
     elements_per_block = 4096
 
-    def __init__(self, source, array_arg, buffers, dtype, *, block_limit=None):
+    def __init__(self, source, array_arg, buffers, dtype, *, block_limit=None,
+                 name='iterative'):
         self.source, self.array_arg = source, array_arg
         self.buffers, self.dtype = buffers, dtype
+        self.name = name
         if block_limit is not None and block_limit < 1:
             raise ValueError('block_limit must be positive')
         self.block_limit = block_limit
@@ -804,7 +807,7 @@ class Executable:
             options = ('--std=c++17',)
             if cooperative:
                 options += ('-DCOOPERATIVE',)
-            kernel = cp.RawKernel(self.source, 'iterative', options=options,
+            kernel = cp.RawKernel(self.source, self.name, options=options,
                                   enable_cooperative_groups=cooperative)
             self.kernels[key] = kernel
         return kernel
@@ -829,5 +832,7 @@ class Executable:
         return output
 
 
-def compile_kernel(function, args, analyzer):
-    return Compiler(function, args, analyzer).build()
+def compile_kernel(function, args, analyzer, name='iterative'):
+    if cp.cuda.runtime.is_hip:
+        raise Unsupported('Iterative bytecode lowering requires CUDA')
+    return Compiler(function, args, analyzer, name).build()

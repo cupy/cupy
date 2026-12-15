@@ -3,7 +3,7 @@ from __future__ import annotations
 import warnings
 
 from cupy import _core
-from cupy._core import fusion
+from cupy._core import _fusion_thread_local
 from cupy._math import ufunc
 from cupy._util import bf16_loop
 
@@ -24,8 +24,8 @@ def around(a, decimals=0, out=None):
     .. seealso:: :func:`numpy.around`
 
     """
-    if fusion._is_fusing():
-        return fusion._call_ufunc(
+    if _fusion_thread_local.is_fusing():
+        return _fusion_thread_local.call_ufunc(
             _core.core._round_ufunc, a, decimals, out=out)
     a = _core.array(a, copy=False)
     return a.round(decimals, out=out)

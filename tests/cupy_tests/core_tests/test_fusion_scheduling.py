@@ -6,8 +6,8 @@ from unittest import mock
 import pytest
 
 import cupy as cp
-from cupy._core import _fusion_kernel, new_fusion
-from cupy._core._fusion_bytecode import fuse
+from cupy._core import _accelerator, _fusion_kernel, new_fusion
+from cupy._core._fusion_bytecode import FusedFunction as fuse
 
 
 @pytest.fixture
@@ -128,7 +128,8 @@ def test_schedule_uses_device_limits(gpu, sms, cooperative, split):
     def function(x):
         return cp.sum(cp.sin(x)) + 1
 
-    x = cp.linspace(.1, .8, 262144)
+    # A strided input exercises staging rather than the mapped CUB kernel.
+    x = cp.linspace(.1, .8, 524288)[::2]
     compiled = new_fusion.Fusion(function)
     original = _fusion_kernel._cuda_compile
     with mock.patch.object(_fusion_kernel, '_get_device_limits',
@@ -202,18 +203,89 @@ def test_staged_multi_axis_strides_and_tuple(gpu):
             cp.testing.assert_allclose(actual, expected, rtol=2e-12)
 
 
-def test_staged_cache_handles_c_and_fortran_layouts(gpu):
+def test_reduction_cache_handles_c_and_fortran_layouts(gpu):
     def function(x):
         return cp.sum(cp.sin(x), axis=0) + 1
 
     x = cp.sin(cp.arange(1024 * 257).reshape(1024, 257))
     f = cp.asfortranarray(x)
-    # Both own their storage: the tracer sees identical dtype/rank/base keys,
-    # so the staged CUDA signature cache must distinguish their layouts.
+    # Both own their storage and share a trace cache entry. The launch path
+    # must still account for the layout of the array passed on each call.
     assert x.base is None and f.base is None
     compiled = new_fusion.Fusion(function)
     for data in (x, f, x):
-        cp.testing.assert_allclose(compiled(data), function(data), rtol=2e-12)
+        # CUB and the staged reducer can accumulate in different orders.
+        cp.testing.assert_allclose(
+            compiled(data), function(data), rtol=2e-12, atol=1e-14)
+
+
+@pytest.mark.parametrize('function,shape,order', [
+    (lambda x: cp.sum(cp.sin(x) * 0.5 + x, axis=-1), (73, 513), 'C'),
+    (lambda x: cp.sum(cp.sin(x), axis=0) + 1, (513, 73), 'F'),
+])
+def test_contiguous_mapped_reduction(gpu, function, shape, order):
+    if cp.cuda.runtime.is_hip or _accelerator.ACCELERATOR_CUB not in (
+            _accelerator.get_reduction_accelerators()):
+        pytest.skip('Requires CUDA graph capture and CUB reductions')
+    fused = cp.fuse(function)
+    stream = cp.cuda.Stream(non_blocking=True)
+    with stream:
+        data = cp.linspace(0.1, 0.5, 73 * 513, dtype=cp.float32).reshape(shape)
+        data = data.copy(order=order)
+        other_order = data.copy(order='F' if order == 'C' else 'C')
+        for array in (data, other_order, data):
+            actual = fused(array)
+            expected = function(array)
+            assert actual.dtype == expected.dtype
+            cp.testing.assert_allclose(actual, expected, rtol=3e-6)
+        stream.synchronize()
+        stream.begin_capture()
+        actual = fused(data)
+        graph = stream.end_capture()
+        graph.launch(stream)
+        cp.testing.assert_allclose(actual, function(data), rtol=3e-6)
+    assert graph.debug_dot_str().count('shape="octagon"') == 1
+
+
+def test_mapped_reduction_preserves_explicit_output(gpu):
+    def function(x, out):
+        return cp.sum(cp.sin(x), axis=1, out=out)
+
+    x = cp.linspace(-0.1, 0.1, 73 * 513, dtype=cp.float32).reshape(73, 513)
+    out = cp.empty(73, dtype=x.dtype)
+    result = new_fusion.Fusion(function)(x, out)
+    assert result is out
+    cp.testing.assert_allclose(
+        out, cp.sin(x).sum(axis=1), rtol=3e-6, atol=2e-5)
+
+
+@pytest.mark.parametrize('axis,kernels', [(0, 1), (None, 2)])
+def test_mapped_reduction_uses_native_launches(gpu, axis, kernels):
+    if cp.cuda.runtime.is_hip or _accelerator.ACCELERATOR_CUB not in (
+            _accelerator.get_reduction_accelerators()):
+        pytest.skip('Requires CUDA graph capture and CUB reductions')
+
+    def function(x):
+        return cp.sum(cp.sin(x), axis=axis) + 1
+
+    fused = cp.fuse(function)
+    stream = cp.cuda.Stream(non_blocking=True)
+    with stream:
+        if axis == 0:
+            data = cp.linspace(.1, .5, 2053 * 146, dtype=cp.float32)
+            data = data.reshape(2053, 146)[:, ::2]
+        else:
+            data = cp.linspace(.1, .5, 2**20 + 3, dtype=cp.float32)
+        fused(data)
+        stream.synchronize()
+        stream.begin_capture()
+        actual = fused(data)
+        graph = stream.end_capture()
+        graph.launch(stream)
+        expected = function(data)
+        assert actual.dtype == expected.dtype
+        cp.testing.assert_allclose(actual, expected, rtol=3e-6)
+    assert graph.debug_dot_str().count('shape="octagon"') == kernels
 
 
 def test_staged_output_and_input_mutation(gpu):
@@ -237,7 +309,7 @@ def test_staged_reduction_cuda_graph(gpu):
     def function(x):
         return cp.sum(cp.sin(x)) + 1
 
-    x = cp.linspace(.1, .8, 262144)
+    x = cp.linspace(.1, .8, 524288)[::2]
     compiled = new_fusion.Fusion(function)
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:

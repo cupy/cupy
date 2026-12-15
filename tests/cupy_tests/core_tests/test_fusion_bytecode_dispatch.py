@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 import cupy as cp
-from cupy._core._fusion_bytecode import Unsupported, fuse
+from cupy._core._fusion_bytecode import Unsupported
+from cupy._core._fusion_bytecode import FusedFunction as fuse
 from examples.fusion.bytecode_iteration import filter_agg, sigma_clipped_mean
 
 
@@ -213,15 +214,15 @@ def test_native_error_preserves_prior_write_without_replay(gpu):
     assert int(data[0]) == 1
 
 
-def test_noncontiguous_mutation_is_rejected(gpu):
+def test_noncontiguous_mutation(gpu):
     def function(data):
         data[0] = 7
         return data
 
-    data = cp.arange(12)[::2]
-    with pytest.raises(Unsupported, match='C-contiguous'):
-        fuse(function)(data)
-    assert int(data[0]) == 0
+    base = cp.arange(12)
+    data = base[::-2]
+    assert fuse(function)(data) is data
+    assert int(base[-1]) == 7
 
 
 def test_rejection_precedes_mutation(gpu):

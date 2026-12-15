@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import cupy
 from cupy import _core
-from cupy._core import fusion
+from cupy._core import _fusion_thread_local
 from cupy import _util
 
 from cupy._core import _routines_indexing as _indexing
@@ -204,8 +204,8 @@ def where(condition, x=None, y=None):
     if missing == 2:
         return nonzero(condition)  # may synchronize
 
-    if fusion._is_fusing():
-        return fusion._call_ufunc(_where_ufunc, condition, x, y)
+    if _fusion_thread_local.is_fusing():
+        return _fusion_thread_local.call_ufunc(_where_ufunc, condition, x, y)
 
     return _where_ufunc(condition.astype('?', copy=False), x, y)
 

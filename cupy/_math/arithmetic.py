@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from cupy import _core
-from cupy._core import fusion
+from cupy._core import _fusion_thread_local
 from cupy._util import bf16_loop
 
 
@@ -83,8 +83,8 @@ def real(val):
     .. seealso:: :func:`numpy.real`
 
     '''
-    if fusion._is_fusing():
-        return fusion._call_ufunc(_real_ufunc, val)
+    if _fusion_thread_local.is_fusing():
+        return _fusion_thread_local.call_ufunc(_real_ufunc, val)
     if not isinstance(val, _core.ndarray):
         val = _core.array(val)
     return val.real
@@ -96,8 +96,8 @@ def imag(val):
     .. seealso:: :func:`numpy.imag`
 
     '''
-    if fusion._is_fusing():
-        return fusion._call_ufunc(_imag_ufunc, val)
+    if _fusion_thread_local.is_fusing():
+        return _fusion_thread_local.call_ufunc(_imag_ufunc, val)
     if not isinstance(val, _core.ndarray):
         val = _core.array(val)
     return val.imag

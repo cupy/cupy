@@ -578,7 +578,12 @@ You can specify the kernel name by using the ``kernel_name`` keyword argument as
    ...     return (x - y) * (x - y)
 
 .. note::
-   Currently, :func:`cupy.fuse` can fuse only simple elementwise and reduction operations.  Most other routines (e.g. :func:`cupy.matmul`, :func:`cupy.reshape`) are not supported.
+   :func:`cupy.fuse` scans the function's Python bytecode. It can fuse
+   elementwise and reduction expressions, specialize host branches, and call
+   supported routines such as :func:`cupy.matmul` and :func:`cupy.reshape`
+   between fused regions. Some functions run eagerly when analysis cannot
+   compile them. Use the decorated function's ``explain(*args, **kwargs)``
+   method to inspect a plan without running the function.
 
 .. _jit_kernel_definition:
 
