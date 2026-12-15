@@ -183,6 +183,7 @@ jobs:
 
       - name: Run CuPy tests
         env:
+          NUMPY_VER: ${{ matrix.NUMPY_VER }}
           CUDA_VER: ${{ matrix.CUDA_VER }}
           HOST_PLATFORM: ${{ inputs.host-platform }}
           LOCAL_CTK: ${{ matrix.LOCAL_CTK }}

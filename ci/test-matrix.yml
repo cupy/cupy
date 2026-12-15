@@ -4,6 +4,7 @@
 #   [ARCH, PY_VER, CUDA_VER, LOCAL_CTK, GPU, GPU_COUNT, DRIVER]
 #
 # Windows entries also include DRIVER_MODE.
+# NUMPY_VER optionally overrides the NumPy version from the FlexCI matrix.
 
 linux:
   pull-request:
@@ -17,7 +18,8 @@ linux:
 windows:
   pull-request:
     # win-64
-    - { ARCH: 'amd64', PY_VER: '3.11', CUDA_VER: '12.0.1', LOCAL_CTK: '1', GPU: 't4',         GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC' }
+    # Match FlexCI's Windows minimum; NumPy 2.0 has integer resolution bugs.
+    - { ARCH: 'amd64', PY_VER: '3.11', CUDA_VER: '12.0.1', LOCAL_CTK: '1', GPU: 't4',         GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC', NUMPY_VER: '2.1' }
     - { ARCH: 'amd64', PY_VER: '3.13', CUDA_VER: '12.9.2', LOCAL_CTK: '1', GPU: 'l4',         GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC' }
     - { ARCH: 'amd64', PY_VER: '3.14', CUDA_VER: '13.0.2', LOCAL_CTK: '1', GPU: 'h100',       GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC' }
     - { ARCH: 'amd64', PY_VER: '3.15', CUDA_VER: '13.5.0', LOCAL_CTK: '1', GPU: 'rtxpro6000', GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC' }

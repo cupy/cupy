@@ -23,6 +23,7 @@ fi
 python -m pip install -q PyYAML
 resolved_json="$(python - "${TEST_CUDA_MAJOR}" "${TEST_CUDA_MINOR}" "${HOST_PLATFORM}" <<'EOF'
 import json
+import os
 import sys
 import yaml
 
@@ -63,6 +64,10 @@ else:
     pkgs.extend(["ml_dtypes", f"cutensor-cu{cuda_major}"])
     if host_platform.startswith("linux"):
         pkgs.append(f"nvidia-nccl-cu{cuda_major}")
+
+if numpy_version := os.environ.get("NUMPY_VER"):
+    pkgs = [p for p in pkgs if not p.startswith("numpy")]
+    pkgs.append(f'numpy{schema["numpy"][numpy_version]["spec"]}')
 
 print(json.dumps({"pkgs": pkgs, "accelerators": accelerators}))
 EOF
