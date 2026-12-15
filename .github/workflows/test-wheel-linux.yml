@@ -173,14 +173,14 @@ jobs:
           restore-keys: |
             cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-
 
-      - name: Record pre-test kernel cache count
+      - name: Record pre-test kernel cache state
         id: kernel-cache-before
         env:
           CUPY_CACHE_DIR: ${{ runner.temp }}/cupy_kernel_cache
         run: |
           mkdir -p "${CUPY_CACHE_DIR}"
-          count="$(find "${CUPY_CACHE_DIR}" -maxdepth 1 -type f | wc -l)"
-          echo "count=${count}" >> "${GITHUB_OUTPUT}"
+          digest="$(find "${CUPY_CACHE_DIR}" -maxdepth 1 -type f | LC_ALL=C sort | sha256sum | awk '{print $1}')"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
 
       - name: Run CuPy tests
         env:
@@ -205,7 +205,7 @@ jobs:
         continue-on-error: true
         env:
           CUPY_CACHE_DIR: ${{ runner.temp }}/cupy_kernel_cache
-          BEFORE_COUNT: ${{ steps.kernel-cache-before.outputs.count || '0' }}
+          BEFORE_DIGEST: ${{ steps.kernel-cache-before.outputs.digest || '' }}
         run: |
           changed=false
           if [[ -d "${CUPY_CACHE_DIR}" ]]; then
@@ -215,9 +215,9 @@ jobs:
             \) -delete
             # Match .pfnci/linux/tests/actions/cleanup.sh's 3 GiB per-lane cap.
             python .pfnci/trim_cupy_kernel_cache.py --max-size $((3*1024*1024*1024)) --rm
-            after_count="$(find "${CUPY_CACHE_DIR}" -maxdepth 1 -type f | wc -l)"
-            echo "Kernel cache files: before=${BEFORE_COUNT}, after=${after_count}"
-            if [[ "${after_count}" -gt "${BEFORE_COUNT}" ]]; then
+            after_digest="$(find "${CUPY_CACHE_DIR}" -maxdepth 1 -type f | LC_ALL=C sort | sha256sum | awk '{print $1}')"
+            echo "Kernel cache digest: before=${BEFORE_DIGEST}, after=${after_digest}"
+            if [[ "${after_digest}" != "${BEFORE_DIGEST}" ]]; then
               changed=true
             fi
           fi
