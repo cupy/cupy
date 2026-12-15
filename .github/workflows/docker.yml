@@ -20,8 +20,9 @@ on:
 jobs:
   docker-build-push:
     if: |
-        github.repository_owner == 'cupy' ||
-        github.event_name != 'release'
+        github.repository_owner != 'NVIDIA-dev' &&
+        (github.repository_owner == 'cupy' ||
+         github.event_name != 'release')
     runs-on: ubuntu-22.04
     strategy:
       # A release can be published before its ROCm wheels are.
