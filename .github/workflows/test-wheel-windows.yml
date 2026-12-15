@@ -85,7 +85,12 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 1
-          submodules: recursive
+          submodules: false
+
+      - name: Checkout submodules
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --force --depth=1 --filter=blob:none --recursive
 
       - name: Setup proxy cache
         uses: nv-gha-runners/setup-proxy-cache@main

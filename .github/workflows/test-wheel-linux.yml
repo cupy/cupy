@@ -95,12 +95,24 @@ jobs:
       - name: Ensure GPU is working
         run: nvidia-smi
 
+      # Header-cache builder tests scan the checkout's vendored headers.
+      # Git is needed to fetch submodules instead of downloading an archive.
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y git
+
       - name: Checkout ${{ github.event.repository.name }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 1
-          submodules: recursive
+          submodules: false
+
+      - name: Checkout submodules
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --force --depth=1 --filter=blob:none --recursive
 
       - name: Setup proxy cache
         uses: nv-gha-runners/setup-proxy-cache@main
