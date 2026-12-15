@@ -1,0 +1,69 @@
+name: Set up Windows ARM64 GB300
+description: Prepare the ARM64 runtime and test prerequisites on a GB300 VM after its driver is in place
+
+runs:
+  using: composite
+  steps:
+    # See https://gitlab-master.nvidia.com/jcichra/projects/-/blob/main/2026/woa/WOA-RUNNER-GUIDE.md
+    - name: Wait for the GB300 GPU
+      shell: pwsh
+      run: |
+        $deadline = (Get-Date).AddMinutes(2)
+        $ok = 0
+        do {
+          Start-Sleep -Seconds 2
+          $gpu = @(Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'PCI\VEN_10DE&DEV_31C2*')
+          $service = Get-Service nvlddmkm -ErrorAction SilentlyContinue
+          $smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
+          $ready = $false
+          if ($smi) {
+            & $smi.Source -L *> $null
+            $ready = $LASTEXITCODE -eq 0 -and $gpu.Count -eq 1 -and $gpu[0].Status -eq "OK" -and "$($gpu[0].Problem)" -eq "CM_PROB_NONE" -and $service.Status -eq "Running"
+          }
+          $ok = if ($ready) { $ok + 1 } else { 0 }
+        } while ($ok -lt 3 -and (Get-Date) -lt $deadline)
+        if ($ok -lt 3) {
+          throw "GPU not ready after 2 minutes: $($gpu.Status) / $($gpu.Problem), nvlddmkm $($service.Status)"
+        }
+        nvidia-smi
+        if ($LASTEXITCODE -ne 0) { throw "nvidia-smi failed ($LASTEXITCODE)" }
+
+    - name: Install the ARM64 VC++ runtime
+      shell: pwsh
+      run: |
+        $redist = Join-Path $env:RUNNER_TEMP "vc_redist.arm64.exe"
+        curl.exe -fsSL --retry 3 -o $redist https://aka.ms/vs/17/release/vc_redist.arm64.exe
+        if ($LASTEXITCODE -ne 0) { throw "VC++ runtime download failed ($LASTEXITCODE)" }
+        $signature = Get-AuthenticodeSignature $redist
+        if ($signature.Status -ne "Valid") { throw "VC++ runtime signature is not valid: $($signature.Status)" }
+        $org = @($signature.SignerCertificate.SubjectName.EnumerateRelativeDistinguishedNames() |
+          Where-Object { $_.GetSingleElementType().Value -eq "2.5.4.10" } |
+          ForEach-Object { $_.GetSingleElementValue() })
+        if ($org.Count -ne 1 -or $org[0] -cne "Microsoft Corporation") {
+          throw "VC++ runtime is not signed by Microsoft Corporation: O=$($org -join '|')"
+        }
+        $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+        $chain.Build($signature.SignerCertificate) | Out-Null
+        $root = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate.Thumbprint
+        $trustedRoots = @(
+          "3B1EFD3A66EA28B16697394703A72CA340A05BD5"  # Microsoft Root Certificate Authority 2010
+          "8F43288AD272F3103B6FB1428485EA3014C0BCFE"  # Microsoft Root Certificate Authority 2011
+        )
+        if ($root -notin $trustedRoots) { throw "VC++ runtime does not chain to a Microsoft root CA: $root" }
+        Write-Host "VC++ runtime chains to Microsoft root $root"
+        $process = Start-Process $redist -ArgumentList "/install", "/quiet", "/norestart" -Wait -PassThru
+        if ($process.ExitCode -notin 0, 1638, 3010) { throw "VC++ runtime installer failed: $($process.ExitCode)" }
+
+    - name: Configure GB300 test prerequisites
+      shell: pwsh
+      run: |
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+        git config --global core.symlinks true
+        if ($LASTEXITCODE -ne 0) { throw "Failed to enable Git symlinks" }
+        # The sample requires OpenGL 2.0; MCDM only exposes Windows' OpenGL 1.1.
+        # The runbook and installed-wheel jobs invoke pytest from different directories.
+        $deselect = @(
+          '--deselect=tests/example_tests/test_samples.py::test_sample[cuda_core/glInteropMipmapLod]'
+          '--deselect=cuda_core/tests/example_tests/test_samples.py::test_sample[cuda_core/glInteropMipmapLod]'
+        ) -join ' '
+        "PYTEST_ADDOPTS=$env:PYTEST_ADDOPTS $deselect" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
