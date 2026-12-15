@@ -48,9 +48,11 @@ accelerators = "cutensor,cub,nvmath"
 if match is not None:
     pkgs.extend(generate.LinuxGenerator(schema, match)._python_packages())
     if match.cutensor is not None:
-        pkgs.append(f"cutensor-cu{cuda_major}")
+        spec = schema["cutensor"][match.cutensor]["spec"]
+        pkgs.append(f"cutensor-cu{cuda_major}=={spec}")
     if match.nccl is not None and host_platform.startswith("linux"):
-        pkgs.append(f"nvidia-nccl-cu{cuda_major}")
+        spec = schema["nccl"][match.nccl]["spec"]
+        pkgs.append(f"nvidia-nccl-cu{cuda_major}=={spec}")
     if match.cusparselt is not None:
         spec = schema["cusparselt"][match.cusparselt]["spec"]
         pkgs.append(f"nvidia-cusparselt-cu{cuda_major}=={spec}")
