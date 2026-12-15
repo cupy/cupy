@@ -148,7 +148,6 @@ jobs:
           }
           $process = Start-Process $redist -ArgumentList "/install", "/quiet", "/norestart" -Wait -PassThru
           if ($process.ExitCode -notin 0, 1638, 3010) { throw "VC++ runtime installer failed: $($process.ExitCode)" }
-          Remove-Item $redist
 
       - name: Set environment variables
         env:
