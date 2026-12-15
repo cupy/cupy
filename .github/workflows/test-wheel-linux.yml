@@ -198,7 +198,10 @@ jobs:
             run-tests) ;;
             *) echo "Unsupported test script: ${TEST_SCRIPT}"; exit 1 ;;
           esac
-          "${TEST_SCRIPT}"
+          # Run in its own process group so Trim can reap it on cancel.
+          setsid bash -c 'echo $$ > "$1"; shift; exec "$@"' _ \
+            "${RUNNER_TEMP}/run_tests.pgid" "${TEST_SCRIPT}"
+          rm -f "${RUNNER_TEMP}/run_tests.pgid"
 
       - name: Trim CuPy kernel cache
         id: kernel-cache-trim
@@ -209,35 +212,16 @@ jobs:
           BEFORE_DIGEST: ${{ steps.kernel-cache-before.outputs.digest || '' }}
         run: |
           # Container cancellation kills host `docker exec` without stopping
-          # the in-container pytest process; reap lingering writers before tar.
-          python - <<'EOF'
-          import os, signal, time
-          me = os.getpid()
-          killed = []
-          for entry in os.listdir('/proc'):
-              if not entry.isdigit():
-                  continue
-              pid = int(entry)
-              if pid in (1, me):
-                  continue
-              try:
-                  cmd = open(f'/proc/{pid}/cmdline', 'rb').read().split(b'\0')
-              except OSError:
-                  continue
-              if any(b'pytest' in arg or b'run-tests' in arg for arg in cmd):
-                  try:
-                      os.kill(pid, signal.SIGKILL)
-                      killed.append(pid)
-                  except OSError:
-                      pass
-          if killed:
-              print(f"Reaped lingering test processes: {killed}")
-              deadline = time.monotonic() + 5.0
-              while killed and time.monotonic() < deadline:
-                  killed = [p for p in killed if os.path.exists(f'/proc/{p}')]
-                  if killed:
-                      time.sleep(0.05)
-          EOF
+          # the in-container pytest process; reap its process group before tar.
+          if [[ -s "${RUNNER_TEMP}/run_tests.pgid" ]]; then
+            pgid="$(cat "${RUNNER_TEMP}/run_tests.pgid")"
+            kill -9 -- "-${pgid}" 2>/dev/null || true
+            for _ in $(seq 1 50); do
+              kill -0 -- "-${pgid}" 2>/dev/null || break
+              sleep 0.1
+            done
+            rm -f "${RUNNER_TEMP}/run_tests.pgid"
+          fi
           changed=false
           if [[ -d "${CUPY_CACHE_DIR}" ]]; then
             find "${CUPY_CACHE_DIR}" -type f \( \
