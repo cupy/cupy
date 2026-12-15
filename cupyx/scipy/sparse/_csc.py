@@ -9,7 +9,6 @@ except ImportError:
     _scipy_available = False
 
 import cupy
-from cupy_backends.cuda.api import driver
 from cupy_backends.cuda.api import runtime
 import cupyx.scipy.sparse
 from cupyx.scipy.sparse import _base
@@ -168,46 +167,7 @@ class _csc_base(_compressed._compressed_sparse_matrix):
         elif cupyx.scipy.sparse.issparse(other):
             return self._matmul_dispatch(other.tocsr())
         elif _base.isdense(other):
-            if other.ndim == 0:
-                self.sum_duplicates()
-                return self._with_data(self.data * other)
-            elif other.ndim == 1:
-                self.sum_duplicates()
-                if (
-                    cusparse.check_availability('csrmv')
-                    and (
-                        not runtime.is_hip
-                        or driver.get_build_version() >= 5_00_00000
-                    )
-                ):
-                    # trans=True is buggy as of ROCm 4.2.0
-                    csrmv = cusparse.csrmv
-                elif (cusparse.check_availability('spmv')
-                        and not runtime.is_hip):
-                    # trans=True is buggy as of ROCm 4.2.0
-                    # (I got HIPSPARSE_STATUS_INTERNAL_ERROR...)
-                    csrmv = cusparse.spmv
-                else:
-                    raise RuntimeError('no cuSPARSE spmv backend available')
-                return csrmv(self.T, cupy.asfortranarray(other), transa=True)
-            elif other.ndim == 2:
-                self.sum_duplicates()
-                if (
-                    cusparse.check_availability('csrmm2')
-                    and (
-                        not runtime.is_hip
-                        or driver.get_build_version() >= 5_00_00000
-                    )
-                ):
-                    # trans=True is buggy as of ROCm 4.2.0
-                    csrmm = cusparse.csrmm2
-                elif cusparse.check_availability('spmm'):
-                    csrmm = cusparse.spmm
-                else:
-                    raise RuntimeError('no cuSPARSE spmm backend available')
-                return csrmm(self.T, cupy.asfortranarray(other), transa=True)
-            else:
-                raise ValueError('could not interpret dimensions')
+            return self._matmul_dense(other)
         else:
             return NotImplemented
 

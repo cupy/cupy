@@ -161,6 +161,7 @@ _OPERATIONS += [Library(name, getattr(cp, name), keywords)
                     ('reshape', ('shape', 'order')),
                     ('transpose', ('axes',)),
                     ('ascontiguousarray', ('dtype',)),
+                    ('clip', ('a_min', 'a_max', 'out')),
                     ('copyto', ('casting', 'where')),
                     ('mean', ('axis', 'dtype', 'keepdims')),
                     ('std', ('axis', 'dtype', 'ddof', 'keepdims')))]
@@ -190,8 +191,18 @@ _COMPARE = {'<': 'less', '<=': 'less_equal', '==': 'equal',
             '!=': 'not_equal', '>': 'greater', '>=': 'greater_equal'}
 _HOST_COMPARE = {'<': operator.lt, '<=': operator.le, '==': operator.eq,
                  '!=': operator.ne, '>': operator.gt, '>=': operator.ge}
+_HOST_SCALAR_COMPARE = {
+    symbol: Operation(implementation.__name__, implementation, 'host')
+    for symbol, implementation in _HOST_COMPARE.items()
+}
 _UNARY = {'UNARY_NEGATIVE': 'negative', 'UNARY_POSITIVE': 'positive',
           'UNARY_INVERT': 'invert', 'UNARY_NOT': 'logical_not'}
+_HOST_UNARY = {
+    opcode: Operation(implementation.__name__, implementation, 'host')
+    for opcode, implementation in (
+        ('UNARY_NEGATIVE', operator.neg), ('UNARY_POSITIVE', operator.pos),
+        ('UNARY_INVERT', operator.invert))
+}
 
 
 @dataclass
@@ -614,6 +625,7 @@ class Builder:
                 elif name == 'BINARY_OP':
                     right, left = stack.pop(), stack.pop()
                     symbol = ins.argrepr
+                    scalar_symbol = symbol.removesuffix('=')
                     if symbol == '[]':
                         if isinstance(left, Metadata) and type(right) is int:
                             stack.append(Metadata(f'{left.source}[{right}]',
@@ -625,10 +637,11 @@ class Builder:
                             and left.kind == 'array':
                         stack.append(self.operation(_INPLACE[symbol],
                                                     (left, right), {}))
-                    elif (symbol in _HOST_BINARY and _is_python_scalar(left)
+                    elif (scalar_symbol in _HOST_BINARY
+                          and _is_python_scalar(left)
                           and _is_python_scalar(right)):
                         stack.append(self.operation(
-                            _HOST_BINARY[symbol], (left, right), {}))
+                            _HOST_BINARY[scalar_symbol], (left, right), {}))
                     elif symbol in _BINARY:
                         name, operands = _BINARY[symbol], (left, right)
                         if (symbol == '**' and type(right) is int
@@ -699,6 +712,11 @@ class Builder:
                         sample = _HOST_COMPARE[symbol](lval, rval)
                         stack.append(Metadata(f'({lsrc} {symbol} {rsrc})',
                                               sample))
+                    elif (symbol in _HOST_SCALAR_COMPARE
+                          and _is_python_scalar(left)
+                          and _is_python_scalar(right)):
+                        stack.append(self.operation(
+                            _HOST_SCALAR_COMPARE[symbol], (left, right), {}))
                     elif symbol in _COMPARE:
                         stack.append(self.operation(_BY_NAME[_COMPARE[symbol]],
                                                     (left, right), {}))
@@ -732,6 +750,9 @@ class Builder:
                             or type(value) is bool):
                         source, sample = self.host(value)
                         stack.append(Metadata(f'not ({source})', not sample))
+                    elif name in _HOST_UNARY and _is_python_scalar(value):
+                        stack.append(self.operation(
+                            _HOST_UNARY[name], (value,), {}))
                     else:
                         if name == 'UNARY_NOT':
                             if (isinstance(value, Value)
