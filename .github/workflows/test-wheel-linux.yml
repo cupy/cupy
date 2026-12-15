@@ -111,6 +111,8 @@ jobs:
 
       - name: Checkout submodules
         run: |
+          # checkout's safe.directory setting uses a temporary HOME.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git submodule sync --recursive
           git submodule update --init --force --depth=1 --filter=blob:none --recursive
 
