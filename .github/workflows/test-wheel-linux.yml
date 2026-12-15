@@ -22,10 +22,10 @@ on:
         default: "run-tests"
       test-dependencies:
         type: string
-        default: "jq wget g++"
+        default: "jq wget"
       test-dependent-exes:
         type: string
-        default: "jq wget g++"
+        default: "jq wget"
       matrix_filter:
         type: string
         default: "."

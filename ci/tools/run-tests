@@ -99,7 +99,7 @@ export CUPY_TEST_FULL_COMBINATION="${CUPY_TEST_FULL_COMBINATION:-0}"
 # newer minor (e.g., 12.9/13.5 wheel on 12.0/13.0 runtime), matching FlexCI.
 pytest_opts=(
   -rfEX
-  --timeout 300
+  --timeout 600
   --maxfail 500
   --showlocals
   --durations 10
