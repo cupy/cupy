@@ -289,7 +289,7 @@ class _RuntimeInfo:
         self.cutensor_build_version = cupy._util.cutensor_build_ver
         if self.cutensor_build_version is not None:
             try:
-                from cupy_backends.cuda.libs import cutensor
+                from cupy_backends.cuda.libs import _cutensor as cutensor
                 self.cutensor_version = cutensor.get_version()
                 if full and not is_hip:
                     self.cutensor_path = _load_and_get_path('cutensor')
@@ -300,7 +300,7 @@ class _RuntimeInfo:
         self.cusparselt_build_version = cupy._util.cusparselt_build_ver
         if self.cusparselt_build_version is not None:
             try:
-                from cupy_backends.cuda.libs import cusparselt
+                from cupy_backends.cuda.libs import _cusparselt as cusparselt
                 self.cusparselt_version = cusparselt.get_version()
                 if full and not is_hip:
                     self.cusparselt_path = _load_and_get_path('cusparseLt')

@@ -75,7 +75,7 @@ def test_optional_lib_built_but_missing_at_runtime():
 
     def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
         if name == 'cupy_backends.cuda.libs' and set(fromlist) & {
-            'nccl', 'cutensor', 'cusparselt'
+            'nccl', '_cutensor', '_cusparselt'
         }:
             raise ImportError('missing runtime library')
         return orig_import(name, globals, locals, fromlist, level)

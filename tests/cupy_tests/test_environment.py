@@ -54,6 +54,8 @@ def test_libs_getattr_cutensor_loads_cutensor_mg():
             cuda_libs._importlib, 'import_module', return_value=sentinel
         ) as import_mock,
     ):
-        assert cuda_libs.__getattr__('cutensor') is sentinel
+        assert cuda_libs.__getattr__('_cutensor') is sentinel
         assert calls == ['cutensorMg', 'cutensor']
-        import_mock.assert_called_once_with('cupy_backends.cuda.libs.cutensor')
+        import_mock.assert_called_once_with(
+            'cupy_backends.cuda.libs._cutensor'
+        )

@@ -558,12 +558,12 @@ def _try_use_nvmath(
     # so fusion only pays off when the plan is cached and reused.
     fused = (divisor != 1 and cache.is_enabled and _supports_lto_callbacks())
 
-    # NOTE: Keep stateful plans stream-local to avoid concurrent plan/workspace
-    # reuse, which is unsafe in CuPy's stream-agnostic cache (cupy/cupy#8079).
-    # Metadata and the divisor identify this built-in callback without
-    # resolving code or allocating its scalar on warm hits. Unfused scaling
-    # shares the unscaled plan.
-    key = ('nvmath', stream.ptr, nvmath_key)
+    # Key by stream, metadata, and (if fused) the divisor.
+    # - Stream: each stream gets its own plan (cupy/cupy#8079). Keeping it in
+    #   the key stops a new stream from reusing its address.
+    # - Metadata and divisor: find the plan without rebuilding the scaling
+    #   callback. Unfused scaling shares the unscaled plan.
+    key = ('nvmath', stream, nvmath_key)
     if fused:
         key += (divisor,)
     plan = cache.get(key)
@@ -596,9 +596,6 @@ def _try_use_nvmath(
             # epilog only holds a raw pointer to scalar, so keep a reference
             # on the plan to prevent scalar from being freed while cached.
             plan._cupy_normalization_scalar = scalar
-            # Keep the stream alive while cached to avoid its address (part of
-            # the key) being reused by a new stream that would hit this plan.
-            plan._cupy_stream = stream
             plan.plan(stream=stream, epilog=epilog)
         except Exception as e:
             if plan is not None:
