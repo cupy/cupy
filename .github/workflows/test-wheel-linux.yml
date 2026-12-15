@@ -169,9 +169,18 @@ jobs:
         uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
         with:
           path: ${{ runner.temp }}/cupy_kernel_cache
-          key: cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-${{ github.sha }}-py${{ matrix.PY_VER }}
+          key: cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-${{ github.run_id }}-${{ github.run_attempt }}-py${{ matrix.PY_VER }}
           restore-keys: |
             cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ matrix.CUDA_VER }}-
+
+      - name: Record pre-test kernel cache count
+        id: kernel-cache-before
+        env:
+          CUPY_CACHE_DIR: ${{ runner.temp }}/cupy_kernel_cache
+        run: |
+          mkdir -p "${CUPY_CACHE_DIR}"
+          count="$(find "${CUPY_CACHE_DIR}" -maxdepth 1 -type f | wc -l)"
+          echo "count=${count}" >> "${GITHUB_OUTPUT}"
 
       - name: Run CuPy tests
         env:
@@ -191,11 +200,14 @@ jobs:
           "${TEST_SCRIPT}"
 
       - name: Trim CuPy kernel cache
+        id: kernel-cache-trim
         if: ${{ always() && steps.kernel-cache.outcome == 'success' }}
         continue-on-error: true
         env:
           CUPY_CACHE_DIR: ${{ runner.temp }}/cupy_kernel_cache
+          BEFORE_COUNT: ${{ steps.kernel-cache-before.outputs.count || '0' }}
         run: |
+          changed=false
           if [[ -d "${CUPY_CACHE_DIR}" ]]; then
             find "${CUPY_CACHE_DIR}" -type f \( \
               -name "libcufft_static_*.a" -or \
@@ -203,10 +215,16 @@ jobs:
             \) -delete
             # Match .pfnci/linux/tests/actions/cleanup.sh's 3 GiB per-lane cap.
             python .pfnci/trim_cupy_kernel_cache.py --max-size $((3*1024*1024*1024)) --rm
+            after_count="$(find "${CUPY_CACHE_DIR}" -maxdepth 1 -type f | wc -l)"
+            echo "Kernel cache files: before=${BEFORE_COUNT}, after=${after_count}"
+            if [[ "${after_count}" -gt "${BEFORE_COUNT}" ]]; then
+              changed=true
+            fi
           fi
+          echo "changed=${changed}" >> "${GITHUB_OUTPUT}"
 
       - name: Save CuPy kernel cache
-        if: ${{ always() && steps.kernel-cache.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true' }}
+        if: ${{ always() && steps.kernel-cache.outcome == 'success' && steps.kernel-cache-trim.outputs.changed == 'true' }}
         uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
         continue-on-error: true
         with:
