@@ -100,6 +100,7 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 1
+          submodules: recursive
 
       - name: Setup proxy cache
         uses: nv-gha-runners/setup-proxy-cache@main
@@ -207,11 +208,42 @@ jobs:
           CUPY_CACHE_DIR: ${{ runner.temp }}/cupy_kernel_cache
           BEFORE_DIGEST: ${{ steps.kernel-cache-before.outputs.digest || '' }}
         run: |
+          # Container cancellation kills host `docker exec` without stopping
+          # the in-container pytest process; reap lingering writers before tar.
+          python - <<'EOF'
+          import os, signal, time
+          me = os.getpid()
+          killed = []
+          for entry in os.listdir('/proc'):
+              if not entry.isdigit():
+                  continue
+              pid = int(entry)
+              if pid in (1, me):
+                  continue
+              try:
+                  cmd = open(f'/proc/{pid}/cmdline', 'rb').read().split(b'\0')
+              except OSError:
+                  continue
+              if any(b'pytest' in arg or b'run-tests' in arg for arg in cmd):
+                  try:
+                      os.kill(pid, signal.SIGKILL)
+                      killed.append(pid)
+                  except OSError:
+                      pass
+          if killed:
+              print(f"Reaped lingering test processes: {killed}")
+              deadline = time.monotonic() + 5.0
+              while killed and time.monotonic() < deadline:
+                  killed = [p for p in killed if os.path.exists(f'/proc/{p}')]
+                  if killed:
+                      time.sleep(0.05)
+          EOF
           changed=false
           if [[ -d "${CUPY_CACHE_DIR}" ]]; then
             find "${CUPY_CACHE_DIR}" -type f \( \
               -name "libcufft_static_*.a" -or \
-              -name "cupy_callback_*.so" \
+              -name "cupy_callback_*.so" -or \
+              -name "tmp*" \
             \) -delete
             # Match .pfnci/linux/tests/actions/cleanup.sh's 3 GiB per-lane cap.
             python .pfnci/trim_cupy_kernel_cache.py --max-size $((3*1024*1024*1024)) --rm

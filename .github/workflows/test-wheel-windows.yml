@@ -85,6 +85,7 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 1
+          submodules: recursive
 
       - name: Setup proxy cache
         uses: nv-gha-runners/setup-proxy-cache@main
@@ -205,7 +206,8 @@ jobs:
           if [[ -d "${cache_dir_posix}" ]]; then
             find "${cache_dir_posix}" -type f \( \
               -name "libcufft_static_*.a" -or \
-              -name "cupy_callback_*.dll" \
+              -name "cupy_callback_*.dll" -or \
+              -name "tmp*" \
             \) -delete
             # Match .pfnci/linux/tests/actions/cleanup.sh's 3 GiB per-lane cap.
             python .pfnci/trim_cupy_kernel_cache.py --max-size $((3*1024*1024*1024)) --rm
