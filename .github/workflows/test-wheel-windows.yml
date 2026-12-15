@@ -129,6 +129,27 @@ jobs:
             exit 1
           }
 
+      # GB300 WoA runner images omit the ARM64 VC++ runtime (MSVCP140.dll),
+      # which nvmath-python and cusolver64_12.dll import.
+      - name: Install ARM64 Visual C++ Redistributable
+        if: ${{ inputs.host-platform == 'win-arm64' }}
+        shell: pwsh
+        run: |
+          $redist = Join-Path $env:RUNNER_TEMP "vc_redist.arm64.exe"
+          curl.exe -fsSL --retry 3 -o $redist https://aka.ms/vs/17/release/vc_redist.arm64.exe
+          if ($LASTEXITCODE -ne 0) { throw "VC++ runtime download failed ($LASTEXITCODE)" }
+          $signature = Get-AuthenticodeSignature $redist
+          if ($signature.Status -ne "Valid") { throw "VC++ runtime signature is not valid: $($signature.Status)" }
+          $org = @($signature.SignerCertificate.SubjectName.EnumerateRelativeDistinguishedNames() |
+            Where-Object { $_.GetSingleElementType().Value -eq "2.5.4.10" } |
+            ForEach-Object { $_.GetSingleElementValue() })
+          if ($org.Count -ne 1 -or $org[0] -cne "Microsoft Corporation") {
+            throw "VC++ runtime is not signed by Microsoft Corporation: O=$($org -join '|')"
+          }
+          $process = Start-Process $redist -ArgumentList "/install", "/quiet", "/norestart" -Wait -PassThru
+          if ($process.ExitCode -notin 0, 1638, 3010) { throw "VC++ runtime installer failed: $($process.ExitCode)" }
+          Remove-Item $redist
+
       - name: Set environment variables
         env:
           CUDA_VER: ${{ matrix.CUDA_VER }}
