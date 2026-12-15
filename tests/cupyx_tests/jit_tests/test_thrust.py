@@ -10,6 +10,7 @@ from cupy_backends.cuda.api import runtime
 from cupyx import jit
 
 
+@pytest.mark.usefixtures('require_nvcc')
 class TestThrust:
     def test_count_shared_memory(self):
         @jit.rawkernel()

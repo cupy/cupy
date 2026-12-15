@@ -1,6 +1,13 @@
 name: "Pre-review Tests"
 
-on: [push, pull_request]
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - "v*"
+      - "hotfix-*"
+  pull_request: {}
 
 jobs:
   static-checks:
@@ -51,6 +58,7 @@ jobs:
         pytest -v tests/typing_tests/test_typing.py
 
   build-rocm:
+    if: github.repository_owner != 'NVIDIA-dev'
     runs-on: ubuntu-22.04
 
     steps:
