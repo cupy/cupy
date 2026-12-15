@@ -138,9 +138,10 @@ boxcox = _core.create_ufunc(
 
     Args:
         x (cupy.ndarray): input data (must be real)
+        lmbda (cupy.ndarray): power parameter of the Box-Cox transformation
 
     Returns:
-        cupy.ndarray: values of boxcox(x)
+        cupy.ndarray: values of boxcox(x, lmbda)
 
     .. seealso:: :func:`scipy.special.boxcox`
 
@@ -170,13 +171,14 @@ boxcox1p = _core.create_ufunc(
     ('ee->f', 'ff->f', 'dd->d'),
     'out0 = out0_type(boxcox1p(in0, in1))',
     preamble=boxcox1p_definition,
-    doc='''Compute the Box-Cox transformation op 1 + `x`.
+    doc='''Compute the Box-Cox transformation of ``1 + x``.
 
     Args:
         x (cupy.ndarray): input data (must be real)
+        lmbda (cupy.ndarray): power parameter of the Box-Cox transformation
 
     Returns:
-        cupy.ndarray: values of boxcox1p(x)
+        cupy.ndarray: values of boxcox1p(x, lmbda)
 
     .. seealso:: :func:`scipy.special.boxcox1p`
 
@@ -200,13 +202,14 @@ inv_boxcox = _core.create_ufunc(
     ('ee->f', 'ff->f', 'dd->d'),
     'out0 = out0_type(inv_boxcox(in0, in1))',
     preamble=inv_boxcox_definition,
-    doc='''Compute the Box-Cox transformation.
+    doc='''Compute the inverse of the Box-Cox transformation.
 
     Args:
         x (cupy.ndarray): input data (must be real)
+        lmbda (cupy.ndarray): power parameter of the Box-Cox transformation
 
     Returns:
-        cupy.ndarray: values of inv_boxcox(x)
+        cupy.ndarray: values of inv_boxcox(x, lmbda)
 
     .. seealso:: :func:`scipy.special.inv_boxcox`
 
@@ -232,13 +235,14 @@ inv_boxcox1p = _core.create_ufunc(
     ('ee->f', 'ff->f', 'dd->d'),
     'out0 = out0_type(inv_boxcox1p(in0, in1))',
     preamble=inv_boxcox1p_definition,
-    doc='''Compute the Box-Cox transformation op 1 + `x`.
+    doc='''Compute the inverse of the Box-Cox transformation of ``1 + x``.
 
     Args:
         x (cupy.ndarray): input data (must be real)
+        lmbda (cupy.ndarray): power parameter of the Box-Cox transformation
 
     Returns:
-        cupy.ndarray: values of inv_boxcox1p(x)
+        cupy.ndarray: values of inv_boxcox1p(x, lmbda)
 
     .. seealso:: :func:`scipy.special.inv_boxcox1p`
 ''')

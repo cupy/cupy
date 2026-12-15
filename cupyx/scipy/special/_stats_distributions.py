@@ -99,8 +99,7 @@ ndtri = _core.create_ufunc(
     'cupyx_scipy_special_ndtri',
     (('f->f', 'out0 = normcdfinvf(in0)'), 'd->d'),
     'out0 = normcdfinv(in0)',
-    doc='''Inverse of the cumulative distribution function of the standard
-           normal distribution.
+    doc='''Inverse of the standard normal cumulative distribution function.
 
     .. seealso:: :func:`scipy.special.ndtri`
 ''')
@@ -297,8 +296,8 @@ bdtrc = _core.create_ufunc(
     preamble=incbet_preamble + bdtrc_definition,
     doc="""Binomial distribution survival function.
 
-    Returns the complemented binomial distribution function (the integral of
-    the density from x to infinity).
+    Returns the sum of the binomial probabilities from ``floor(k) + 1``
+    through `n`.
 
     Parameters
     ----------
@@ -481,7 +480,7 @@ chdtrc = _core.create_ufunc(
     ("ff->f", "dd->d"),
     "out0 = out0_type(chdtrc(in0, in1));",
     preamble=_igam_preamble + chdtrc_definition,
-    doc="""Chi square survival function.
+    doc="""Chi-square survival function.
 
     Returns the complemented chi-squared distribution function (the integral of
     the density from x to infinity).
@@ -491,12 +490,12 @@ chdtrc = _core.create_ufunc(
     v : cupy.ndarray
         Degrees of freedom.
     x : cupy.ndarray
-        Upper bound of the integral (nonnegative float).
+        Lower bound of the integral (nonnegative float).
 
     Returns
     -------
     y : cupy.ndarray
-        The complemented chi-squared distribution function with parameter df at
+        The complemented chi-squared distribution function with parameter v at
         x.
 
     See Also
@@ -519,13 +518,13 @@ chdtri = _core.create_ufunc(
         Degrees of freedom.
     p : cupy.ndarray
         Probability.
-    p : cupy.ndarray, optional
+    out : cupy.ndarray, optional
         Optional output array for the function results.
 
     Returns
     -------
     x : cupy.ndarray
-        Value so that the probability a Chi square random variable with `v`
+        Value so that the probability a chi-square random variable with `v`
         degrees of freedom is greater than `x` equals `p`.
 
     See Also
@@ -553,7 +552,7 @@ chdtr = _core.create_ufunc(
     Returns
     -------
     y : cupy.ndarray
-        The CDF of the chi-squared distribution with parameter df at x.
+        The CDF of the chi-squared distribution with parameter v at x.
 
     See Also
     --------
@@ -1089,10 +1088,10 @@ pdtrc = _core.create_ufunc(
     ('ff->f', 'dd->d'),
     "out0 = out0_type(pdtrc(in0, in1));",
     preamble=_igam_preamble + pdtrc_definition,
-    doc="""Binomial distribution survival function.
+    doc="""Poisson distribution survival function.
 
-    Returns the complemented binomial distribution function (the integral of
-    the density from x to infinity).
+    Returns the probability that a Poisson random variable with mean `m`
+    is greater than `k`.
 
     Parameters
     ----------
@@ -1104,7 +1103,7 @@ pdtrc = _core.create_ufunc(
     Returns
     -------
     y : cupy.ndarray
-        The sum of the terms from k+1 to infinity of the Poisson
+        The sum of the terms from ``floor(k) + 1`` to infinity of the Poisson
         distribution.
 
     See Also
