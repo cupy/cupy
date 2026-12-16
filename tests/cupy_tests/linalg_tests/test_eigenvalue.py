@@ -141,6 +141,17 @@ class TestSymEigenvalue:
         return w
 
 
+def _split_conjugate_pair(xp, w):
+    # Separate the known complex-conjugate pair by imaginary-part sign instead
+    # of relying on xp.sort(w), which tie-breaks on the real part and flips the
+    # pair on 1-ULP rounding differences.
+    pos = w[w.imag > 1e-3]
+    neg = w[w.imag < -1e-3]
+    real = w[xp.abs(w.imag) <= 1e-3]
+    assert pos.size == 1 and neg.size == 1 and real.size == 1
+    return pos, neg, real
+
+
 @pytest.mark.skipif(runtime.is_hip, reason="hip does not support eig")
 class TestEigenvalue:
     @testing.for_all_dtypes(no_float16=True)
@@ -156,6 +167,8 @@ class TestEigenvalue:
         tol = 1e-5
         testing.assert_allclose(a @ v, v @ xp.diag(w), atol=tol, rtol=tol)
         w = _real_to_complex(w)
+        if numpy.dtype(dtype).kind == 'c':
+            return _split_conjugate_pair(xp, w)
         # Canonicalize the order
         return xp.sort(w)
 
@@ -206,8 +219,7 @@ class TestEigenvalue:
             pytest.skip('geev is not available')
         a = xp.array([[1, 2j, 3], [4j, 5, 6j], [7, 8j, 9]], dtype)
         w = xp.linalg.eigvals(a)
-        # Canonicalize the order
-        return xp.sort(w)
+        return _split_conjugate_pair(xp, w)
 
     @testing.for_complex_dtypes()
     @testing.numpy_cupy_allclose(rtol=1e-3, atol=1e-4)
