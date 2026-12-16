@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import os
+import subprocess
+import sys
+import textwrap
 import threading
 
 import pytest
@@ -287,6 +291,88 @@ class TestStream:
         assert s2.priority == -1
         # HIP clamps to -1
         assert s3.priority == -1 if cupy.cuda.runtime.is_hip else -3
+
+    def test_null_stream_ptr(self):
+        expected = 0 if cuda.runtime.is_hip else cuda.runtime.streamLegacy
+        assert cuda.Stream.null.ptr == expected
+        assert cuda.Stream(null=True).ptr == expected
+
+    @pytest.mark.skipif(
+        cuda.runtime.is_hip, reason='PTDS is CUDA-only')
+    def test_cuda_python_ptds_default_stream_no_race(self):
+        # Regression test for cupy/cupy#10570: when cuda.bindings resolves
+        # driver entry points in per-thread mode, CuPy's legacy default stream
+        # must pass streamLegacy (1) rather than 0 so that kernels across
+        # threads stay serialized on the legacy stream shared by its memory
+        # pool arena.
+        code = textwrap.dedent('''\
+            import threading
+            import cupy
+
+            assert cupy.cuda.Stream.null.ptr == cupy.cuda.runtime.streamLegacy
+            assert cupy.cuda.get_current_stream() == cupy.cuda.Stream.null
+
+            spin_then_fill = cupy.RawKernel(r"""
+            extern "C" __global__ void spin_then_fill(
+                    float* x, int n, long long cycles, float v) {
+                long long start = clock64();
+                while (clock64() - start < cycles) {}
+                for (int i = blockDim.x * blockIdx.x + threadIdx.x; i < n;
+                     i += blockDim.x * gridDim.x)
+                    x[i] = v;
+            }
+            """, 'spin_then_fill')
+
+            N = 1 << 20
+            CYCLES = 1_000_000_000
+            freed = threading.Event()
+            ptrs = {}
+
+            def thread_a():
+                x = cupy.empty(N, dtype=cupy.float32)
+                ptrs['a'] = x.data.ptr
+                spin_then_fill(
+                    (1,), (256,),
+                    (x, cupy.int32(N), cupy.int64(CYCLES), cupy.float32(1.0)),
+                )
+                del x
+                freed.set()
+
+            def thread_b(out):
+                freed.wait()
+                y = cupy.empty(N, dtype=cupy.float32)
+                ptrs['b'] = y.data.ptr
+                y.fill(2.0)
+                cupy.cuda.Device().synchronize()
+                out['y'] = cupy.unique(y).get().tolist()
+
+            w = cupy.empty(N, dtype=cupy.float32)
+            w.fill(2.0)
+            cupy.unique(w)
+            spin_then_fill(
+                (1,), (256,),
+                (w, cupy.int32(N), cupy.int64(1), cupy.float32(0.0)),
+            )
+            cupy.cuda.Device().synchronize()
+            del w
+
+            out = {}
+            ta = threading.Thread(target=thread_a)
+            tb = threading.Thread(target=thread_b, args=(out,))
+            ta.start()
+            tb.start()
+            ta.join()
+            tb.join()
+            assert ptrs['a'] == ptrs['b']
+            assert out['y'] == [2.0], f"race detected: y={out['y']}"
+        ''')
+        env = os.environ.copy()
+        env['CUDA_PYTHON_CUDA_PER_THREAD_DEFAULT_STREAM'] = '1'
+        env.pop('CUPY_CUDA_PER_THREAD_DEFAULT_STREAM', None)
+        subprocess.run(
+            [sys.executable, '-c', code],
+            env=env, check=True,
+        )
 
 
 class TestExternalStream:

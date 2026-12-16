@@ -495,10 +495,11 @@ class Stream(_BaseStream):
     def __init__(self, null=False, non_blocking=False, ptds=False,
                  priority=None):
         if null:
-            # TODO(pentschev): move to streamLegacy. This wasn't possible
-            # because of a NCCL bug that should be fixed in the version
-            # following 2.8.3-1.
-            ptr = 0
+            # On CUDA, use streamLegacy instead of 0 so that the legacy
+            # default stream is requested explicitly even when cuda.bindings
+            # resolves driver entry points in per-thread mode
+            # (CUDA_PYTHON_CUDA_PER_THREAD_DEFAULT_STREAM=1).
+            ptr = 0 if runtime._is_hip_environment else runtime.streamLegacy
             device_id = -1
         elif ptds:
             ptr = runtime.streamPerThread

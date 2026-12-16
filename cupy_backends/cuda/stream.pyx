@@ -32,14 +32,14 @@ cdef class _ThreadLocal:
         self.current_stream[device_id] = ptr
 
     cdef intptr_t get_current_stream_ptr(self, int device_id=-1):
-        # Returns the stream previously set, otherwise returns
-        # nullptr or runtime.streamPerThread when
-        # CUPY_CUDA_PER_THREAD_DEFAULT_STREAM=1.
+        # Returns the stream previously set, otherwise returns the default
+        # stream pointer (runtime.streamLegacy or runtime.streamPerThread on
+        # CUDA; 0 on HIP).
         if device_id == -1:
             device_id = runtime.getDevice()
         cdef intptr_t curr_stream = self.current_stream[device_id]
-        if curr_stream == 0 and is_ptds_enabled():
-            return runtime.streamPerThread
+        if curr_stream == 0 and not runtime._is_hip_environment:
+            return get_default_stream_ptr()
         return curr_stream
 
 

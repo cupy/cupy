@@ -291,7 +291,7 @@ class TestCUDAArrayInterfaceStream(unittest.TestCase):
             stream_ptr = a.__cuda_array_interface__['stream']
 
         if self.stream is cupy.cuda.Stream.null:
-            assert stream_ptr == stream_module.get_default_stream_ptr()
+            assert stream_ptr == cupy.cuda.runtime.streamLegacy
         elif self.stream is cupy.cuda.Stream.ptds:
             assert stream_ptr == 2
         else:
