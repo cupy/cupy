@@ -14,3 +14,16 @@ wright_bessel = _core.create_ufunc(
     .. seealso:: :func:`scipy.special.wright_bessel`
 
     """)
+
+log_wright_bessel = _core.create_ufunc(
+    'cupyx_scipy_special_log_wright_bessel', ('fff->f', 'ddd->d'),
+    'out0 = xsf::log_wright_bessel(in0, in1, in2)',
+    preamble=wright_bessel_preamble,
+    doc="""Natural logarithm of Wright's generalized Bessel function.
+
+    This can return finite values for large ``x`` where :func:`wright_bessel`
+    overflows.
+
+    .. seealso:: :func:`scipy.special.log_wright_bessel`
+
+    """)
