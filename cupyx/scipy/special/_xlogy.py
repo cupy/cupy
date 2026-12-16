@@ -32,6 +32,7 @@ xlogy = _core.create_ufunc(
 
     Args:
         x (cupy.ndarray): input data
+        y (cupy.ndarray): argument of ``log``
 
     Returns:
         cupy.ndarray: values of ``x * log(y)``
@@ -67,6 +68,7 @@ xlog1py = _core.create_ufunc(
 
     Args:
         x (cupy.ndarray): input data
+        y (cupy.ndarray): argument of ``log1p``
 
     Returns:
         cupy.ndarray: values of ``x * log1p(y)``
