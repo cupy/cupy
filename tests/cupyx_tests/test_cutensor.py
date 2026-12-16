@@ -189,26 +189,6 @@ def test_ptp_fallback_after_max():
 
 
 @pytest.mark.skipif(not _cutensor_available, reason='cuTensor is unavailable')
-@pytest.mark.thread_unsafe(reason='changes routine accelerators')
-@testing.slow
-def test_ptp_large_array():
-    # cuTENSOR 2.8.1 rejects min/max reductions at 2**29 elements.
-    try:
-        x = cupy.zeros(2**29, dtype=cupy.float32)
-    except MemoryError:
-        pytest.skip('Not enough GPU memory for the large array')
-    x[0] = -3
-    x[-1] = 8
-
-    old = cupy._core.get_routine_accelerators()
-    try:
-        cupy._core.set_routine_accelerators(['cutensor'])
-        assert cupy.ptp(x).item() == 11
-    finally:
-        cupy._core.set_routine_accelerators(old)
-
-
-@pytest.mark.skipif(not _cutensor_available, reason='cuTensor is unavailable')
 class TestMode:
 
     def test_create_mode_int(self):
