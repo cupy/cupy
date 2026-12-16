@@ -203,6 +203,9 @@ jobs:
           echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
 
       - name: Run CuPy tests
+        # Leave 30 min below the job's 330-min timeout so Trim/Save run as
+        # normal post-failure steps instead of hitting the 5-min cancel kill.
+        timeout-minutes: 300
         env:
           NUMPY_VER: ${{ matrix.NUMPY_VER }}
           CUDA_VER: ${{ matrix.CUDA_VER }}
@@ -228,6 +231,9 @@ jobs:
           CUPY_CACHE_DIR: ${{ runner.temp }}\cupy_kernel_cache
           BEFORE_DIGEST: ${{ steps.kernel-cache-before.outputs.digest || '' }}
         run: |
+          # Cancellation leaves pytest's python.exe writing to CUPY_CACHE_DIR;
+          # reap it before trimming and tarring the cache.
+          taskkill //F //T //IM python.exe 2>/dev/null || true
           changed=false
           cache_dir_posix="$(cygpath -u "${CUPY_CACHE_DIR}")"
           if [[ -d "${cache_dir_posix}" ]]; then
