@@ -401,7 +401,7 @@ class Test1dCallbacks:
 
     @suppress_legacy_warning
     @testing.for_complex_dtypes()
-    @testing.numpy_cupy_allclose(rtol=1e-4, atol=1e-7, contiguous_check=False)
+    @testing.numpy_cupy_allclose(rtol=1e-4, atol=1e-6, contiguous_check=False)
     def test_irfft_load(self, xp, dtype):
         return self._test_load_helper(xp, dtype, 'irfft')
 

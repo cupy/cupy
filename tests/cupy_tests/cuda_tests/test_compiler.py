@@ -294,3 +294,22 @@ class TestHeaderCache:
                            match='user_wrapper.h'):
             compiler._compile_module_with_cache(
                 '#include "user_wrapper.h"', arch='80')
+
+
+@pytest.mark.thread_unsafe(reason="Patches compiler globals and platform.")
+@pytest.mark.parametrize('machine,expected_arch', [
+    ('AMD64', 'x64'),
+    ('ARM64', 'arm64'),
+])
+def test_get_cudadevrt_path_windows(
+        monkeypatch, tmp_path, machine, expected_arch):
+    expected = tmp_path / 'lib' / expected_arch / 'cudadevrt.lib'
+    expected.parent.mkdir(parents=True)
+    expected.write_bytes(b'')
+    monkeypatch.setattr(compiler, '_cudadevrt', None)
+    monkeypatch.setattr(compiler, '_win32', True)
+    monkeypatch.setattr(compiler.platform, 'machine', lambda: machine)
+    monkeypatch.setattr(cupy.cuda, 'get_cuda_path', lambda: str(tmp_path))
+    assert compiler._get_cudadevrt_path() == (
+        f'{tmp_path}/lib/{expected_arch}/cudadevrt.lib'
+    )

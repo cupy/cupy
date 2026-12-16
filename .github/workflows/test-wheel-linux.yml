@@ -198,6 +198,9 @@ jobs:
           echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
 
       - name: Run CuPy tests
+        # Leave 30 min below the job's 330-min timeout so Trim/Save run as
+        # normal post-failure steps instead of hitting the 5-min cancel kill.
+        timeout-minutes: 300
         env:
           NUMPY_VER: ${{ matrix.NUMPY_VER }}
           CUDA_VER: ${{ matrix.CUDA_VER }}

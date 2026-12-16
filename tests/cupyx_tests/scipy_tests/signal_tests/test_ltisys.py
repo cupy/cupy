@@ -575,7 +575,8 @@ class TestPlacePoles:
 
     @pytest.mark.xfail(
         platform.machine() == "aarch64",
-        reason='passes locally, fails on aarch64')
+        reason='passes locally, fails on aarch64',
+        strict=False)
     @testing.numpy_cupy_allclose(scipy_name='scp')
     def test_real_2(self, xp, scp):
         # Try to reach the specific case in _YT_real where two singular

@@ -10,9 +10,13 @@ linux:
   pull-request:
     # linux-64
     - { ARCH: 'amd64', PY_VER: '3.11', CUDA_VER: '12.0.1', LOCAL_CTK: '1', GPU: 't4',         GPU_COUNT: '1', DRIVER: 'latest' }
+    - { ARCH: 'amd64', PY_VER: '3.12', CUDA_VER: '13.5.0', LOCAL_CTK: '1', GPU: 'a100',       GPU_COUNT: '1', DRIVER: 'latest' }
     - { ARCH: 'amd64', PY_VER: '3.13', CUDA_VER: '12.9.2', LOCAL_CTK: '1', GPU: 'l4',         GPU_COUNT: '1', DRIVER: 'latest' }
     - { ARCH: 'amd64', PY_VER: '3.14', CUDA_VER: '13.0.2', LOCAL_CTK: '1', GPU: 'h100',       GPU_COUNT: '1', DRIVER: 'latest' }
     - { ARCH: 'amd64', PY_VER: '3.15', CUDA_VER: '13.5.0', LOCAL_CTK: '1', GPU: 'rtxpro6000', GPU_COUNT: '1', DRIVER: 'latest' }
+    # linux-aarch64 (l4 has the largest arm64 runner pool)
+    - { ARCH: 'arm64', PY_VER: '3.12', CUDA_VER: '12.9.2', LOCAL_CTK: '1', GPU: 'l4',         GPU_COUNT: '1', DRIVER: 'latest' }
+    - { ARCH: 'arm64', PY_VER: '3.14', CUDA_VER: '13.5.0', LOCAL_CTK: '1', GPU: 'l4',         GPU_COUNT: '1', DRIVER: 'latest' }
   nightly: []
 
 windows:
@@ -20,7 +24,10 @@ windows:
     # win-64
     # Match FlexCI's Windows minimum; NumPy 2.0 has integer resolution bugs.
     - { ARCH: 'amd64', PY_VER: '3.11', CUDA_VER: '12.0.1', LOCAL_CTK: '1', GPU: 't4',         GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC', NUMPY_VER: '2.1' }
+    - { ARCH: 'amd64', PY_VER: '3.12', CUDA_VER: '13.5.0', LOCAL_CTK: '1', GPU: 'a100',       GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC' }
     - { ARCH: 'amd64', PY_VER: '3.13', CUDA_VER: '12.9.2', LOCAL_CTK: '1', GPU: 'l4',         GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC' }
     - { ARCH: 'amd64', PY_VER: '3.14', CUDA_VER: '13.0.2', LOCAL_CTK: '1', GPU: 'h100',       GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC' }
     - { ARCH: 'amd64', PY_VER: '3.15', CUDA_VER: '13.5.0', LOCAL_CTK: '1', GPU: 'rtxpro6000', GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'TCC' }
+    # win-arm64 (GB300 ephemeral MCDM runner; CUDA 13.4+ only)
+    - { ARCH: 'arm64', PY_VER: '3.14', CUDA_VER: '13.5.0', LOCAL_CTK: '1', GPU: 'gb300',      GPU_COUNT: '1', DRIVER: 'latest', DRIVER_MODE: 'MCDM' }
   nightly: []
