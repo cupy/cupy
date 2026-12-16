@@ -106,6 +106,34 @@ ndtri = _core.create_ufunc(
 ''')
 
 
+nrdtrimn = _core.create_ufunc(
+    'cupyx_scipy_special_nrdtrimn', ('fff->f', 'ddd->d'),
+    'out0 = xsf::nrdtrimn(in0, in1, in2)',
+    preamble='#include <cupy/xsf/stats.h>',
+    doc='''Calculate the mean of a normal distribution.
+
+    ``nrdtrimn(p, std, x)`` returns the mean for which the normal distribution
+    with standard deviation ``std`` has cumulative probability ``p`` at ``x``.
+
+    .. seealso:: :func:`scipy.special.nrdtrimn`
+
+    ''')
+
+
+nrdtrisd = _core.create_ufunc(
+    'cupyx_scipy_special_nrdtrisd', ('fff->f', 'ddd->d'),
+    'out0 = xsf::nrdtrisd(in0, in1, in2)',
+    preamble='#include <cupy/xsf/stats.h>',
+    doc='''Calculate the standard deviation of a normal distribution.
+
+    ``nrdtrisd(mn, p, x)`` returns the standard deviation for which the normal
+    distribution with mean ``mn`` has cumulative probability ``p`` at ``x``.
+
+    .. seealso:: :func:`scipy.special.nrdtrisd`
+
+    ''')
+
+
 # Binomial distribution functions
 
 bdtr_definition = """

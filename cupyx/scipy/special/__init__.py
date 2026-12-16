@@ -41,6 +41,8 @@ from cupyx.scipy.special._stats_distributions import ndtr  # NOQA
 from cupyx.scipy.special._stats_distributions import log_ndtr  # NOQA
 from cupyx.scipy.special._stats_distributions import ndtri  # NOQA
 from cupyx.scipy.special._ndtri_exp import ndtri_exp  # NOQA
+from cupyx.scipy.special._stats_distributions import nrdtrimn  # NOQA
+from cupyx.scipy.special._stats_distributions import nrdtrisd  # NOQA
 from cupyx.scipy.special._owens_t import owens_t  # NOQA
 from cupyx.scipy.special._tklmbda import tklmbda  # NOQA
 from cupyx.scipy.special._statistics import logit  # NOQA
