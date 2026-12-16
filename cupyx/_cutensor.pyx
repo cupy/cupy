@@ -2,7 +2,7 @@ import numpy as _numpy
 
 import cupy as _cupy
 from cupy import _util
-from cupy_backends.cuda.libs import cutensor as _libs_cutensor
+from cupy_backends.cuda.libs import _cutensor as _libs_cutensor
 
 cimport cython
 from libcpp cimport vector
@@ -18,7 +18,7 @@ from cupy._core cimport core
 from cupy._core cimport _reduction
 from cupy.cuda cimport device
 from cupy.cuda.pinned_memory cimport alloc_pinned_memory, is_memory_pinned
-from cupy_backends.cuda.libs cimport cutensor
+from cupy_backends.cuda.libs cimport _cutensor as cutensor
 from cupy.cuda import Device
 
 cdef dict _modes = {}

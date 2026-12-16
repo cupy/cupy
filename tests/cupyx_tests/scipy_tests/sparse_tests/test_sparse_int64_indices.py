@@ -9,6 +9,7 @@ import pytest
 import cupy
 from cupy import testing
 from cupy._util import BF16
+from cupy_backends.cuda.libs import nvrtc
 from cupyx import cusparse
 from cupyx.scipy import sparse
 from cupyx.scipy.sparse import _sputils
@@ -306,14 +307,23 @@ _integer_data_xfail = pytest.mark.xfail(
     reason='Requires follow-up integer value support',
     strict=True)
 
+# NVRTC < 12.2 headers lack integer bfloat16 constructors below sm_80.
+_16bit_float_dtypes = [numpy.float16]
+if BF16 is not None:
+    _16bit_float_dtypes.append(pytest.param(
+        numpy.dtype(BF16), marks=pytest.mark.skipif(
+            not cupy.cuda.runtime.is_hip
+            and nvrtc.getVersion() < (12, 2)
+            and int(cupy.cuda.device.get_compute_capability()) < 80,
+            reason='NVRTC < 12.2 requires sm_80+ for bfloat16')))
+
 
 @testing.with_requires('scipy')
 class TestSparseArithmeticDtypes:
 
     @pytest.mark.parametrize('format', ['csr', 'csc'])
     @pytest.mark.parametrize('index_dtype', [numpy.int32, numpy.int64])
-    @pytest.mark.parametrize('dtype', [
-        numpy.float16, *([] if BF16 is None else [numpy.dtype(BF16)])])
+    @pytest.mark.parametrize('dtype', _16bit_float_dtypes)
     @pytest.mark.parametrize('operation', ['add', 'subtract', 'matmul'])
     def test_16bit_float_operators(
             self, format, index_dtype, dtype, operation):
@@ -340,8 +350,7 @@ class TestSparseArithmeticDtypes:
 
     @pytest.mark.parametrize('format', ['csr', 'csc'])
     @pytest.mark.parametrize('index_dtype', [numpy.int32, numpy.int64])
-    @pytest.mark.parametrize('dtype', [
-        numpy.float16, *([] if BF16 is None else [numpy.dtype(BF16)])])
+    @pytest.mark.parametrize('dtype', _16bit_float_dtypes)
     @pytest.mark.parametrize('rhs_ndim', [1, 2])
     def test_16bit_float_dense_matmul(
             self, format, index_dtype, dtype, rhs_ndim):

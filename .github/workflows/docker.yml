@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Tag of the docker image to push"
+        description: "Release tag (names the docker image and selects the CuPy version)"
         required: true
         default: "vX.X.X"
       prerelease:
@@ -24,6 +24,8 @@ jobs:
         github.event_name != 'release'
     runs-on: ubuntu-22.04
     strategy:
+      # A release can be published before its ROCm wheels are.
+      fail-fast: false
       matrix:
         include:
           - context: "docker/python3"
@@ -48,10 +50,18 @@ jobs:
         username: ${{ secrets.DOCKERHUB_USERNAME }}
         password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+    # Pull requests leave it unset to build with the latest release.
+    - name: Set CuPy Version
+      if: github.event_name != 'pull_request'
+      env:
+        TAG_NAME: ${{ github.event.release.tag_name || github.event.inputs.tag_name }}
+      run: echo "CUPY_VERSION=${TAG_NAME#v}" >> "${GITHUB_ENV}"
+
     - name: Docker Build & Push (version tag)
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
       with:
         context: ${{ matrix.context }}
+        build-args: CUPY_VERSION=${{ env.CUPY_VERSION }}
         tags: ${{ matrix.base }}:${{ env.DOCKER_TAG_NAME }}
         push: ${{ github.event_name != 'pull_request' }}
 
@@ -62,5 +72,6 @@ jobs:
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
       with:
         context: ${{ matrix.context }}
+        build-args: CUPY_VERSION=${{ env.CUPY_VERSION }}
         tags: ${{ matrix.base }}:latest
         push: ${{ github.event_name != 'pull_request' }}
