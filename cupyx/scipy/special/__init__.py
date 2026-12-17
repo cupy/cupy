@@ -16,6 +16,7 @@ from cupyx.scipy.special._bessel import y1  # NOQA
 from cupyx.scipy.special._bessel import yn  # NOQA
 from cupyx.scipy.special._spherical_bessel import spherical_yn  # NOQA
 from cupyx.scipy.special._wright_bessel import wright_bessel  # NOQA
+from cupyx.scipy.special._wright_bessel import log_wright_bessel  # NOQA
 
 # Raw statistical functions
 from cupyx.scipy.special._stats_distributions import bdtr  # NOQA
