@@ -889,13 +889,12 @@ def get_array_module(*args):
     import cupyx
     for arg in args:
         if isinstance(arg, (ndarray, cupyx.scipy.sparse._spbase,
-                            _core.fusion._FusionVarArray,
                             _core.new_fusion._ArrayProxy)):
             return _cupy
     return _numpy
 
 
-fuse = _core.fusion.fuse
+from cupy._core._fusion_bytecode import fuse  # NOQA
 
 disable_experimental_feature_warning = False
 

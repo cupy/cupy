@@ -4,7 +4,7 @@ import cupy
 
 from cupy import _core
 from cupy._core import _routines_math as _math
-from cupy._core import fusion
+from cupy._core import _fusion_thread_local
 from cupy.lib import stride_tricks
 from cupy._util import bf16_loop
 
@@ -170,9 +170,9 @@ def clip(a, a_min, a_max, out=None):
     When `a_min` is greater than `a_max`, `clip` returns an
     array in which all values are equal to `a_max`.
     """
-    if fusion._is_fusing():
-        return fusion._call_ufunc(_math.clip,
-                                  a, a_min, a_max, out=out)
+    if _fusion_thread_local.is_fusing():
+        return _fusion_thread_local.call_ufunc(_math.clip,
+                                               a, a_min, a_max, out=out)
 
     # TODO(okuta): check type
     return a.clip(a_min, a_max, out=out)

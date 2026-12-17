@@ -6,7 +6,7 @@ import numpy
 
 from cupy import _core
 from cupy._core import _fusion_interface
-from cupy._core import fusion
+from cupy._core import _fusion_thread_local
 from cupy._sorting import search
 from cupy.cuda import stream
 from cupy_backends.cuda.api import runtime
@@ -40,7 +40,7 @@ def copyto(dst, src, casting='same_kind', where=None):
         numpy.copyto(dst_arr, src, casting=casting)
         can_cast = True
         src_is_scalar = True
-    elif src_type in (fusion._FusionVarScalar, _fusion_interface._ScalarProxy):
+    elif src_type is _fusion_interface._ScalarProxy:
         src_dtype = src.dtype
         can_cast = numpy.can_cast(src_dtype, dst.dtype, casting)
         src_is_scalar = True
@@ -64,7 +64,7 @@ def copyto(dst, src, casting='same_kind', where=None):
         raise TypeError('Cannot cast %s to %s in %s casting mode' %
                         (src_dtype, dst.dtype, casting))
 
-    if fusion._is_fusing():
+    if _fusion_thread_local.is_fusing():
         # TODO(kataoka): NumPy allows stripping leading unit dimensions.
         # But fusion array proxy does not currently support
         # `shape` and `squeeze`.
@@ -72,7 +72,8 @@ def copyto(dst, src, casting='same_kind', where=None):
         if where is None:
             _core.elementwise_copy(src, dst)
         else:
-            fusion._call_ufunc(search._where_ufunc, where, src, dst, dst)
+            _fusion_thread_local.call_ufunc(
+                search._where_ufunc, where, src, dst, dst)
         return
 
     if not src_is_scalar:

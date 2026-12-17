@@ -482,9 +482,8 @@ def test_astype_to_bfloat16_rounding(source_dtype, value, expected):
     lambda x: x + ml_dtypes.bfloat16(2),
     lambda x: cupy.sum(x),  # prefer cupy.sum as attr only works for new path
 ])
-@pytest.mark.parametrize('old_fusion', [True, False])
-def test_fusion_basic(func, old_fusion):
-    # NOTE(seberg): As of writing v14.0 no attempt made for old-fusion.
+@pytest.mark.parametrize('bytecode_frontend', [True, False])
+def test_fusion_basic(func, bytecode_frontend):
     arr = cupy.asarray(TEST_VALUES)
     expected = func(arr)
     count = 0
@@ -494,13 +493,11 @@ def test_fusion_basic(func, old_fusion):
         count += 1
         return func(x)
 
-    if old_fusion:
-        fused = cupy._core.fusion.Fusion(count_calls, 'bf16_fuse_test')
+    if bytecode_frontend:
+        actual = cupy.fuse(func, kernel_name='bf16_fuse_test')(arr)
     else:
         fused = cupy._core.new_fusion.Fusion(count_calls, 'bf16_fuse_test')
+        actual = fused(arr)
+        assert count == 1
 
-    actual = fused(arr)
-    # If old-fusion doesn't work, it would try again with new fusion and
-    # count_calls would be called twice, so ensure that isn't the case.
-    assert count == 1
     cupy.testing.assert_allclose(actual, expected, rtol=TOL, atol=TOL)
