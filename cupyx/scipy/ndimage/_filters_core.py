@@ -63,9 +63,7 @@ def _check_nd_args(input, weights, mode, origin, wghts_name='filter weights',
                    sizes=None, axes=None, raise_on_zero_size_weight=False):
     axes = _util._check_axes(axes, input.ndim)
     num_axes = len(axes)
-    modes = _util._fix_sequence_arg(mode, num_axes, 'origin', str)
-    for mode in modes:
-        _util._check_mode(mode)
+    modes = _util._fix_sequence_arg(mode, num_axes, 'mode', _util._check_mode)
     origins = _util._fix_sequence_arg(origin, num_axes, 'origin', int)
     if isinstance(weights, cupy.ndarray) and num_axes < input.ndim:
         # expand origins ,footprint and structure if num_axes < input.ndim
@@ -242,7 +240,6 @@ def _generate_nd_kernel(name, pre, found, post, modes, w_shape, int_type,
         in_params += ', raw M mask'
     out_params = 'Y y'
 
-    constant_mode = False
     if isinstance(modes, str):
         modes = 'grid-wrap' if modes == 'wrap' else modes
         modes = (modes,) * ndim
@@ -250,7 +247,7 @@ def _generate_nd_kernel(name, pre, found, post, modes, w_shape, int_type,
     else:
         modes = tuple('grid-wrap' if m == 'wrap' else m for m in modes)
         num_unique_modes = len(set(modes))
-    constant_mode = (num_unique_modes == 1 and modes[0] == 'constant')
+    constant_mode = 'constant' in modes
 
     # CArray: remove xstride_{j}=... from string
     size = ('%s xsize_{j} = x.shape()[{j}], ysize_{j} = _raw_y.shape()[{j}]'
@@ -294,7 +291,8 @@ def _generate_nd_kernel(name, pre, found, post, modes, w_shape, int_type,
     # CArray: string becomes 'x[inds]', no format call needed
     value = f'(*(X*)&data[{expr}])'
     if constant_mode:
-        cond = ' || '.join([f'(ix_{j} < 0)' for j in range(ndim)])
+        cond = ' || '.join(f'(ix_{j} < 0)' for j in range(ndim)
+                           if modes[j] == 'constant')
 
     if cval is numpy.nan:
         cval = 'CUDART_NAN'
