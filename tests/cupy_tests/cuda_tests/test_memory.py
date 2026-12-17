@@ -294,7 +294,8 @@ class TestSingleDeviceMemoryPool(unittest.TestCase):
         self.pool = memory.SingleDeviceMemoryPool(allocator=mock_alloc)
         self.unit = memory._allocation_unit_size
         self.stream = stream_module.Stream()
-        self.arena = self.pool._arena(self.stream.ptr)
+        self.arena = self.pool._arena(
+            cupy.cuda.runtime.streamGetId(self.stream.ptr))
 
     def test_round_size(self):
         assert memory._round_size(self.unit - 1) == self.unit
@@ -925,6 +926,28 @@ class TestAllocator(unittest.TestCase):
         main_ptr, sub_ptr = self._reuse_between_thread(stream, stream)
         assert main_ptr != sub_ptr
 
+    @pytest.mark.thread_unsafe(reason="test already threaded")
+    def test_no_reuse_after_ptds_thread_exit(self):
+        pointers = []
+        errors = []
+
+        def allocate():
+            try:
+                with cupy.cuda.Stream.ptds:
+                    mem = self.pool.malloc(1)
+                    pointers.append(mem.ptr)
+                    del mem
+            except Exception as error:
+                errors.append(error)
+
+        for _ in range(16):
+            thread = threading.Thread(target=allocate)
+            thread.start()
+            thread.join()
+
+        assert not errors
+        assert len(set(pointers)) == 16
+
 
 class TestAllocatorDisabled(unittest.TestCase):
 
@@ -1098,7 +1121,7 @@ class TestMemoryAsyncPool(unittest.TestCase):
         self.pool = memory.MemoryAsyncPool()
         self.unit = memory._allocation_unit_size
         self.stream = stream_module.Stream()
-        self.stream_ident = self.stream.ptr
+        self.stream_ident = cupy.cuda.runtime.streamGetId(self.stream.ptr)
         cupy.get_default_memory_pool().free_all_blocks()
         cupy.cuda.Device().synchronize()
 
