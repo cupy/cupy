@@ -847,11 +847,14 @@ cdef class ReductionKernel(_AbstractReductionKernel):
             include_outputs=False)
 
         # ReductionKernel not yet supported by the cuda.compute accelerator
-        return self._call(
+        ret = self._call(
             kargs, broad_shape, axis, None,
             keepdims, self.reduce_dims, dev_id, stream,
             try_use_cub=True, try_use_cuda_compute=False,
             sort_reduce_axis=True)
+        if self.nout == 1:
+            return ret
+        return tuple(kargs.out_args)
 
     cdef tuple _get_expressions_and_types(
             self, KernelArguments kargs, dtype):

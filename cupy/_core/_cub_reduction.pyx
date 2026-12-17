@@ -22,6 +22,7 @@ import string
 from cupy import _environment
 from cupy._core._kernel import _get_param_info
 from cupy.cuda import driver
+from cupy.cuda.compiler import CompileException
 from cupy import _util
 
 
@@ -38,6 +39,9 @@ cdef function.Function _create_cub_reduction_function(
         _kernel._TypeMap type_map, preamble, options):
     # A (incomplete) list of internal variables:
     # _J            : the index of an element in the array
+
+    cdef str in0 = params[0].name
+    cdef tuple outs = params[1:-2]
 
     major, _ = nvrtc.getVersion()
     # ROCm5.3 and above requires c++14
@@ -109,7 +113,7 @@ __global__ void ${name}(${params}) {
   unsigned int _tid = threadIdx.x;
 '''
 
-    if pre_map_expr == 'in0':
+    if pre_map_expr == in0:
         module_code += '''
   // Specialize BlockLoad type for faster (?) loading
   typedef cub::BlockLoad<_type_reduce, BLOCK_SIZE,
@@ -130,8 +134,8 @@ __global__ void ${name}(${params}) {
   _reduction_op op;
 
   // input & output raw pointers
-  const type_mid_in* _in0 = static_cast<const type_mid_in*>(_raw_in0);
-  type_mid_out* _out0 = static_cast<type_mid_out*>(_raw_out0);
+  const type_mid_in* _in0 = static_cast<const type_mid_in*>(_raw_${in0});
+${out_ptrs}
 
   // Per-thread tile data
   _type_reduce _sdata[ITEMS_PER_THREAD];
@@ -169,7 +173,7 @@ __global__ void ${name}(${params}) {
       if (_seg_size - i <= tile_size) { tile_size = _seg_size - i; }
 '''
 
-    if pre_map_expr == 'in0':
+    if pre_map_expr == in0:
         module_code += '''
       // load a tile
       BlockLoadT(temp_storage_load).Load(segment_head + i, _sdata, tile_size,
@@ -191,7 +195,7 @@ __global__ void ${name}(${params}) {
           #endif
 
           if (e_idx < tile_size) {
-              const type_mid_in in0 = *(segment_head + i + e_idx);
+              const type_mid_in ${in0} = *(segment_head + i + e_idx);
               _sdata[j] = static_cast<_type_reduce>(${pre_map_expr});
           } else {
               _sdata[j] = _type_reduce(${identity});
@@ -208,11 +212,22 @@ __global__ void ${name}(${params}) {
   }
 
   if (_tid == 0) {
-      type_mid_out& out0 = *(_out0 + blockIdx.x);
+${out_refs}
       POST_MAP(aggregate);
   }
 }
 '''
+    if len(outs) == 1:
+        out_ptrs = ('  type_mid_out* _out0 = '
+                    'static_cast<type_mid_out*>(_raw_out0);')
+        out_refs = '      type_mid_out& out0 = *(_out0 + blockIdx.x);'
+    else:
+        # outputs keep their names, so post_map_expr is used as written
+        out_ptrs = ''
+        out_refs = '\n'.join([
+            '      {0}& {1} = static_cast<{0}*>(_raw_{1})[blockIdx.x];'.format(
+                p.ctype, p.name) for p in outs])
+
     type_decls = set()
     params = _get_cub_kernel_params(params, arginfos, type_decls)
     type_preambles = type_map.get_typedef_code(type_decls)
@@ -229,7 +244,10 @@ __global__ void ${name}(${params}) {
         pre_map_expr=pre_map_expr,
         post_map_expr=post_map_expr,
         type_preamble=type_preambles,
-        preamble=preamble)
+        preamble=preamble,
+        in0=in0,
+        out_ptrs=out_ptrs,
+        out_refs=out_refs)
 
     # To specify the backend, we have to explicitly spell out the default
     # values for arch, cachd, prepend_cupy_headers, ... to bypass cdef/cpdef
@@ -255,6 +273,29 @@ def _SimpleCubReductionKernel_get_cached_function(
         reduce_type, params, arginfos, identity,
         map_expr, reduce_expr, post_map_expr,
         type_map, preamble, options)
+
+
+@_util.memoize(for_each_device=True)
+def _cub_reduce_type_fits(
+        reduce_type, _kernel._TypeMap type_map, preamble):
+    # Cheaper than a failed compile of the whole kernel, which is not cached.
+    type_decls = set()
+    typedefs = type_map.get_typedef_code(type_decls)
+    code = (_scalar.format_type_decls(type_decls) + typedefs + preamble
+            + '\nstatic_assert(sizeof(%s) <= 32, "");\n' % reduce_type)
+    try:
+        compile_with_cache(
+            code, ('--std=c++17',), arch=None,
+            prepend_cupy_headers=True, backend='nvrtc',
+            translate_cucomplex=False, enable_cooperative_groups=False,
+            name_expressions=None, log_stream=None, jitify=False)
+    except CompileException:
+        return False
+    return True
+
+
+# Keys of multi-output kernels whose CUB code did not compile.
+cdef set _cub_failed_keys = set()
 
 
 cdef str _cub_path = _environment.get_cub_path()
@@ -290,7 +331,7 @@ cpdef inline tuple _can_use_cub_block_reduction(
     parameters, otherwise returns None.
     '''
     cdef tuple axis_permutes_cub
-    cdef _ndarray_base in_arr
+    cdef _ndarray_base in_arr, out_arr
     cdef Py_ssize_t contiguous_size = 1
     cdef str order
 
@@ -300,8 +341,8 @@ cpdef inline tuple _can_use_cub_block_reduction(
         warnings.warn('CUB headers are not found.', RuntimeWarning)
         return None
 
-    # we currently support reductions with 1 input and 1 output
-    if len(in_args) != 1 or len(out_args) != 1:
+    # we currently support reductions with 1 input and 1 or more outputs
+    if len(in_args) != 1 or len(out_args) < 1:
         return None
 
     in_arr = in_args[0]
@@ -325,6 +366,11 @@ cpdef inline tuple _can_use_cub_block_reduction(
         axis_permutes_cub = out_axis + reduce_axis
     else:
         return None
+    # CUB writes outputs linearly, ignoring their strides
+    for out_arr in out_args:
+        if not (out_arr._c_contiguous
+                or order == 'F' and out_arr._f_contiguous):
+            return None
     if axis_permutes_cub != tuple(range(in_arr.ndim)):
         return None
 
@@ -431,7 +477,6 @@ cdef inline void _cub_two_pass_launch(
        does reduction over 1 block of threads
     '''
 
-    cdef list out_args_2nd_pass = [out_args[0]]
     cdef Py_ssize_t contiguous_size, out_block_num
     cdef function.Function func
     cdef memory.MemoryPointer memptr
@@ -448,11 +493,10 @@ cdef inline void _cub_two_pass_launch(
     # Because we can't know sizeof(reduce_type) in advance, here we
     # conservatively assume it's 32 bytes and allocate a work area
     memptr = memory.alloc(out_block_num * 32)
-    out_args[0] = memptr
 
     # ************************ 1st pass ************************
     name += '_pass1'
-    inout_args = [in_args[0], out_args[0],
+    inout_args = [in_args[0], memptr,
                   _cub_convert_to_c_scalar(segment_size, contiguous_size),
                   _cub_convert_to_c_scalar(segment_size, segment_size)]
 
@@ -476,7 +520,8 @@ cdef inline void _cub_two_pass_launch(
     # Retrieve the kernel function
     func = _SimpleCubReductionKernel_get_cached_function(
         pre_map_expr, reduce_expr, post_map_expr1, reduce_type,
-        params,
+        params if len(out_args) == 1 else (
+            params[:1] + _get_param_info('T out0', False) + params[-2:]),
         _kernel._get_arginfos(inout_args),
         type_map,
         name, block_size, identity, preamble,
@@ -493,11 +538,9 @@ cdef inline void _cub_two_pass_launch(
     name = name[:-1] + '2'
     contiguous_size = out_block_num
     out_block_num = 1
-    in_args = out_args
-    out_args = out_args_2nd_pass
-    inout_args = [in_args[0], out_args[0],
-                  _cub_convert_to_c_scalar(segment_size, contiguous_size),
-                  _cub_convert_to_c_scalar(segment_size, segment_size)]
+    inout_args = [memptr] + out_args + [
+        _cub_convert_to_c_scalar(segment_size, contiguous_size),
+        _cub_convert_to_c_scalar(segment_size, segment_size)]
 
     # For mean()
     if 'mean' in name:
@@ -509,7 +552,7 @@ cdef inline void _cub_two_pass_launch(
 
     # Retrieve the kernel function
     func = _SimpleCubReductionKernel_get_cached_function(
-        'in0', reduce_expr, post_map_expr2, reduce_type,
+        params[0].name, reduce_expr, post_map_expr2, reduce_type,
         params,
         _kernel._get_arginfos(inout_args),
         type_map,
@@ -625,6 +668,9 @@ cdef bint _try_to_call_cub_reduction(
     cdef Py_ssize_t i
     cdef Py_ssize_t contiguous_size = -1
     cdef Py_ssize_t block_size, block_stride, out_block_num = 0
+    cdef Py_ssize_t nout = len(out_args)
+    cdef _ndarray_base out
+    cdef bint f_order
 
     # decide to use CUB or not
     can_use_cub = _can_use_cub_block_reduction(
@@ -632,15 +678,24 @@ cdef bint _try_to_call_cub_reduction(
 
     if can_use_cub is None:
         return False
-
     axis_permutes, contiguous_size, full_reduction = can_use_cub
+
+    # The CUB template does not cover every multi-output kernel (reduce
+    # types over the 32-byte work area, names clashing with its locals,
+    # _in_ind), so those fall back to the generic kernel instead of failing.
+    if nout > 1:
+        failed_key = (self.name, self._params, map_expr, reduce_expr,
+                      post_map_expr, reduce_type, type_map, self.preamble,
+                      full_reduction)
+        if failed_key in _cub_failed_keys or not _cub_reduce_type_fits(
+                reduce_type, type_map, self.preamble):
+            return False
+        in_args = list(in_args)  # keep the caller's args for the fallback
 
     in_shape = _reduction._set_permuted_args(
         in_args, axis_permutes, a_shape, self.in_params)
 
-    if in_args[0]._f_contiguous:
-        ret._set_contiguous_strides(ret.dtype.itemsize, False)
-        out_args[0] = ret
+    f_order = in_args[0]._f_contiguous
 
     if not full_reduction:  # just need one pass
         out_block_num = 1  # = number of segments
@@ -658,7 +713,7 @@ cdef bint _try_to_call_cub_reduction(
     else:
         size_type = 'int32'
     type_map = _kernel._TypeMap(type_map._pairs + (('sizeT', size_type),))
-    params = (self._params[0:2]
+    params = (self._params[0:1 + nout]
               + _get_param_info(size_type + ' _segment_size', True)
               + _get_param_info(size_type + ' _array_size', True))
 
@@ -667,50 +722,63 @@ cdef bint _try_to_call_cub_reduction(
     # 2. pre-/post- maps might not contain in0/out0
     # 3. type_map does not contain the expected names (type_in0_raw and
     #    type_out0_raw)
+    # With several outputs the names are kept and only 3. applies.
     cdef str old_in0 = params[0].name, old_out0 = params[1].name
-    if old_in0 != 'in0' or old_out0 != 'out0':
-        # avoid overwriting self's attributes
-        params = (_get_param_info('T in0', True)
-                  + _get_param_info('T out0', False)
-                  + params[2:])
-        map_expr = map_expr.replace(old_in0, 'in0')
-        post_map_expr = post_map_expr.replace(old_out0, 'out0')
+    if nout > 1 or old_in0 != 'in0' or old_out0 != 'out0':
+        if nout == 1:
+            # avoid overwriting self's attributes
+            params = (_get_param_info('T in0', True)
+                      + _get_param_info('T out0', False)
+                      + params[2:])
+            map_expr = map_expr.replace(old_in0, 'in0')
+            post_map_expr = post_map_expr.replace(old_out0, 'out0')
         type_map = _kernel._TypeMap(type_map._pairs + (
             ('type_in0_raw', in_args[0].dtype.type),
             ('type_out0_raw', out_args[0].dtype.type),
         ))
 
-    # Calculate the reduction block dimensions.
-    optimize_context = _optimize_config.get_current_context()
-    if optimize_context is None:
-        # Calculate manually
-        items_per_thread, block_size = _get_cub_block_specs(contiguous_size)
-    else:
-        # Optimize dynamically
-        key = ('cub_reduction',) + key
-        opt_params = optimize_context.get_params(key)
-        if opt_params is None:
-            opt_params = _get_cub_optimized_params(
-                self,
-                optimize_context.config, in_args, out_args,
-                in_shape, out_shape, type_map, map_expr, reduce_expr,
-                post_map_expr, reduce_type, stream,
-                full_reduction, out_block_num, contiguous_size, params)
-            optimize_context.set_params(key, opt_params)
-        items_per_thread, block_size = opt_params
+    try:
+        # Calculate the reduction block dimensions.
+        optimize_context = _optimize_config.get_current_context()
+        if optimize_context is None:
+            # Calculate manually
+            items_per_thread, block_size = _get_cub_block_specs(
+                contiguous_size)
+        else:
+            # Optimize dynamically
+            key = ('cub_reduction',) + key
+            opt_params = optimize_context.get_params(key)
+            if opt_params is None:
+                opt_params = _get_cub_optimized_params(
+                    self,
+                    optimize_context.config, in_args, out_args,
+                    in_shape, out_shape, type_map, map_expr, reduce_expr,
+                    post_map_expr, reduce_type, stream,
+                    full_reduction, out_block_num, contiguous_size, params)
+                optimize_context.set_params(key, opt_params)
+            items_per_thread, block_size = opt_params
 
-    block_stride = block_size * items_per_thread
-    cub_params = (items_per_thread, contiguous_size, full_reduction)
+        block_stride = block_size * items_per_thread
+        cub_params = (items_per_thread, contiguous_size, full_reduction)
 
-    _launch_cub(
-        self,
-        out_block_num,
-        block_size,
-        block_stride,
-        in_args, out_args,
-        in_shape, out_shape,
-        type_map,
-        map_expr, reduce_expr, post_map_expr, reduce_type,
-        stream, params, cub_params)
+        _launch_cub(
+            self,
+            out_block_num,
+            block_size,
+            block_stride,
+            in_args, out_args,
+            in_shape, out_shape,
+            type_map,
+            map_expr, reduce_expr, post_map_expr, reduce_type,
+            stream, params, cub_params)
+    except CompileException:
+        if nout == 1:
+            raise
+        _cub_failed_keys.add(failed_key)
+        return False
 
+    # CUB wrote the outputs in F order; set their strides only once it ran
+    if f_order:
+        for out in out_args:
+            out._set_contiguous_strides(out.dtype.itemsize, False)
     return True
