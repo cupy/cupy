@@ -1639,7 +1639,7 @@ cdef class ufunc:
         readonly dict _routine_cache
         readonly dict _kernel_memo
         readonly object _doc
-        public object __doc__
+        dict __dict__
         readonly object __name__
 
     def __init__(
