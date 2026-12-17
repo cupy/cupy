@@ -54,7 +54,8 @@ def _get_percentile_weightnening_kernel():
         'cupy_percentile_weightnening')
 
 
-def amin(a, axis=None, out=None, keepdims=False):
+def amin(a, axis=None, out=None, keepdims=False, initial=None,
+         where=True):
     """Returns the minimum of an array or the minimum along an axis.
 
     .. note::
@@ -69,6 +70,9 @@ def amin(a, axis=None, out=None, keepdims=False):
         out (cupy.ndarray): Output array.
         keepdims (bool): If ``True``, the axis is remained as an axis of
             size one.
+        initial (scalar): The minimum value of an output element before any
+            input is considered. Required when ``where`` is given.
+        where (cupy.ndarray of bools): Elements to compare for the minimum.
 
     Returns:
         cupy.ndarray: The minimum of ``a``, along the axis if specified.
@@ -84,14 +88,20 @@ def amin(a, axis=None, out=None, keepdims=False):
         if keepdims:
             raise NotImplementedError(
                 'cupy.amin does not support `keepdims` in fusion yet.')
+        if initial is not None or where is not True:
+            raise NotImplementedError(
+                'cupy.amin does not support `initial` and `where` in fusion '
+                'yet.')
         return _fusion_thread_local.call_reduction(
             _statistics.amin, a, axis=axis, out=out)
 
     # TODO(okuta): check type
-    return a.min(axis=axis, out=out, keepdims=keepdims)
+    return a.min(axis=axis, out=out, keepdims=keepdims,
+                 **_util._reduction_kwargs(initial, where))
 
 
-def amax(a, axis=None, out=None, keepdims=False):
+def amax(a, axis=None, out=None, keepdims=False, initial=None,
+         where=True):
     """Returns the maximum of an array or the maximum along an axis.
 
     .. note::
@@ -106,6 +116,9 @@ def amax(a, axis=None, out=None, keepdims=False):
         out (cupy.ndarray): Output array.
         keepdims (bool): If ``True``, the axis is remained as an axis of
             size one.
+        initial (scalar): The maximum value of an output element before any
+            input is considered. Required when ``where`` is given.
+        where (cupy.ndarray of bools): Elements to compare for the maximum.
 
     Returns:
         cupy.ndarray: The maximum of ``a``, along the axis if specified.
@@ -121,11 +134,16 @@ def amax(a, axis=None, out=None, keepdims=False):
         if keepdims:
             raise NotImplementedError(
                 'cupy.amax does not support `keepdims` in fusion yet.')
+        if initial is not None or where is not True:
+            raise NotImplementedError(
+                'cupy.amax does not support `initial` and `where` in fusion '
+                'yet.')
         return _fusion_thread_local.call_reduction(
             _statistics.amax, a, axis=axis, out=out)
 
     # TODO(okuta): check type
-    return a.max(axis=axis, out=out, keepdims=keepdims)
+    return a.max(axis=axis, out=out, keepdims=keepdims,
+                 **_util._reduction_kwargs(initial, where))
 
 
 def nanmin(a, axis=None, out=None, keepdims=False):

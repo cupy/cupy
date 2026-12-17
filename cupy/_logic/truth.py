@@ -15,7 +15,7 @@ _setxorkernel = cupy._core.ElementwiseKernel(
 )
 
 
-def all(a, axis=None, out=None, keepdims=False):
+def all(a, axis=None, out=None, keepdims=False, *, where=True):
     """Tests whether all array elements along a given axis evaluate to True.
 
     Parameters
@@ -29,6 +29,8 @@ def all(a, axis=None, out=None, keepdims=False):
         Output array.
     keepdims : bool
         If ``True``, the axis is remained as an axis of size one.
+    where : cupy.ndarray of bools
+        Elements to include in the test.
 
     Returns
     -------
@@ -44,15 +46,19 @@ def all(a, axis=None, out=None, keepdims=False):
         if keepdims:
             raise NotImplementedError(
                 'cupy.all does not support `keepdims` in fusion yet.')
+        if where is not True:
+            raise NotImplementedError(
+                'cupy.all does not support `where` in fusion yet.')
         return _fusion_thread_local.call_reduction(
             _logic.all, a, axis=axis, out=out)
 
     _util.check_array(a, arg_name='a')
 
-    return a.all(axis=axis, out=out, keepdims=keepdims)
+    return a.all(axis=axis, out=out, keepdims=keepdims,
+                 **_util._reduction_kwargs(None, where))
 
 
-def any(a, axis=None, out=None, keepdims=False):
+def any(a, axis=None, out=None, keepdims=False, *, where=True):
     """Tests whether any array elements along a given axis evaluate to True.
 
     Parameters
@@ -66,6 +72,8 @@ def any(a, axis=None, out=None, keepdims=False):
         Output array.
     keepdims : bool
         If ``True``, the axis is remained as an axis of size one.
+    where : cupy.ndarray of bools
+        Elements to include in the test.
 
     Returns
     -------
@@ -81,12 +89,16 @@ def any(a, axis=None, out=None, keepdims=False):
         if keepdims:
             raise NotImplementedError(
                 'cupy.any does not support `keepdims` in fusion yet.')
+        if where is not True:
+            raise NotImplementedError(
+                'cupy.any does not support `where` in fusion yet.')
         return _fusion_thread_local.call_reduction(
             _logic.any, a, axis=axis, out=out)
 
     _util.check_array(a, arg_name='a')
 
-    return a.any(axis=axis, out=out, keepdims=keepdims)
+    return a.any(axis=axis, out=out, keepdims=keepdims,
+                 **_util._reduction_kwargs(None, where))
 
 
 def in1d(ar1, ar2, assume_unique=False, invert=False):

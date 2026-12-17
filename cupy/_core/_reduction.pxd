@@ -30,13 +30,14 @@ cdef class _AbstractReductionKernel:
         self, KernelArguments kargs, shape_t& in_shape, axis, dtype,
         bint keepdims, bint reduce_dims, int device_id,
         stream, bint try_use_cub=*, bint try_use_cuda_compute=*,
-        bint sort_reduce_axis=*, bint cuda_compute_only=*)
+        bint sort_reduce_axis=*, bint cuda_compute_only=*, initial=*)
 
     cdef bint _launch(
         self, out_block_num, block_size, block_stride,
         in_args, out_args, in_shape, out_shape, types,
         map_expr, reduce_expr, post_map_expr, reduce_type,
-        stream, params) except -1
+        stream, params, list extra_args, str input_code,
+        str output_code) except -1
 
     cdef tuple _get_expressions_and_types(
         self, KernelArguments kargs, dtype)
@@ -49,7 +50,7 @@ cdef class _AbstractReductionKernel:
         self,
         tuple params, tuple arginfos, _kernel._TypeMap types,
         str map_expr, str reduce_expr, str post_map_expr, str reduce_type,
-        Py_ssize_t block_size)
+        Py_ssize_t block_size, str input_code, str output_code)
 
 
 cdef class ReductionKernel(_AbstractReductionKernel):
