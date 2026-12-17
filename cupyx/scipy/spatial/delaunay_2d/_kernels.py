@@ -2345,10 +2345,9 @@ __device__ bool isPointInTriangle(
     *t = 1.0 / (2.0 * A) * unT;
 
     if(eps != 0.0) {
-        return (unS >= 0 &&
-                unT >= 0 &&
-                ((unS + unT + eps) <= 2 * A * sign ||
-                 (unS + unT - eps) <= 2 * A * sign));
+        return (*s >= -eps &&
+                *t >= -eps &&
+                (*s + *t) <= 1.0 + eps);
     }
     return unT >= 0 && unS >= 0 && unS + unT <= 2 * A * sign;
 }
