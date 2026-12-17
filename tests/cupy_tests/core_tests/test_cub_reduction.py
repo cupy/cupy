@@ -159,3 +159,78 @@ class TestSimpleCubReductionKernelMisc(CubReductionTestBase):
             a.sum(axis=0)
 
         _accelerator.set_routine_accelerators(old_routine_accelerators)
+
+    def test_can_use_cub_out_contiguity(self):
+        # F-contiguous input: freshly allocated C-order out is allowed (will be
+        # switched to F-order), but user-provided non-F-contiguous out is not.
+        a_f = cupy.asfortranarray(cupy.ones((_MIN_SIZE, 2, 3)))
+        out_c = cupy.zeros((2, 3), order='C')
+        out_f = cupy.zeros((2, 3), order='F')
+        out_s = cupy.zeros((2, 6))[:, ::2]
+        assert self.can_use([a_f], [out_c], (0,), (1, 2), False) is not None
+        assert self.can_use([a_f], [out_c], (0,), (1, 2), True) is None
+        assert self.can_use([a_f], [out_f], (0,), (1, 2), True) is not None
+        assert self.can_use([a_f], [out_s], (0,), (1, 2), True) is None
+
+        # C-contiguous input: out must be C-contiguous for partial reductions.
+        a_c = cupy.ones((2, 3, _MIN_SIZE), order='C')
+        assert self.can_use([a_c], [out_c], (2,), (0, 1), True) is not None
+        assert self.can_use([a_c], [out_f], (2,), (0, 1), True) is None
+        assert self.can_use([a_c], [out_s], (2,), (0, 1), True) is None
+
+    def test_cub_reduction_user_out_preserves_strides_and_values(self):
+        # Regression test for cupy/cupy#10300.
+        # F-order input with C-order out must not mutate out's strides.
+        a_f = cupy.asfortranarray(
+            cupy.arange(_MIN_SIZE * 2 * 3, dtype=cupy.float64).reshape(
+                _MIN_SIZE, 2, 3
+            )
+        )
+        ref_f = a_f.get().sum(axis=0)
+
+        out_c = cupy.zeros((2, 3), dtype=cupy.float64, order='C')
+        orig_strides = out_c.strides
+        cupy.nansum(a_f, axis=0, out=out_c)
+        assert out_c.flags.c_contiguous
+        assert out_c.strides == orig_strides
+        testing.assert_allclose(out_c, ref_f)
+
+        # F-order input with F-order out keeps using CUB and matches reference.
+        out_f = cupy.zeros((2, 3), dtype=cupy.float64, order='F')
+        cupy.nansum(a_f, axis=0, out=out_f)
+        assert out_f.flags.f_contiguous
+        testing.assert_allclose(out_f, ref_f)
+
+        # F-order input with strided out must not corrupt adjacent memory.
+        base_f = cupy.zeros((2, 6), dtype=cupy.float64)
+        out_view_f = base_f[:, ::2]
+        orig_view_strides = out_view_f.strides
+        cupy.nansum(a_f, axis=0, out=out_view_f)
+        assert out_view_f.strides == orig_view_strides
+        testing.assert_allclose(out_view_f, ref_f)
+        testing.assert_array_equal(base_f[:, 1::2], 0)
+
+        # C-order input with strided out must not corrupt adjacent memory.
+        a_c = cupy.arange(2 * 3 * _MIN_SIZE, dtype=cupy.float64).reshape(
+            2, 3, _MIN_SIZE
+        )
+        ref_c = a_c.get().sum(axis=2)
+
+        base_c = cupy.zeros((2, 6), dtype=cupy.float64)
+        cupy.nansum(a_c, axis=2, out=base_c[:, ::2])
+        testing.assert_allclose(base_c[:, ::2], ref_c)
+        testing.assert_array_equal(base_c[:, 1::2], 0)
+
+        # C-order input with F-order out must not transpose values.
+        out_cf = cupy.zeros((2, 3), dtype=cupy.float64, order='F')
+        cupy.nansum(a_c, axis=2, out=out_cf)
+        assert out_cf.flags.f_contiguous
+        testing.assert_allclose(out_cf, ref_c)
+
+        # Full reduction with keepdims=True must not mutate user out strides.
+        base_1 = cupy.zeros((4, 4, 4), dtype=cupy.float64)
+        out_1 = base_1[:1, :1, :1]
+        orig_1_strides = out_1.strides
+        cupy.nansum(a_f, keepdims=True, out=out_1)
+        assert out_1.strides == orig_1_strides
+        testing.assert_allclose(out_1, a_f.get().sum(keepdims=True))
