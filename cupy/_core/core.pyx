@@ -2464,6 +2464,10 @@ _cupy_header_list = cupy_header_list
 cdef str _cupy_header = ''.join(
     ['#include <%s>\n' % i for i in cupy_header_list])
 
+
+cpdef str _get_cupy_header():
+    return _cupy_header
+
 # Indirect dependencies preloaded for Jitify and legacy HIPRTC.
 cdef list _cupy_extra_header_list = [
     'cupy/complex/complex.h',

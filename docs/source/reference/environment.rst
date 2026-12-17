@@ -42,9 +42,9 @@ Here are the environment variables that CuPy uses at runtime.
 
   If set to ``1``, precompiled headers (PCH) will be used to drastically speed up compilation when many kernels are compiled
   (e.g. because the CuPy kernel cache is empty or due to ``CUPY_CACHE_IN_MEMORY``).
-  I.e. if set, CuPy always passes the ``--pch`` option to all NVRTC kernel compilations.
+  I.e. if set, CuPy passes the ``--pch`` option to NVRTC kernel compilations (unless an explicit PCH option is already provided) and raises NVRTC's process-wide default 256 MiB PCH heap limit to 512 MiB unless ``NVRTC_PCH_HEAP_SIZE`` or ``NVRTC_DISABLE_PCH`` is set, or the heap size was already configured (e.g. via ``cuda.bindings.nvrtc.nvrtcSetPCHHeapSize``).
 
-  PCH does come at at the cost of temporary files which can be configured further, see:
+  PCH comes at the cost of per-process temporary ``.pch`` files in ``TMPDIR`` (roughly 14 MiB for basic CuPy headers and 245--310 MiB per prefix for CCCL/CUB or ``std`` type-trait kernels), which can be configured further, see:
   https://docs.nvidia.com/cuda/nvrtc/index.html#precompiled-header-pch-cuda-12-8
 
   The option is only available for CUDA 12.8 or later.

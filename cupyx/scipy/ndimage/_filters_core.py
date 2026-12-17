@@ -188,16 +188,15 @@ def _call_kernel(kernel, input, weights, output, structure=None,
 
 
 if runtime.is_hip:
+    _header_preamble = ''
     includes = r'''
 // workaround for HIP: line begins with #include
 #include <cupy/math_constants.h>
 #include <type_traits>
 '''
 else:
+    _header_preamble = '#include <cupy/cuda_workaround.h>\n'
     includes = r'''
-#include <cupy/cuda_workaround.h>  // provide C++ std:: coverage
-#include <cupy/math_constants.h>
-
 template<> struct std::is_floating_point<float16> : std::true_type {};
 template<> struct std::is_signed<float16> : std::true_type {};
 '''
@@ -348,6 +347,7 @@ def _generate_nd_kernel(name, pre, found, post, modes, w_shape, int_type,
     if has_mask:
         name += '_with_mask'
     preamble = includes + _CAST_FUNCTION + preamble
-    return cupy.ElementwiseKernel(in_params, out_params, operation, name,
-                                  reduce_dims=False, preamble=preamble,
-                                  options=options)
+    return cupy.ElementwiseKernel(
+        in_params, out_params, operation, name,
+        reduce_dims=False, preamble=preamble,
+        options=options, _header_preamble=_header_preamble)

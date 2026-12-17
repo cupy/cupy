@@ -393,3 +393,74 @@ class TestElementwiseKernelTexture(unittest.TestCase):
         out_arr = ker(*args)
         expected = in_arr + data
         testing.assert_allclose(out_arr, expected)
+
+
+class TestHeaderPreambleOrdering:
+
+    @pytest.mark.thread_unsafe(reason='Modifies _error_on_unknown_header')
+    def test_user_preamble_include_sees_generated_typedef(
+            self, tmp_path, monkeypatch):
+        from cupy._core import _header_cache_keys
+
+        # User headers included via preamble (even under <cuda/...> via -I)
+        # must remain after generated parameter typedefs (T).
+        cuda_dir = tmp_path / 'cuda'
+        cuda_dir.mkdir()
+        (cuda_dir / 'user_typedef_helper.cuh').write_text(
+            '__device__ inline T add_typedef_one(T v) { return v + T(1); }\n'
+        )
+        monkeypatch.setattr(
+            _header_cache_keys, '_error_on_unknown_header', False
+        )
+
+        kern = cupy.ElementwiseKernel(
+            'T x',
+            'T y',
+            'y = add_typedef_one(x)',
+            'test_user_typedef_header',
+            preamble='#include <cuda/user_typedef_helper.cuh>\n',
+            options=(f'-I{tmp_path}',),
+        )
+        x = cupy.arange(16, dtype=cupy.float32)
+        y = kern(x)
+        testing.assert_array_equal(y, x + 1)
+
+        code = next(iter(kern.cached_codes.values()))
+        assert code.index('typedef float T;') < code.index(
+            '#include <cuda/user_typedef_helper.cuh>'
+        )
+
+    def test_internal_header_preamble_precedes_typedef(self):
+        kern = cupy.ElementwiseKernel(
+            'T x',
+            'T y',
+            'y = x + T(2)',
+            'test_internal_hdr_preamble',
+            _header_preamble='#include <cupy/math_constants.h>\n',
+        )
+        x = cupy.arange(8, dtype=cupy.float32)
+        y = kern(x)
+        testing.assert_array_equal(y, x + 2)
+
+        code = next(iter(kern.cached_codes.values()))
+        assert code.index('#include <cupy/math_constants.h>') < code.index(
+            'typedef float T;'
+        )
+
+    @pytest.mark.skipif(runtime.is_hip, reason='translate_cucomplex is CUDA')
+    def test_get_cupy_header_immutable_after_translate_cucomplex(self):
+        import importlib
+        from cupyx.scipy.ndimage import _spline_prefilter_core
+
+        expected = cupy._core.core._get_cupy_header()
+        rk = cupy.RawKernel(
+            '#include <cuComplex.h>\n'
+            'extern "C" __global__ void k_cplx(cuFloatComplex* x) {}\n',
+            'k_cplx',
+            translate_cucomplex=True,
+        )
+        rk.compile()
+
+        assert cupy._core.core._get_cupy_header() == expected
+        importlib.reload(_spline_prefilter_core)
+        assert _spline_prefilter_core._FILTER_GENERAL.startswith(expected)

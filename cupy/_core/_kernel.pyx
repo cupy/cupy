@@ -80,14 +80,15 @@ cpdef str _full_mask_hex():
 
 cdef str _get_simple_elementwise_kernel_code(
         tuple params_, tuple arginfos, str operation, str name,
-        _TypeMap type_map, str preamble, str loop_prep='', str after_loop=''):
+        _TypeMap type_map, str preamble, str loop_prep='', str after_loop='',
+        str header_preamble=''):
     type_decls = set()
     params = _get_kernel_params(params_, arginfos, type_decls)
     typedef_preamble = type_map.get_typedef_code(type_decls)
 
     # No loop unrolling due to avoid 64-bit division
     module_code = string.Template('''
-    ${type_decls}${typedef_preamble}
+${header_preamble}    ${type_decls}${typedef_preamble}
     ${preamble}
     extern "C" __global__ void ${name}(${params}) {
       ${loop_prep};
@@ -99,6 +100,7 @@ cdef str _get_simple_elementwise_kernel_code(
       ${after_loop};
     }
     ''').substitute(
+        header_preamble=header_preamble,
         typedef_preamble=typedef_preamble,
         params=params,
         type_decls=_scalar.format_type_decls(type_decls),
@@ -119,10 +121,10 @@ cdef function.Function _get_simple_elementwise_kernel_from_code(
 cdef function.Function _get_simple_elementwise_kernel(
         tuple params, tuple arginfos, str operation, str name,
         _TypeMap type_map, str preamble, str loop_prep='', str after_loop='',
-        tuple options=()):
+        tuple options=(), str header_preamble=''):
     code = _get_simple_elementwise_kernel_code(
         params, arginfos, operation, name, type_map, preamble, loop_prep,
-        after_loop
+        after_loop, header_preamble
     )
     return _get_simple_elementwise_kernel_from_code(name, code, options)
 
@@ -1001,7 +1003,8 @@ cdef _numpy_result_type = numpy.result_type
 def _get_elementwise_kernel_code(
         tuple arginfos, _TypeMap type_map,
         tuple params, str operation, str name,
-        str preamble, str loop_prep='', str after_loop='', tuple options=()):
+        str preamble, str loop_prep='', str after_loop='', tuple options=(),
+        str _header_preamble=''):
     cdef _ArgInfo arginfo
 
     op = []
@@ -1025,17 +1028,18 @@ def _get_elementwise_kernel_code(
 
     return _get_simple_elementwise_kernel_code(
         params, arginfos, operation, name, type_map,
-        preamble, loop_prep, after_loop)
+        preamble, loop_prep, after_loop, _header_preamble)
 
 
 @_util.memoize(for_each_device=True)
 def _get_elementwise_kernel(
         tuple arginfos, _TypeMap type_map,
         tuple params, str operation, str name,
-        str preamble, str loop_prep='', str after_loop='', tuple options=()):
+        str preamble, str loop_prep='', str after_loop='', tuple options=(),
+        str _header_preamble=''):
     cdef str code = _get_elementwise_kernel_code(
         arginfos, type_map, params, operation, name, preamble, loop_prep,
-        after_loop
+        after_loop, options, _header_preamble
     )
     return _get_simple_elementwise_kernel_from_code(name, code, options)
 
@@ -1491,7 +1495,7 @@ cdef str fix_cast_expr(src_type, dst_type, str expr):
 cdef function.Function _get_ufunc_kernel(
         tuple in_types, tuple out_types, routine, tuple arginfos,
         bint has_where, params,
-        name, preamble, loop_prep):
+        name, preamble, loop_prep, str header_preamble=''):
     cdef _ArgInfo arginfo
     cdef str str_type, str_var
 
@@ -1564,7 +1568,8 @@ cdef function.Function _get_ufunc_kernel(
     # the default value. See https://github.com/cython/cython/issues/1630.
     return _get_simple_elementwise_kernel(
         params, arginfos, operation, name, type_map, preamble,
-        loop_prep=loop_prep, after_loop='', options=("--std=c++17",))
+        loop_prep=loop_prep, after_loop='', options=("--std=c++17",),
+        header_preamble=header_preamble)
 
 
 cdef inline int _get_kind_score(kind) except -1:
@@ -1628,6 +1633,7 @@ cdef class ufunc:
         # routines based on explicitly given output dtype
         readonly _Ops _out_ops
         readonly object _preamble
+        readonly str _header_preamble
         readonly object _loop_prep
         readonly object _default_casting
         readonly object _cutensor_op
@@ -1645,7 +1651,7 @@ cdef class ufunc:
     def __init__(
             self, name, nin, nout, _Ops ops, preamble='', loop_prep='', doc='',
             default_casting=None, *, _Ops out_ops=None, cutensor_op=None,
-            scatter_op=None):
+            scatter_op=None, str header_preamble=''):
         self.name = name
         self.__name__ = name
         self.nin = nin
@@ -1654,6 +1660,7 @@ cdef class ufunc:
         self._ops = ops
         self._out_ops = out_ops
         self._preamble = preamble
+        self._header_preamble = header_preamble
         self._loop_prep = loop_prep
         self._doc = doc
         self.__doc__ = doc
@@ -1831,7 +1838,8 @@ cdef class ufunc:
             params = self._params_with_where if has_where else self._params
             kern = _get_ufunc_kernel(
                 in_dtypes, out_dtypes, op.routine, arginfos, has_where,
-                params, name, self._preamble, self._loop_prep)
+                params, name, self._preamble, self._loop_prep,
+                self._header_preamble)
             kern = self._kernel_memo.setdefault(key, kern)
         return kern
 
@@ -2174,11 +2182,12 @@ cdef class _Ops:
 cpdef create_ufunc(name, ops, routine=None, preamble='', doc='',
                    default_casting=None, loop_prep='', out_ops=None,
                    cutensor_op=None, scatter_op=None,
-                   promote_types=None):
+                   promote_types=None, str header_preamble=''):
     ops_ = _Ops.from_tuples(ops, routine, promote_types)
     _out_ops = None if out_ops is None else _Ops.from_tuples(
         out_ops, routine, promote_types)
     return ufunc(
         name, ops_.nin, ops_.nout, ops_, preamble,
         loop_prep, doc, default_casting=default_casting, out_ops=_out_ops,
-        cutensor_op=cutensor_op, scatter_op=scatter_op)
+        cutensor_op=cutensor_op, scatter_op=scatter_op,
+        header_preamble=header_preamble)

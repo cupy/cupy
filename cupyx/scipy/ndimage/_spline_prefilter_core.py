@@ -190,9 +190,7 @@ def _get_spline1d_code(mode, poles, n_boundary):
     return textwrap.dedent('\n'.join(code)).format(n_boundary=n_boundary)
 
 
-_FILTER_GENERAL = '''
-#include "cupy/carray.cuh"
-#include "cupy/complex.cuh"
+_FILTER_GENERAL = cupy._core.core._get_cupy_header() + '''
 {type_decls}
 
 typedef {data_type} T;
