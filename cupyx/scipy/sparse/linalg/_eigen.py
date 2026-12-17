@@ -384,6 +384,14 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         cublas.dotc(V[k], u, out=alpha[k])
         u -= alpha[k] * V[k]
         u -= V[:k].T @ beta_k
+        # Restart-vector drift (gh-10257): beta_k is the PREDICTED coupling
+        # row from the Ritz arrowhead, never measured. Every other vector in
+        # the sweep is reorthogonalized against measured overlaps. Measure
+        # them here too, one classical Gram-Schmidt pass. alpha[k] absorbs
+        # the V[k] component the pass removes, or T stops matching V A V^H.
+        c = V[:k + 1].conj() @ u
+        u -= V[:k + 1].T @ c
+        alpha[k] += c[k]
         cublas.nrm2(u, out=beta[k])
         # NaN-proof normalization: beta[k] = ||u||, so the division is finite
         # for beta[k] > 0; an exact zero (restart subspace invariant) yields a
