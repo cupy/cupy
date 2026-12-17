@@ -1981,6 +1981,11 @@ cdef class _ndarray_base:
                                  'array value')
             inout += out
             kwargs['out'] = out[0]
+        if kwargs.get('where') is not None:
+            inout += (kwargs['where'],)
+            if method == '__call__':
+                # NumPy drops out=None, so whether it was passed is unknown.
+                kwargs.setdefault('out', None)
 
         if method in (
                 '__call__', 'outer', 'at', 'reduce', 'accumulate', 'reduceat'
