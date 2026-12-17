@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import cupy
 from cupy import testing
-from cupy_backends.cuda.api import runtime
 from cupyx import jit
 
 
@@ -23,7 +22,7 @@ class TestCubWarpReduce:
             if j == 0:
                 y[i] = aggregate
 
-        warp_size = 64 if runtime.is_hip else 32
+        warp_size = cupy._core._get_warpsize()
         h, w = (32, warp_size)
         x = testing.shaped_random((h, w), dtype=dtype)
         y = testing.shaped_random((h,), dtype=dtype)
@@ -47,7 +46,7 @@ class TestCubWarpReduce:
             if j == 0:
                 y[i] = aggregate
 
-        warp_size = 64 if runtime.is_hip else 32
+        warp_size = cupy._core._get_warpsize()
         h, w = (32, warp_size)
         x = testing.shaped_random((h, w), dtype=dtype)
         y = testing.shaped_random((h,), dtype=dtype)
@@ -71,7 +70,7 @@ class TestCubWarpReduce:
             if j == 0:
                 y[i] = aggregate
 
-        warp_size = 64 if runtime.is_hip else 32
+        warp_size = cupy._core._get_warpsize()
         h, w = (32, warp_size)
         x = testing.shaped_random((h, w), dtype=dtype)
         y = testing.shaped_random((h,), dtype=dtype)
