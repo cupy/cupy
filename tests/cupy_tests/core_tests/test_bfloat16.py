@@ -6,6 +6,7 @@ import pytest
 import cupy
 from cupy.cuda import runtime
 from cupy import testing
+from cupy._core import _accelerator
 
 
 if not runtime.is_hip and cupy.cuda.get_local_runtime_version() < 12020:
@@ -31,7 +32,9 @@ TEST_VALUES = numpy.array(
 
 
 def _assert_sorting_equal(result, expected, reference, axis):
-    if reference.ndim > 1 and axis is not None:
+    if ((reference.ndim > 1 and axis is not None)
+            or _accelerator.ACCELERATOR_CUDA_COMPUTE
+            not in _accelerator.get_routine_accelerators()):
         testing.assert_array_equal(result, expected)
         return
 

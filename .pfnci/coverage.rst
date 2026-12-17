@@ -2737,7 +2737,7 @@ CuPy CI Test Coverage
      - 
    * - 
      - 2.4
-     - 10
+     - 9
      - 
      - 
      - 
@@ -2775,13 +2775,13 @@ CuPy CI Test Coverage
      - 
      - 
      - 
-     - ✅
+     - 
      - 
      - ✅
      - ✅
    * - 
      - 2.5
-     - 7
+     - 8
      - 
      - 
      - 
@@ -2819,7 +2819,7 @@ CuPy CI Test Coverage
      - 
      - 
      - 
-     - 
+     - ✅
      - 
      - 
      - 

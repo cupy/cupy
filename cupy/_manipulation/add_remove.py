@@ -6,6 +6,7 @@ import numpy
 import cupy
 import math
 from cupy import _core
+from cupy import _util
 from cupy._warnings import warn_external
 
 
@@ -401,7 +402,15 @@ def _unique_1d(ar, return_index=False, return_inverse=False,
 
     ret = ret,
     if return_index:
-        ret += perm[mask],
+        index = perm[mask]
+        if equal_nan and aux.size and (
+                aux.dtype.kind == 'f' or aux.dtype.type is _util.BF16):
+            # The NaN group comes last; report its first occurrence like
+            # NumPy, as a radix sort may order NaNs by their bits.
+            nan = cupy.isnan(aux)
+            first_nan = cupy.where(nan, perm, perm.size).min()
+            index[-1:] = cupy.where(nan[-1:], first_nan, index[-1:])
+        ret += index,
     if return_inverse:
         imask = cupy.cumsum(mask) - 1
         inv_idx = cupy.empty(mask.shape, dtype=cupy.intp)
