@@ -197,14 +197,69 @@ def _correlate_or_convolve(input, weights, output, mode, cval, origin,
     return output
 
 
+_CORRELATE_PREAMBLE = """
+template <class T>
+__device__ __forceinline__ void _correlate_acc(
+        T& sum, T& /*comp*/, T xval, T wval) {
+    sum += xval * wval;
+}
+
+template <>
+__device__ __forceinline__ void _correlate_acc<float>(
+        float& sum, float& comp, float xval, float wval) {
+    float p = __fmul_rn(xval, wval);
+    float e = fmaf(xval, wval, -p);
+    float t = sum + p;
+    float v = t - sum;
+    float q = (sum - (t - v)) + (p - v);
+    sum = t;
+    comp += q + e;
+}
+
+template <>
+__device__ __forceinline__ void _correlate_acc<complex<float>>(
+        complex<float>& sum, complex<float>& comp,
+        complex<float> xval, complex<float> wval) {
+    float sr = sum.real(), cr = comp.real();
+    float si = sum.imag(), ci = comp.imag();
+    _correlate_acc<float>(sr, cr, xval.real(), wval.real());
+    _correlate_acc<float>(sr, cr, -xval.imag(), wval.imag());
+    _correlate_acc<float>(si, ci, xval.real(), wval.imag());
+    _correlate_acc<float>(si, ci, xval.imag(), wval.real());
+    sum = complex<float>(sr, si);
+    comp = complex<float>(cr, ci);
+}
+
+template <class T>
+__device__ __forceinline__ T _correlate_fin(T sum, T /*comp*/) {
+    return sum;
+}
+
+template <>
+__device__ __forceinline__ float _correlate_fin<float>(
+        float sum, float comp) {
+    return isfinite(sum) ? (sum + comp) : sum;
+}
+
+template <>
+__device__ __forceinline__ complex<float> _correlate_fin<complex<float>>(
+        complex<float> sum, complex<float> comp) {
+    return complex<float>(
+        isfinite(sum.real()) ? (sum.real() + comp.real()) : sum.real(),
+        isfinite(sum.imag()) ? (sum.imag() + comp.imag()) : sum.imag());
+}
+"""
+
+
 @cupy._util.memoize(for_each_device=True)
 def _get_correlate_kernel(modes, w_shape, int_type, offsets, cval):
     return _filters_core._generate_nd_kernel(
         'correlate',
-        'W sum = (W)0;',
-        'sum += cast<W>({value}) * wval;',
-        'y = cast<Y>(sum);',
-        modes, w_shape, int_type, offsets, cval, ctype='W')
+        'W sum = (W)0; W comp = (W)0;',
+        '_correlate_acc(sum, comp, cast<W>({value}), wval);',
+        'y = cast<Y>(_correlate_fin(sum, comp));',
+        modes, w_shape, int_type, offsets, cval, ctype='W',
+        preamble=_CORRELATE_PREAMBLE)
 
 
 def _run_1d_correlates(input, axes, params, get_weights, output, modes, cval,
@@ -449,6 +504,34 @@ def gaussian_filter(input, sigma, order=0, output=None, mode="reflect",
     return _run_1d_correlates(input, axes, params, get, output, modes, cval, 0)
 
 
+def _rebalance_gaussian_weights_float32(phi_x):
+    """Symmetrically adjust float32 order-0 Gaussian weights so their
+    float64 sum stays as close to 1.0 as possible."""
+    w = phi_x.astype(numpy.float32)
+    r = len(w) // 2
+    rem = 1.0 - float(w.sum(dtype=numpy.float64))
+    if rem == 0.0:
+        return w
+    w[r] = numpy.float32(float(w[r]) + rem)
+    rem = 1.0 - float(w.sum(dtype=numpy.float64))
+    for k in range(1, r + 1):
+        if rem == 0.0:
+            break
+        wk = float(w[r - k])
+        if wk == 0.0:
+            break
+        cand = numpy.float32(wk + 0.5 * rem)
+        cand_f = float(cand)
+        if cand_f <= 0.0 or cand_f == wk:
+            continue
+        new_rem = rem - 2.0 * (cand_f - wk)
+        if abs(new_rem) < abs(rem):
+            w[r - k] = cand
+            w[r + k] = cand
+            rem = new_rem
+    return w
+
+
 def _gaussian_kernel1d(sigma, order, radius, dtype=cupy.float64):
     """
     Computes a 1-D Gaussian correlation kernel.
@@ -461,7 +544,9 @@ def _gaussian_kernel1d(sigma, order, radius, dtype=cupy.float64):
     phi_x /= phi_x.sum()
 
     if order == 0:
-        return cupy.asarray(phi_x)
+        if numpy.dtype(dtype) in (numpy.float32, numpy.complex64):
+            phi_x = _rebalance_gaussian_weights_float32(phi_x)
+        return cupy.asarray(phi_x, dtype=dtype)
 
     # f(x) = q(x) * phi(x) = q(x) * exp(p(x))
     # f'(x) = (q'(x) + q(x) * p'(x)) * phi(x)
