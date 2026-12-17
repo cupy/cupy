@@ -104,6 +104,8 @@ def get_cache_key(source, options=(), jitify=False):
     """Select group keys before internal compiler flags/paths are added."""
     cache = HEADER_CACHE_KEYS
     for option in options:
+        if option == '--fmad=false':
+            continue  # Arithmetic contraction has no effect on headers.
         if not option.startswith((
                 '-D', '--define-macro=', '-std', '--std', '-O', '-w')):
             if _error_on_unknown_header:

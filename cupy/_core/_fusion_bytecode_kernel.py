@@ -122,51 +122,7 @@ def ctype(dtype):
                           'float32 or float64 values') from None
 
 
-class Compiler:
-    def __init__(self, function, args, analyzer, name):
-        self.function = function
-        self.name = name
-        self.entry = analyzer.analyse(function)
-        self.args = args
-        self.locals = {}
-        self.declarations = []
-        self.lines = []
-        self.parameters = []
-        self.buffers = []
-        self.stack_targets = {}
-        self.target_defined = {}
-        self.visited_defined = {}
-        self.defined = set()
-        self.stack = []
-        self.serial = 0
-        self.parallel_loop = None
-        self.accumulators = set()
-        self.zero_locals = set()
-        self.used_loop = False
-        self.result_dtype = None
-        self.array_arg = None
-        self.input_array = None
-        self.rebound_input = None
-        self.filtered_input = False
-        self.element_locals = set()
-        self.element_loop_seen = False
-        self.current = None
-        self.operations = []
-        self.phases = []
-
-    def fail(self, message):
-        raise Unsupported(f'{self.function.__qualname__}: bytecode '
-                          f'{self.current}: {message}')
-
-    def emit(self, line):
-        self.lines.append(line)
-
-    def temporary(self, dtype, prefix='t'):
-        name = f'{prefix}{self.serial}'
-        self.serial += 1
-        self.declarations.append(f'{ctype(dtype)} {name};')
-        return name
-
+class DeviceExpressions:
     def scalar(self, value):
         if isinstance(value, Expr):
             return value
@@ -182,11 +138,6 @@ class Compiler:
         if type(value) is bool:
             code = 'true' if value else 'false'
         return Expr(code, dtype, weak=type(value))
-
-    def collective(self):
-        if self.parallel_loop is not None:
-            self.fail('Collectives and array writes inside element iteration '
-                      'are unsupported')
 
     def binary(self, symbol, left, right):
         if symbol == '**' and type(right) is int and right == 2:
@@ -249,6 +200,57 @@ class Compiler:
                            dtype=np.dtype(bool),
                            weak=bool if value.weak else None)
         return replace(value, code=f'({symbol}({value.code}))')
+
+
+class Compiler(DeviceExpressions):
+    def __init__(self, function, args, analyzer, name):
+        self.function = function
+        self.name = name
+        self.entry = analyzer.analyse(function)
+        self.args = args
+        self.locals = {}
+        self.declarations = []
+        self.lines = []
+        self.parameters = []
+        self.buffers = []
+        self.stack_targets = {}
+        self.target_defined = {}
+        self.visited_defined = {}
+        self.defined = set()
+        self.stack = []
+        self.serial = 0
+        self.parallel_loop = None
+        self.accumulators = set()
+        self.zero_locals = set()
+        self.used_loop = False
+        self.result_dtype = None
+        self.array_arg = None
+        self.input_array = None
+        self.rebound_input = None
+        self.filtered_input = False
+        self.element_locals = set()
+        self.element_loop_seen = False
+        self.current = None
+        self.operations = []
+        self.phases = []
+
+    def fail(self, message):
+        raise Unsupported(f'{self.function.__qualname__}: bytecode '
+                          f'{self.current}: {message}')
+
+    def emit(self, line):
+        self.lines.append(line)
+
+    def temporary(self, dtype, prefix='t'):
+        name = f'{prefix}{self.serial}'
+        self.serial += 1
+        self.declarations.append(f'{ctype(dtype)} {name};')
+        return name
+
+    def collective(self):
+        if self.parallel_loop is not None:
+            self.fail('Collectives and array writes inside element iteration '
+                      'are unsupported')
 
     def buffer(self, dtype):
         self.collective()
@@ -746,16 +748,16 @@ class Compiler:
         return Plan(execute, lambda *args: True, [], source, report)
 
 
-class Executable:
+class Launcher:
     # Initial heuristic; benchmark whole calls before lowering the crossover.
     single_block_limit = 16384
     elements_per_block = 4096
 
-    def __init__(self, source, array_arg, buffers, dtype, *, block_limit=None,
-                 name='iterative'):
-        self.source, self.array_arg = source, array_arg
-        self.buffers, self.dtype = buffers, dtype
-        self.name = name
+    def __init__(self, source, name, *, collective=True, reduction=False,
+                 block_limit=None, options=()):
+        self.source, self.name = source, name
+        self.collective, self.reduction = collective, reduction
+        self.options = options
         if block_limit is not None and block_limit < 1:
             raise ValueError('block_limit must be positive')
         self.block_limit = block_limit
@@ -766,7 +768,10 @@ class Executable:
     def _launch(self, size):
         device = cp.cuda.runtime.getDevice()
         cooperative = size > self.single_block_limit and self.block_limit != 1
-        if cooperative:
+        if not self.collective:
+            blocks = min(65535, (size + 255) // 256)
+            cooperative = False
+        elif cooperative:
             capacity = self.devices.get(device)
             if capacity is None:
                 attributes = cp.cuda.Device(device).attributes
@@ -790,27 +795,34 @@ class Executable:
             cooperative = blocks > 1
         else:
             blocks = 1
-        kind = 'cooperative_grid' if cooperative else 'single_block'
+        kind = ('cooperative_grid' if cooperative else
+                'grid' if blocks > 1 else 'single_block')
         if (self.schedule.get('blocks') != blocks
                 or self.schedule.get('device') != device):
+            scratch = 8 * blocks if self.reduction and blocks > 1 else 0
             self.schedule.update(kind=kind, blocks=blocks,
                                  device=device, cooperative=cooperative,
-                                 reduction_workspace_bytes=(8 * blocks
-                                                            if blocks > 1
-                                                            else 0))
+                                 reduction_workspace_bytes=scratch)
         return self._kernel(device, cooperative), blocks
 
     def _kernel(self, device, cooperative):
         key = device, cooperative
         kernel = self.kernels.get(key)
         if kernel is None:
-            options = ('--std=c++17',)
+            options = ('--std=c++17', *self.options)
             if cooperative:
                 options += ('-DCOOPERATIVE',)
             kernel = cp.RawKernel(self.source, self.name, options=options,
                                   enable_cooperative_groups=cooperative)
             self.kernels[key] = kernel
         return kernel
+
+
+class Executable(Launcher):
+    def __init__(self, source, array_arg, buffers, dtype, *, block_limit=None,
+                 name='iterative'):
+        super().__init__(source, name, reduction=True, block_limit=block_limit)
+        self.array_arg, self.buffers, self.dtype = array_arg, buffers, dtype
 
     def __call__(self, *args):
         array = args[self.array_arg]

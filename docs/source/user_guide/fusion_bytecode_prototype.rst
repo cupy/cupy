@@ -193,12 +193,35 @@ aliasing, overlapping assignments use CuPy's implementation, and errors
 preserve preceding effects without replay. General indexed writes inside a
 cooperative device loop are not implemented.
 
-Short host-known ``range`` loops containing library operations can be expanded
-during analysis on CPython 3.14, up to 32 total iterations. Input integer bounds
-are guarded, so changing a bound selects another plan. This is bounded
-specialization, not a general host-loop executor. Library calls in
-device-dependent loops remain unsupported. Ordinary device loops continue to
-use the single-kernel path described below. Dispatch occurs at analysis;
+On CPython 3.14, a straight-line ``range(steps)`` loop in the decorated
+function can reuse a compiled body when ``steps`` is a Python integer argument
+and the body updates an array through indexed assignment, an in-place
+operator, or a ufunc with ``out=``. The body can swap existing buffers of
+matching dtype and rank. Other bindings from before the loop must retain
+their values, and the body cannot branch or depend on analysis-time guards.
+Each iteration runs in order on the current stream. Changing the step
+count reuses the plan. The :ref:`heat equation use case <fusion_heat_equation>`
+shows a double-buffered stencil using ordinary slices and zero-valued
+ghost cells.
+
+On CUDA, the compiler can put the entire loop into one kernel when its
+body is one slice assignment over disjoint, equal-length 1D float32 or
+float64 buffers, with optional swapping of the destination and one other
+buffer. The slice bounds are static with unit step. Supported arithmetic
+is addition, subtraction, multiplication, and true division. A per-element
+loop keeps its state in registers when every operand uses the destination
+index. An offset read from the buffer written on a previous iteration
+requires a barrier between steps. Reads at an offset from an immutable
+buffer need no barrier. A shifted read from the current destination
+requires a snapshot, so it uses the host plan. Runtime shape and overlap
+checks also select the host plan when necessary. ``explain`` reports the
+device loop under the ``host_range`` boundary.
+
+Other short host-known ``range`` loops containing library operations can be
+expanded during analysis, up to 32 total iterations. Input integer bounds
+are guarded for these plans. Library calls in device-dependent loops remain
+unsupported. Ordinary device loops continue to use the single-kernel path
+described below. Dispatch occurs at analysis;
 cached ``score`` calls acquire no extra runtime dispatcher. See
 ``examples/fusion/bytecode_dispatch.py`` for runnable compositions.
 

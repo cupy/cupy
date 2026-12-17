@@ -10,6 +10,7 @@ import cupy as cp
 from cupy._core._fusion_bytecode import Unsupported
 from cupy._core._fusion_bytecode import FusedFunction as fuse
 from examples.fusion.bytecode_iteration import filter_agg, sigma_clipped_mean
+from examples.fusion.bytecode_stencil import solve_heat_equation
 
 
 @pytest.fixture
@@ -19,6 +20,12 @@ def gpu():
             pytest.skip('CUDA device required')
     except cp.cuda.runtime.CUDARuntimeError:
         pytest.skip('CUDA device required')
+
+
+@pytest.fixture
+def cuda_gpu(gpu):
+    if cp.cuda.runtime.is_hip:
+        pytest.skip('Single-launch array loops require CUDA')
 
 
 def test_analysis_dispatch_never_launches_or_allocates(gpu):
@@ -106,6 +113,138 @@ def test_library_calls_in_bounded_host_range(gpu):
                                    rtol=3e-5, atol=2e-6)
     assert compiled.diagnostics['cache_hit']
     assert compiled.diagnostics['expanded_iterations'] == 2
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+def test_runtime_range_stencil(gpu, dtype):
+    compiled = fuse(solve_heat_equation.func)
+    for index, steps in enumerate((63, 0, 1, 80, -1)):
+        initial = np.zeros(31 + 2 * index, dtype=dtype)
+        initial[1:-1] = np.linspace(-0.5, 1, initial.size - 2)
+        scratch = initial * dtype(-0.5)
+        expected = [initial.copy(), scratch.copy()]
+        for step in range(steps):
+            src, dst = expected[step % 2], expected[1 - step % 2]
+            for i in range(1, len(src) - 1):
+                dst[i] = src[i] + 0.25 * (src[i - 1] - 2 * src[i] + src[i + 1])
+
+        buffers = [cp.asarray(buf[::-1])[::-1] for buf in (initial, scratch)]
+        result = compiled(*buffers, steps, 0.25)
+        assert result is buffers[max(steps, 0) % 2]
+        eps = np.finfo(dtype).eps
+        for actual, reference in zip(buffers, expected):
+            np.testing.assert_allclose(actual.get(), reference,
+                                       rtol=16 * eps, atol=8 * eps)
+        report = compiled.diagnostics
+        loop, = report['boundaries']
+        assert loop['operation'] == 'host_range'
+        assert len(loop['plan']['regions']) == 1
+        if not cp.cuda.runtime.is_hip:
+            device_loop = loop['plan']['device_loop']
+            assert device_loop['barrier']
+            assert device_loop['kernel_launches'] == int(steps > 0)
+        assert report['cache_hit'] is (index != 0)
+
+
+def test_runtime_stencil_single_launch(cuda_gpu):
+    compiled = fuse(solve_heat_equation.func)
+    initial = cp.linspace(-1, 2, 65539, dtype=cp.float32)
+    reference_a = initial.copy()
+    reference_b = cp.zeros_like(initial)
+    solve_heat_equation.func(reference_a, reference_b, 7, 0.25)
+    a, b = initial.copy(), cp.zeros_like(initial)
+    compiled(a, b, 1, 0.25)
+    a[...] = initial
+    b.fill(0)
+    stream = cp.cuda.Stream(non_blocking=True)
+    cp.cuda.get_current_stream().synchronize()
+    with stream:
+        stream.begin_capture()
+        result = compiled(a, b, 7, 0.25)
+        graph = stream.end_capture()
+        graph.launch(stream)
+    stream.synchronize()
+    assert result is b
+    dot = graph.debug_dot_str()
+    assert dot.count('solve_heat_equation') == 1
+    assert 'MEMCPY' not in dot
+    device_loop = compiled.diagnostics['boundaries'][0]['plan']['device_loop']
+    can_cooperate = cp.cuda.Device().attributes.get('CooperativeLaunch', 0)
+    assert device_loop['schedule']['cooperative'] is bool(can_cooperate)
+    cp.testing.assert_allclose(a, reference_a, rtol=2e-6, atol=2e-7)
+    cp.testing.assert_allclose(b, reference_b, rtol=2e-6, atol=2e-7)
+
+
+@pytest.mark.parametrize('shift', [False, True])
+def test_runtime_range_without_cross_thread_dependency(cuda_gpu, shift):
+    def pointwise(a, b, steps):
+        for _ in range(steps):
+            b[:] = a * 0.5 + 1
+            a, b = b, a
+        return a
+
+    def readonly_neighbor(a, b, steps):
+        for _ in range(steps):
+            center = a[1:]
+            fixed = b[:-1]
+            a[1:] = center + fixed
+        return a
+
+    function = readonly_neighbor if shift else pointwise
+    a = cp.arange(8193, dtype=cp.float32)
+    b = cp.full_like(a, 3)
+    expected_a, expected_b = a.copy(), b.copy()
+    function(expected_a, expected_b, 5)
+    compiled = fuse(function)
+    assert compiled(a, b, 5) is (a if shift else b)
+    cp.testing.assert_array_equal(a, expected_a)
+    cp.testing.assert_array_equal(b, expected_b)
+    device_loop = compiled.diagnostics['boundaries'][0]['plan']['device_loop']
+    assert not device_loop['barrier']
+    assert device_loop['kernel_launches'] == 1
+    assert device_loop['schedule']['blocks'] > 1
+    assert not device_loop['schedule']['cooperative']
+
+
+def test_runtime_stencil_falls_back_for_overlapping_buffers(cuda_gpu):
+    base = cp.linspace(-1, 2, 17)
+    expected = base.copy()
+    a, b = base[:-1], base[1:]
+    solve_heat_equation.func(expected[:-1], expected[1:], 7, 0.25)
+    compiled = fuse(solve_heat_equation.func)
+    assert compiled(a, b, 7, 0.25) is b
+    cp.testing.assert_allclose(base, expected)
+    device_loop = compiled.diagnostics['boundaries'][0]['plan']['device_loop']
+    assert device_loop['schedule']['kind'] == 'host_range'
+
+
+def test_runtime_stencil_requires_snapshot_for_shifted_self_read(cuda_gpu):
+    def function(data, steps):
+        for _ in range(steps):
+            left = data[:-1]
+            data[1:] = left + 1
+
+    data = cp.arange(16, dtype=cp.float32) * 2
+    expected = data.copy()
+    function(expected, 7)
+    compiled = fuse(function)
+    compiled(data, 7)
+    cp.testing.assert_array_equal(data, expected)
+    assert 'device_loop' not in compiled.diagnostics['boundaries'][0]['plan']
+
+
+def test_runtime_range_uses_index_and_preserves_writes_on_error(gpu):
+    def function(data, steps):
+        for i in range(steps):
+            data[i] += 1
+
+    data = cp.zeros(3)
+    compiled = fuse(function)
+    with pytest.raises(IndexError):
+        compiled(data, 4)
+    cp.testing.assert_array_equal(data, cp.ones_like(data))
+    assert compiled.diagnostics['status'] == 'execution_failed'
+    assert compiled.diagnostics['boundaries'][0]['operation'] == 'host_range'
 
 
 def test_linear_cooperative_linear(gpu):

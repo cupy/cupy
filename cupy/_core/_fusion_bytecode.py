@@ -127,6 +127,7 @@ def _literal_square(array):
 _LITERAL_SQUARE = LiteralSquare('square', cp.square)
 _GETITEM = Library('getitem', operator.getitem)
 _SETITEM = Library('setitem', operator.setitem)
+_LOOP_RESULT = Operation('loop_result', operator.getitem, 'host')
 _INPLACE = {symbol: Library(symbol, op)
             for symbol, op in (
                 ('+=', operator.iadd), ('-=', operator.isub),
@@ -215,6 +216,29 @@ class Node:
 
 
 @dataclass
+class RuntimeRange:
+    stop: Value
+
+
+class HostLoop(Library):
+    def __init__(self, plan, array_loop):
+        super().__init__('host_range', self.execute)
+        self.plan = plan
+        self.array_loop = array_loop
+        if array_loop is not None:
+            plan.report['device_loop'] = array_loop.report
+
+    def execute(self, stop, *state):
+        if self.array_loop is not None:
+            result = self.array_loop.execute(stop, state)
+            if result is not None:
+                return result
+        for index in range(stop):
+            state = self.plan.execute(*state, index)
+        return state
+
+
+@dataclass
 class Analysis:
     function: types.FunctionType  # Strong reference protects against id reuse.
     instructions: tuple
@@ -264,7 +288,7 @@ def _walk_values(value):
 
 
 class Builder:
-    def __init__(self, analyzer):
+    def __init__(self, analyzer, *, loop_name=None):
         self.analyzer = analyzer
         self.nodes = []
         self.guards = []
@@ -273,6 +297,8 @@ class Builder:
         self.location = {}
         self.loop_targets = set()
         self.unrolled = 0
+        self.loop_name = loop_name
+        self.runtime_range_seen = False
 
     def fail(self, reason, error=Unsupported):
         loc = self.location
@@ -343,7 +369,9 @@ class Builder:
             return value
         if value.sample is not None:
             return value.sample
-        node = next(n for n in self.nodes if n.output is value)
+        node = next((n for n in self.nodes if n.output is value), None)
+        if node is None:
+            self.fail('No type information for input')
         samples = [self.sample(v) for v in node.arguments]
         arrays = [v for v in samples if type(v) in (cp.ndarray, ArraySpec)]
         dtypes = [v.dtype if type(v) in (cp.ndarray, ArraySpec)
@@ -465,6 +493,13 @@ class Builder:
         if function is range:
             if sys.version_info[:2] != (3, 14) or kwargs:
                 self.fail('Host range analysis requires CPython 3.14')
+            if (self.loop_name is not None and not self.runtime_range_seen
+                    and len(self.active) == len(args) == 1
+                    and isinstance(args[0], Value)
+                    and args[0].source is not None
+                    and type(args[0].sample) is int):
+                self.runtime_range_seen = True
+                return RuntimeRange(args[0])
             values = []
             for arg in args:
                 sample = (arg.sample if isinstance(arg, (Value, Metadata))
@@ -544,6 +579,60 @@ class Builder:
             return f'_dtype({dtype.str!r})', dtype
         self.fail('Unsupported host predicate')
 
+    def loop_inputs(self, local):
+        state = {}
+        for name, value in local.items():
+            if isinstance(value, Value):
+                parameter = f'a{len(state)}'
+                sample = value.sample
+                source = (None if sample is None
+                          or isinstance(sample, ArraySpec) else parameter)
+                state[name] = Value(parameter, value.kind, sample, source)
+            elif isinstance(value, (Metadata, tuple, list, slice)):
+                self.fail('Runtime ranges require simple loop inputs')
+        return state
+
+    def finish_loop(self, local, bound, before, state, start, guards):
+        nodes = self.nodes[start:]
+        if (len(self.guards) != guards or not any(
+                n.operation in (_SETITEM, *_INPLACE.values())
+                or 'out' in n.keywords for n in nodes)):
+            self.fail('Runtime ranges require an unguarded array update')
+        results = tuple(local[name] for name in state)
+        for name, value in zip(state, results):
+            old = state[name]
+            if old is value:
+                continue
+            if (old.kind != 'array' or value not in state.values()
+                    or value.kind != 'array' or old.sample is None
+                    or value.sample is None
+                    or (old.sample.dtype, old.sample.ndim)
+                    != (value.sample.dtype, value.sample.ndim)):
+                self.fail('Runtime ranges can only rebind compatible buffers')
+        if any(local[name] is not value for name, value in before.items()
+               if name not in state):
+            self.fail('Runtime ranges cannot rebind non-buffer locals')
+
+        # Compile the body as a separate plan. Its arguments are the current
+        # local bindings, and its return values supply the next iteration.
+        body = Builder(self.analyzer)
+        body.nodes = nodes
+        plan = Emitter(body, len(state) + 1, results, self.loop_name).build()
+        from cupy._core._fusion_array_loop import compile_array_loop
+        array_loop = compile_array_loop(
+            nodes, tuple(state.values()), results, self.loop_name)
+        del self.nodes[start:]
+        carried = self.operation(HostLoop(plan, array_loop),
+                                 (bound, *(before[name] for name in state)),
+                                 {})
+        local.clear()
+        local.update(before)
+        for index, (name, value) in enumerate(zip(state, results)):
+            if state[name] is not value:
+                result = self.operation(_LOOP_RESULT, (carried, index), {})
+                result.kind, result.sample = value.kind, value.sample
+                local[name] = result
+
     def run(self, function, arguments, keywords):
         if id(function) in self.active:
             self.fail('Recursive call cycles are not supported yet')
@@ -564,6 +653,7 @@ class Builder:
         self.active.add(id(function))
         previous = self.location
         previous_targets, self.loop_targets = self.loop_targets, set()
+        runtime_loop = None
         try:
             while index < len(entry.instructions):
                 ins = entry.instructions[index]
@@ -575,12 +665,12 @@ class Builder:
                 if name in ('RESUME', 'NOP', 'NOT_TAKEN', 'CACHE', 'PUSH_NULL',
                             'COPY_FREE_VARS', 'EXTENDED_ARG'):
                     continue
-                if name.startswith('LOAD_FAST') and name != 'LOAD_FAST_CHECK':
+                if name.startswith('LOAD_FAST'):
                     names = (ins.argval if isinstance(ins.argval, tuple)
                              else (ins.argval,))
+                    if any(key not in local for key in names):
+                        self.fail('Local may be undefined')
                     stack.extend(local[key] for key in names)
-                elif name == 'LOAD_FAST_CHECK':
-                    stack.append(local[ins.argval])
                 elif name == 'STORE_FAST':
                     local[ins.argval] = stack.pop()
                 elif name == 'STORE_FAST_STORE_FAST':
@@ -589,6 +679,8 @@ class Builder:
                 elif name == 'STORE_FAST_LOAD_FAST':
                     store, load = ins.argval
                     local[store] = stack.pop()
+                    if load not in local:
+                        self.fail('Local may be undefined')
                     stack.append(local[load])
                 elif name in ('LOAD_CONST', 'LOAD_SMALL_INT',
                               'LOAD_COMMON_CONSTANT'):
@@ -682,12 +774,36 @@ class Builder:
                                    (array, slice(start, stop), value), {})
                 elif name == 'GET_ITER':
                     value = stack.pop()
-                    if type(value) is not range:
+                    if isinstance(value, RuntimeRange):
+                        stack.append(value)
+                    elif type(value) is range:
+                        stack.append(iter(value))
+                    else:
                         self.fail('Element iteration requires '
                                   'the CUDA frontend')
-                    stack.append(iter(value))
                 elif name == 'FOR_ITER':
                     iterator = stack[-1]
+                    if isinstance(iterator, RuntimeRange):
+                        end = entry.offsets[ins.argval]
+                        backedge = entry.instructions[end - 1]
+                        if (len(stack) != 1 or runtime_loop is not None
+                                or backedge.argval != ins.offset
+                                or not backedge.opname.startswith(
+                                    'JUMP_BACKWARD')
+                                or any(op.opcode in dis.hasjump
+                                       or op.opname.startswith('RETURN')
+                                       for op in entry.instructions[
+                                           index:end - 1])):
+                            self.fail('Runtime ranges require a straight-line '
+                                      'loop body')
+                        before = local.copy()
+                        state = self.loop_inputs(before)
+                        runtime_loop = (iterator.stop, before, state,
+                                        len(self.nodes), len(self.guards))
+                        local.update(state)
+                        source = f'a{len(state)}'
+                        stack.append(Value(source, 'scalar', 0, source))
+                        continue
                     self.loop_targets.add(ins.offset)
                     value = next(iterator, None)
                     if value is None:
@@ -790,6 +906,10 @@ class Builder:
                         index = entry.offsets[ins.argval]
                 elif name in ('JUMP_FORWARD', 'JUMP_ABSOLUTE', 'JUMP_BACKWARD',
                               'JUMP_BACKWARD_NO_INTERRUPT'):
+                    if runtime_loop is not None:
+                        self.finish_loop(local, *runtime_loop)
+                        runtime_loop = None
+                        continue
                     if (ins.argval <= ins.offset
                             and ins.argval not in self.loop_targets):
                         self.fail('Loops are not supported yet')
@@ -1090,23 +1210,31 @@ class FusedFunction:
 
     def _compile(self, args, key):
         before = time.perf_counter()
-        builder = Builder(self._analyzer)
-        inputs = tuple(builder.input(
-            f'a{i}', arg, receiver=(i == 0 and self._positional[0]
-                                    in ('self', 'cls')))
-            for i, arg in enumerate(args))
-        try:
+
+        def analyse(builder):
             positional, keywords = [], {}
-            for parameter, value in zip(self._signature.parameters.values(),
-                                        inputs):
+            for i, (parameter, arg) in enumerate(zip(
+                    self._signature.parameters.values(), args)):
+                value = builder.input(
+                    f'a{i}', arg, receiver=i == 0
+                    and parameter.name in ('self', 'cls'))
                 if parameter.kind == parameter.KEYWORD_ONLY:
                     keywords[parameter.name] = value
                 else:
                     positional.append(value)
+            result = builder.run(self.func, positional, keywords)
+            emitter = Emitter(builder, len(args), result, self._kernel_name)
+            return emitter.build()
+
+        try:
             try:
-                result = builder.run(self.func, positional, keywords)
-                plan = Emitter(builder, len(args), result,
-                               self._kernel_name).build()
+                builder = Builder(self._analyzer, loop_name=self._kernel_name)
+                try:
+                    plan = analyse(builder)
+                except Unsupported:
+                    if not builder.runtime_range_seen:
+                        raise
+                    plan = analyse(Builder(self._analyzer))
             except Unsupported as original:
                 # Iterative functions need device control flow, which cannot
                 # be represented by a straight-line tracing backend.
