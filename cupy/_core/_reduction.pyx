@@ -612,7 +612,8 @@ cdef class _SimpleReductionKernel(_AbstractReductionKernel):
     def __call__(self, object a, axis=None, dtype=None, _ndarray_base out=None,
                  bint keepdims=False, bint cuda_compute_only=False):
         cdef shape_t in_shape
-        if hasattr(a, '__cupy_override_reduction_kernel__'):
+        if (not isinstance(a, _ndarray_base) and
+                hasattr(a, '__cupy_override_reduction_kernel__')):
             return a.__cupy_override_reduction_kernel__(
                 self, axis, dtype, out, keepdims)
 

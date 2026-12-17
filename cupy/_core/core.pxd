@@ -81,6 +81,7 @@ cdef class _ndarray_base:
     cdef _update_c_contiguity(self)
     cdef _update_f_contiguity(self)
     cdef _update_contiguity(self)
+    cdef _init_impl(self, shape, dtype, memptr, strides, order)
     cpdef _set_shape_and_strides(self, const shape_t& shape,
                                  const strides_t& strides,
                                  bint update_c_contiguity,
@@ -118,6 +119,7 @@ cpdef _ndarray_base array(
     bint blocking=*)
 cpdef _ndarray_base _convert_object_with_cuda_array_interface(a)
 
+cdef _ndarray_base _view_default(_ndarray_base a)
 cdef _ndarray_base _ndarray_init(
     subtype, const shape_t& shape, dtype, obj, bint c_order=*)
 cpdef _ndarray_base empty_like(
@@ -125,6 +127,14 @@ cpdef _ndarray_base empty_like(
 
 cdef _ndarray_base _create_ndarray_from_shape_strides(
     subtype, const shape_t& shape, const strides_t& strides, dtype, obj)
+
+
+cdef inline bint _is_builtin_scalar(obj):
+    tp = type(obj)
+    return tp is float or tp is int or tp is bool or tp is complex
+
+
+cdef bint _is_plain_value(obj) noexcept
 
 
 cdef inline _ndarray_base _convert_from_cupy_like(
@@ -141,6 +151,8 @@ cdef inline _ndarray_base _convert_from_cupy_like(
     """
     if isinstance(obj, _ndarray_base):
         return <_ndarray_base>obj
+    elif _is_plain_value(obj):
+        pass
     elif hasattr(obj, "__cuda_array_interface__"):
         return _convert_object_with_cuda_array_interface(obj)
     elif hasattr(obj, "__cupy_get_ndarray__"):

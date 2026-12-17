@@ -2,7 +2,11 @@ import pickle
 import threading
 
 
-cdef _thread_local = threading.local()
+class _Local(threading.local):
+    current_context = None
+
+
+cdef _thread_local = _Local()
 cdef _contexts = {}
 
 
@@ -55,10 +59,7 @@ cdef class _OptimizationContext:
 
 
 cpdef _OptimizationContext get_current_context():
-    try:
-        return _thread_local.current_context
-    except AttributeError:
-        return None
+    return _thread_local.current_context
 
 
 def set_current_context(_OptimizationContext context):
