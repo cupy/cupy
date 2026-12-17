@@ -16,6 +16,8 @@ import sys
 import numpy as np
 import setuptools
 
+# _build_shared.py: verbatim copy from NVIDIA/cuda-python; keep it identical.
+from _build_shared import configure_msvc_for_sccache
 import cupy_builder.install_build as build
 from cupy_builder._context import Context
 from cupy_builder.install_build import PLATFORM_LINUX
@@ -286,6 +288,25 @@ def _find_static_library(name: str) -> str:
         raise Exception(f'Could not find {filename}: {path} does not exist')
 
 
+def _stable_numpy_include_dir(ctx: Context) -> str:
+    """Return a build-local path to NumPy's headers under isolated venvs.
+
+    PEP 517 build isolation installs NumPy under a randomized temp prefix, so
+    ``np.get_include()`` changes on every build and defeats sccache v0.18+
+    keys on ``-I`` paths. Copying the headers into ``build/`` keeps ``-I``
+    identical across runs without requiring Windows symlink privileges.
+    """
+    src = np.get_include()
+    if sys.exec_prefix == sys.base_exec_prefix:
+        return src
+    dst = os.path.join(ctx.source_root, 'build', 'numpy_include')
+    if os.path.exists(dst):
+        shutil.rmtree(dst)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copytree(src, dst)
+    return dst
+
+
 def make_extensions(ctx: Context, compiler, use_cython):
     """Produce a list of Extension instances which passed to cythonize()."""
 
@@ -313,7 +334,7 @@ def make_extensions(ctx: Context, compiler, use_cython):
     settings = build.get_compiler_setting(ctx, use_hip)
 
     include_dirs = settings['include_dirs']
-    include_dirs.append(np.get_include())
+    include_dirs.append(_stable_numpy_include_dir(ctx))
 
     settings['include_dirs'] = [
         x for x in include_dirs if os.path.exists(x)]
@@ -558,6 +579,8 @@ def get_ext_modules(use_cython: bool, ctx: Context):
     sysconfig.get_config_vars()
     compiler = ccompiler.new_compiler()
     sysconfig.customize_compiler(compiler)
+    # The feature probes compile with this compiler, through sccache in CI.
+    configure_msvc_for_sccache(compiler)
 
     extensions = make_extensions(ctx, compiler, use_cython)
 
