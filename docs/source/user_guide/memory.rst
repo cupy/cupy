@@ -11,7 +11,7 @@ There are two different memory pools in CuPy:
 
 .. attention::
 
-   When you monitor the memory usage (e.g., using ``nvidia-smi`` for GPU memory or ``ps`` for CPU memory), you may notice that memory not being freed even after the array instance become out of scope.
+   When you monitor the memory usage (e.g., using ``nvidia-smi`` for GPU memory or ``ps`` for CPU memory), you may notice that memory is not freed even after the array instance goes out of scope.
    This is an expected behavior, as the default memory pool "caches" the allocated memory blocks.
 
 See :doc:`../reference/cuda` for the details of memory management APIs.
@@ -32,7 +32,7 @@ Memory Pool Operations
 
 The memory pool instance provides statistics about memory allocation.
 To access the default memory pool instance, use :func:`cupy.get_default_memory_pool` and :func:`cupy.get_default_pinned_memory_pool`.
-You can also free all unused memory blocks hold in the memory pool.
+You can also free all unused memory blocks held in the memory pool.
 See the example code below for details:
 
 .. code-block:: py
@@ -177,7 +177,7 @@ attempt to act smartly for you. Upon deallocation, the memory is freed asynchron
 allocated (first attempt), or on any current CuPy stream (second attempt). It is permitted that the stream on which the
 memory was allocated gets destroyed before all memory allocated on it is freed.
 
-In addition, applications/libraries internally use ``cudaMalloc`` (CUDA's default, synchronous allocator) could have unexpected
+In addition, applications/libraries that internally use ``cudaMalloc`` (CUDA's default, synchronous allocator) could have unexpected
 interplay with Stream Ordered Memory Allocator. Specifically, memory freed to the memory pool might not be immediately visible
 to ``cudaMalloc``, leading to potential out-of-memory errors. In this case, you can either call :meth:`~cupy.cuda.MemoryAsyncPool.free_all_blocks()`
 or just manually perform a (event/stream/device) synchronization, and retry.
