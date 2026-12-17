@@ -36,7 +36,7 @@ RUN git -C /opt/pyenv pull --ff-only && \
     pip install --disable-pip-version-check -U pip setuptools wheel && \
     pip install -U google-cloud-storage
 
-RUN pip install -U 'numpy==2.3.*' 'scipy==1.17.*' 'optuna==4.*' 'mpi4py==4.*' 'ml_dtypes==0.5.*' 'cython==3.2.*,!=3.2.6'
+RUN pip install -U 'numpy==2.3.*' 'scipy==1.17.*' 'optuna==4.*' 'mpi4py==4.*' 'ml_dtypes==0.7.*' 'cython==3.2.*,!=3.2.6'
 RUN pip uninstall -y cuda-bindings cuda-core nvmath-python cuda-cccl && \
     pip check
 

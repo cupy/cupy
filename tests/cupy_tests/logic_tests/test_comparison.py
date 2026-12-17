@@ -7,6 +7,7 @@ import numpy
 import pytest
 
 import cupy
+from cupy import _util
 from cupy import testing
 
 
@@ -113,6 +114,60 @@ class TestComparisonOperator:
             self, xp, scalar, op, reverse):
         a = xp.array([True, False])
         return op(scalar, a) if reverse else op(a, scalar)
+
+
+_comparison_dtypes = [numpy.float16]
+if _util.BF16 is not None:
+    _comparison_dtypes.append(pytest.param(
+        _util.BF16, marks=pytest.mark.skipif(
+            not cupy.cuda.runtime.is_hip
+            and cupy.cuda.get_local_runtime_version() < 12020
+            and int(cupy.cuda.device.get_compute_capability()) < 80,
+            reason='CUDA 12.0 and 12.1 require sm_80+ for bfloat16')))
+
+
+@pytest.mark.parametrize('dtype', _comparison_dtypes)
+class Test16BitFloatComparison:
+
+    values = [
+        numpy.nan, -numpy.inf, -65504, -1, -0.0, 0.0, 1, 65504, numpy.inf,
+    ]
+
+    @pytest.mark.parametrize('op', operators)
+    @testing.numpy_cupy_array_equal()
+    def test_special_values(self, xp, op, dtype):
+        a = xp.asarray(self.values, dtype=dtype)
+        return op(a[:, None], a[None, :])
+
+    def test_subnormals(self, dtype):
+        # Test subnormal comparisons on native CUDA paths. The fallback may
+        # also preserve subnormals on older GPUs.
+        min_cc = 90 if dtype is _util.BF16 else 53
+        if (cupy.cuda.runtime.is_hip
+                or int(cupy.cuda.device.get_compute_capability()) < min_cc):
+            pytest.skip('requires native CUDA comparisons')
+        a = cupy.array([0x8001, 0x0000, 0x0001], dtype=cupy.uint16).view(dtype)
+        testing.assert_array_equal(a[:-1] < a[1:], [True, True])
+
+    def test_compare_with_other_types(self, dtype):
+        values = numpy.asarray(self.values, dtype=dtype)
+        dtype_name = values.dtype.name
+        kern = cupy.ElementwiseKernel(
+            f'{dtype_name} x, {dtype_name} y', 'int32 z',
+            '''
+            z = (x == y) + 2 * (x < 1) + 4 * (x < 1.0001f) + 8 * (x != 1.0)
+                + 16 * (1 > x) + 32 * (y >= x);
+            ''',
+            'test_16bit_float_compare_with_other_types')
+        a = cupy.asarray(values)
+        x = values[:, None]
+        y = x.T
+        expected = (
+            (x == y) + 2 * (x < 1) + 4 * (x < numpy.float32(1.0001))
+            + 8 * (x != 1.0) + 16 * (1 > x) + 32 * (y >= x)
+        ).astype(numpy.int32)
+        z = kern(a[:, None], a[None, :])
+        testing.assert_array_equal(z, expected)
 
 
 class TestArrayEqual(unittest.TestCase):

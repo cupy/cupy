@@ -7,7 +7,7 @@ from cupyx.scipy.special import _zeta
 
 
 def polygamma(n, x):
-    """Polygamma function n.
+    """Polygamma function of order `n`.
 
     Args:
         n (cupy.ndarray): The order of the derivative of `psi`.

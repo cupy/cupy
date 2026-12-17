@@ -132,6 +132,13 @@ push)
     artifact_suffix="${GITHUB_SHA}"
     head_sha="${GITHUB_SHA}"
     pr_number=""
+  elif [[ "${GITHUB_REF_NAME}" =~ ^pull-request/[0-9]+$ ]]; then
+    # copy-pr-bot branch push (NVIDIA-dev mirror): always run full build + GPU tests.
+    mode=test
+    ref="${GITHUB_SHA}"
+    artifact_suffix="${GITHUB_SHA}"
+    head_sha="${GITHUB_SHA}"
+    pr_number="${GITHUB_REF_NAME#pull-request/}"
   else
     # Honor skip-ci on the merged PR. The commit->PRs endpoint can return
     # open/unrelated associations, so require a PR that was really merged
@@ -158,6 +165,12 @@ push)
       head_sha="${GITHUB_SHA}"
     fi
   fi
+  ;;
+workflow_dispatch)
+  mode=test
+  ref="${GITHUB_SHA}"
+  artifact_suffix="${GITHUB_SHA}"
+  head_sha="${GITHUB_SHA}"
   ;;
 *)
   echo "Unsupported event: $GITHUB_EVENT_NAME"

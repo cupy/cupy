@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import collections
+import functools
 import os
 import subprocess
 import sys
@@ -24,6 +25,32 @@ def allow_full_header_cache(monkeypatch):
     """Exercise user kernels with intentionally unclassified inputs."""
     from cupy._core import _header_cache_keys
     monkeypatch.setattr(_header_cache_keys, '_error_on_unknown_header', False)
+
+
+@functools.cache
+def _nvcc_skip_reason():
+    import cupy
+    if cupy.cuda.runtime.is_hip:
+        return None
+    if cupy.cuda.get_nvcc_path() is None:
+        return 'nvcc is not found'
+    try:
+        cupy.cuda.compiler.compile_using_nvcc(
+            '__global__ void _cupy_nvcc_probe() {}\n',
+            filename='_cupy_nvcc_probe.cu',
+        )
+    except Exception as e:
+        lines = str(e).strip().splitlines()
+        detail = lines[-1] if lines else type(e).__name__
+        return f'nvcc is not functional ({detail})'
+    return None
+
+
+@pytest.fixture
+def require_nvcc():
+    reason = _nvcc_skip_reason()
+    if reason is not None:
+        pytest.skip(reason)
 
 
 def _is_pip_installed():
