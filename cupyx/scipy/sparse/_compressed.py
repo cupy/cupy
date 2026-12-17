@@ -622,6 +622,13 @@ class _compressed_sparse_matrix(sparse_data._data_matrix,
             return cusparse._cupy_csr_dense_matmul(self.tocsr(), other)
 
         self.sum_duplicates()
+        is_int64 = self.indices.dtype == cupy.int64
+        if is_csc and other.ndim == 1 and is_int64 and runtime.is_hip:
+            # Legacy csrmv is int32-only.  For int64 indices CUDA uses
+            # the generic SpMV below, but hipSPARSE SpMV rejects a
+            # transposed int64 CSR (HIPSPARSE_STATUS_NOT_SUPPORTED as
+            # of ROCm 7.2), so on HIP multiply in CSR form instead.
+            return self.tocsr()._matmul_dense(other)
         other = cupy.asfortranarray(other)
         mat = self.T if is_csc else self
         # On HIP, trans=True is buggy as of ROCm 4.2.0.
@@ -629,8 +636,10 @@ class _compressed_sparse_matrix(sparse_data._data_matrix,
             not is_csc or not runtime.is_hip
             or driver.get_build_version() >= 5_00_00000)
         if other.ndim == 1:
-            # The legacy API does not support float16.
-            if (not native_f16 and cusparse.check_availability('csrmv')
+            # The legacy API does not support float16 and is int32-only;
+            # int64 indices must use the generic SpMV.
+            if (not native_f16 and not is_int64
+                    and cusparse.check_availability('csrmv')
                     and hip_legacy_ok):
                 fn = cusparse.csrmv
             elif (cusparse.check_availability('spmv')
@@ -639,8 +648,10 @@ class _compressed_sparse_matrix(sparse_data._data_matrix,
             else:
                 raise RuntimeError('no cuSPARSE spmv backend available')
         else:
-            # The legacy API does not support float16.
-            if (not native_f16 and cusparse.check_availability('csrmm2')
+            # The legacy API does not support float16 and is int32-only;
+            # int64 indices must use the generic SpMM.
+            if (not native_f16 and not is_int64
+                    and cusparse.check_availability('csrmm2')
                     and hip_legacy_ok):
                 fn = cusparse.csrmm2
             elif cusparse.check_availability('spmm'):
