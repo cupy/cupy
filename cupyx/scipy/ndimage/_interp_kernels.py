@@ -4,14 +4,34 @@ import numpy
 
 import cupy
 import cupy._core.internal
+from cupy.cuda import runtime
 
 from cupyx.scipy.ndimage import _spline_prefilter_core
 from cupyx.scipy.ndimage import _spline_kernel_weights
 from cupyx.scipy.ndimage import _util
 
-math_constants_preamble = r'''
+if runtime.is_hip:
+    _includes = r'''
 // workaround for HIP: line begins with #include
 #include <cupy/math_constants.h>
+#include <limits>
+'''
+else:
+    _includes = r'''
+#include <cupy/cuda_workaround.h>  // provide C++ std:: coverage
+#include <cupy/math_constants.h>
+'''
+
+math_constants_preamble = _includes + r'''
+template <typename Int, typename Float>
+__device__ Int clamp_to_integer_range(Float v) {
+    constexpr Int lowest = std::numeric_limits<Int>::min();
+    constexpr Int highest = std::numeric_limits<Int>::max();
+    if (isnan(v)) { return Int{0}; }
+    if (v <= static_cast<Float>(lowest)) { return lowest; }
+    if (v >= static_cast<Float>(highest)) { return highest; }
+    return static_cast<Int>(v);
+}
 '''
 
 spline_weights_inline = _spline_kernel_weights.spline_weights_inline
@@ -489,7 +509,9 @@ def _generate_interp_custom(coord_func, ndim, large_int, yshape, mode, cval,
         ops.append('}')
 
     if integer_output:
-        ops.append(f'y = (Y)rint(({float_type})out);')
+        ops.append(
+            f'y = clamp_to_integer_range<Y>('
+            f'rint(static_cast<{float_type}>(out)));')
     else:
         ops.append('y = (Y)out;')
     operation = '\n'.join(ops)
