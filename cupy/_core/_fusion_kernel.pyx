@@ -251,7 +251,7 @@ cdef class FusedKernel:
         """
         cdef list ndarray_list = []
         cdef list params = self._params
-        cdef int i
+        cdef int i, axis
         for i in range(len(params)):
             param = params[i]
             shape = shapes[i]
@@ -270,9 +270,9 @@ cdef class FusedKernel:
                     array = view_of[param.slice_key]
                 elif param.rotate_axis is not None:
                     axis_permutes = list(param.rotate_axis)
-                    for i in range(param.ndim):
-                        if i not in param.rotate_axis:
-                            axis_permutes.append(i)
+                    for axis in range(param.ndim):
+                        if axis not in param.rotate_axis:
+                            axis_permutes.append(axis)
                     axis_permutes = tuple(axis_permutes)
                     array = _manipulation._transpose(view_of, axis_permutes)
                 else:
@@ -306,6 +306,7 @@ cdef class FusedKernel:
         """
         cdef _ndarray_base in_array, out_array
         cdef Py_ssize_t block_size, block_stride, contiguous_size
+        cdef Py_ssize_t axis
 
         cdef list block_strides = []
 
@@ -320,10 +321,10 @@ cdef class FusedKernel:
             # TODO(asi1024): Fix block strides for performance.
             contiguous_size = 1
             itemsize = in_array.dtype.itemsize
-            for i in range(out_array.ndim):
-                if in_array.strides[-i-1] != contiguous_size * itemsize:
+            for axis in range(out_array.ndim):
+                if in_array.strides[-axis-1] != contiguous_size * itemsize:
                     break
-                contiguous_size *= in_array.shape[-i-1]
+                contiguous_size *= in_array.shape[-axis-1]
             contiguous_size = min(contiguous_size, 32)
 
             reduce_block_size = max(1, in_array.size // max(1, out_array.size))

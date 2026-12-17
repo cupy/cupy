@@ -31,6 +31,21 @@ user function or runs its operations. CUDA compilation remains lazy. Kernel
 launch counts are explicitly unknown; a compiled region is not a launch count.
 Phase-specific CUDA compilation timing is not yet implemented.
 
+Experimental Core IR backend
+----------------------------
+
+Use ``@cp.fuse(backend='core_ir')`` to try the Core IR compiler for
+read-only numerical regions. The host executor still schedules allocation,
+library calls and writes in source order. Runtime scalar parameters and
+operations without a Core IR resolver use the existing fusion path. Python
+and NumPy scalar literals can appear in eligible array expressions.
+
+``explain()`` identifies regions eligible for Core IR before any GPU work
+runs. Each region prepares and caches an executable using the concrete
+shapes and dtypes passed to it at runtime. Changing only an array's extent
+can reuse the outer host plan and still require preparing a new region
+executable. Use ``clear_cache()`` to discard both levels.
+
 Branches, allocation, and Python callees
 ---------------------------------------
 

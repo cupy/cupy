@@ -82,7 +82,7 @@ def test_registered_library_calls(gpu, operation):
         data = cp.eye(4, dtype=cp.float64) + 0.25
         args = (data,)
     else:
-        def function(a, b):
+        def function(a, b):  # type: ignore[misc]
             return operation(cp.sin(a), b) + 1
         data = cp.eye(4, dtype=cp.float64) + 0.25
         args = (data, data + 1)

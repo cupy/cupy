@@ -288,7 +288,7 @@ def _walk_values(value):
 
 
 class Builder:
-    def __init__(self, analyzer, *, loop_name=None):
+    def __init__(self, analyzer, *, loop_name=None, backend='new_fusion'):
         self.analyzer = analyzer
         self.nodes = []
         self.guards = []
@@ -298,6 +298,7 @@ class Builder:
         self.loop_targets = set()
         self.unrolled = 0
         self.loop_name = loop_name
+        self.backend = backend
         self.runtime_range_seen = False
 
     def fail(self, reason, error=Unsupported):
@@ -615,7 +616,7 @@ class Builder:
 
         # Compile the body as a separate plan. Its arguments are the current
         # local bindings, and its return values supply the next iteration.
-        body = Builder(self.analyzer)
+        body = Builder(self.analyzer, backend=self.backend)
         body.nodes = nodes
         plan = Emitter(body, len(state) + 1, results, self.loop_name).build()
         from cupy._core._fusion_array_loop import compile_array_loop
@@ -951,6 +952,7 @@ class Region:
     source: str
     fusion: object
     operations: tuple
+    backend: str
 
 
 @dataclass
@@ -1076,8 +1078,15 @@ class Emitter:
             name = (f'{self.name}_{len(self.regions)}' if self.regions
                     else self.name)
             fused = new_fusion.Fusion(function, name)
+            backend = 'new_fusion'
+            if self.builder.backend == 'core_ir':
+                from cupy._core._fusion_core_ir import prepare_region
+
+                core = prepare_region(name, segment, external, outputs, fused)
+                if core is not None:
+                    fused, backend = core, 'core_ir'
             operations = tuple(n.operation.name for n in segment)
-            self.regions.append(Region(source, fused, operations))
+            self.regions.append(Region(source, fused, operations, backend))
             target = ', '.join(v.name for v in outputs)
             params = ', '.join(self.render(v) for v in external)
             lines.append(f'    {target} = {self.bind(fused)}({params})')
@@ -1100,7 +1109,7 @@ class Emitter:
             'host_operations': [n.operation.name for n in nodes
                                 if n.operation.kind == 'host'],
             'regions': [{'operations': list(r.operations), 'source': r.source,
-                         'backend': 'new_fusion'}
+                         'backend': r.backend}
                         for r in self.regions],
             'kernel_launches': None,
             'kernel_launch_note': 'Not instrumented; regions are not launches',
@@ -1122,7 +1131,8 @@ class Emitter:
 class FusedFunction:
     """Compile a Python function on demand and cache guarded plans."""
 
-    def __init__(self, function, kernel_name=None, *, allow_eager=False):
+    def __init__(self, function, kernel_name=None, *, allow_eager=False,
+                 backend='new_fusion'):
         if type(function) is not types.FunctionType:
             raise Unsupported('Decorate a Python function definition')
         self.func = function
@@ -1136,6 +1146,9 @@ class FusedFunction:
               or not kernel_name.isidentifier()):
             raise ValueError(f'Invalid kernel name: {kernel_name!r}')
         self._kernel_name = kernel_name
+        if backend not in ('new_fusion', 'core_ir'):
+            raise ValueError(f'Unknown fusion backend: {backend!r}')
+        self._backend = backend
         self._allow_eager = allow_eager
         self._set_signature()
         self._analyzer = Analyzer()
@@ -1228,13 +1241,15 @@ class FusedFunction:
 
         try:
             try:
-                builder = Builder(self._analyzer, loop_name=self._kernel_name)
+                builder = Builder(self._analyzer, loop_name=self._kernel_name,
+                                  backend=self._backend)
                 try:
                     plan = analyse(builder)
                 except Unsupported:
                     if not builder.runtime_range_seen:
                         raise
-                    plan = analyse(Builder(self._analyzer))
+                    plan = analyse(Builder(self._analyzer,
+                                           backend=self._backend))
             except Unsupported as original:
                 # Iterative functions need device control flow, which cannot
                 # be represented by a straight-line tracing backend.
@@ -1292,7 +1307,7 @@ class FusedFunction:
         return result
 
 
-def fuse(function=None, *, kernel_name=None):
+def fuse(function=None, *, kernel_name=None, backend='new_fusion'):
     """Fuse supported CuPy operations in a Python function.
 
     Use as ``@cupy.fuse`` or ``@cupy.fuse(kernel_name='name')``.
@@ -1306,7 +1321,11 @@ def fuse(function=None, *, kernel_name=None):
     Args:
         function (callable): Python function to decorate.
         kernel_name (str): Name of the first generated kernel.
+        backend (str): Use ``'core_ir'`` to try the experimental Core IR
+            compiler for read-only array regions.
     """
     if function is None:
-        return functools.partial(fuse, kernel_name=kernel_name)
-    return FusedFunction(function, kernel_name, allow_eager=True)
+        return functools.partial(
+            fuse, kernel_name=kernel_name, backend=backend)
+    return FusedFunction(function, kernel_name, allow_eager=True,
+                         backend=backend)
