@@ -22,7 +22,7 @@ This enables NumPy ufuncs to be directly operated on CuPy arrays.
 
 :class:`cupy.ndarray` also implements ``__array_function__`` interface (see `NEP 18 — A dispatch mechanism for NumPy’s high level array functions <http://www.numpy.org/neps/nep-0018-array-function-protocol.html>`_ for details).
 This enables code using NumPy to be directly operated on CuPy arrays.
-``__array_function__`` feature requires NumPy 1.16 or later; As of NumPy 1.17, ``__array_function__`` is enabled by default.
+``__array_function__`` feature requires NumPy 1.16 or later; as of NumPy 1.17, ``__array_function__`` is enabled by default.
 
 
 MArray
@@ -127,7 +127,7 @@ This new feature is added since mpi4py 3.1.0. See the `mpi4py website <https://m
 PyTorch
 -------
 
-`PyTorch <https://pytorch.org/>`_ is a machine learning framefork that provides high-performance, differentiable tensor operations.
+`PyTorch <https://pytorch.org/>`_ is a machine learning framework that provides high-performance, differentiable tensor operations.
 
 PyTorch also supports ``__cuda_array_interface__``, so zero-copy data exchange between CuPy and PyTorch can be achieved at no cost.
 The only caveat is PyTorch by default creates CPU tensors, which do not have the ``__cuda_array_interface__`` property defined, and
