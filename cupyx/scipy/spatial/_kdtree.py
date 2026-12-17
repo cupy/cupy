@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import warnings
 
+import numpy
+
 import cupy
 from cupyx.scipy.spatial._kdtree_utils import (
     asm_kd_tree, compute_knn, compute_tree_bounds, find_nodes_in_radius)
@@ -312,15 +314,17 @@ class KDTree:
             multi-point queries which was the behavior before this option
             was added in SciPy.
         return_length: bool, optional
-            Return the number of points inside the radius instead of a list
-            of the indices.
+            Return the number of points inside the radius instead of the
+            indices.
 
         Returns
         -------
-        results : list or array of lists
-            If `x` is a single point, returns a list of the indices of the
-            neighbors of `x`. If `x` is an array of points, returns an object
-            array of shape tuple containing lists of neighbors.
+        results : cupy.ndarray or numpy.ndarray of cupy.ndarray
+            If `x` is a single point, returns an array of the indices of the
+            neighbors of `x`. If `x` is an array of points, returns a NumPy
+            object array of shape tuple containing arrays of neighbors.
+            If `return_length` is True, returns an integer array of shape
+            tuple instead.
 
         Notes
         -----
@@ -336,8 +340,9 @@ class KDTree:
         >>> points = cp.c_[x.ravel(), y.ravel()]
         >>> tree = spatial.KDTree(points)
         >>> tree.query_ball_point([2, 0], 1)
-        [4, 8, 9, 12]
+        array([ 4,  8,  9, 12])
         """
+        x = cupy.asarray(x)
         if self.copy_query_points:
             if x.dtype != cupy.float64:
                 raise ValueError('periodic KDTree is only available '
@@ -351,10 +356,19 @@ class KDTree:
         if cupy.dtype(x.dtype) is not common_dtype:
             x = x.astype(common_dtype)
 
-        return find_nodes_in_radius(
+        result = find_nodes_in_radius(
             x, tree, self.index, self.boxsize, self.bounds,
             r, p=p, eps=eps, return_sorted=return_sorted,
             return_length=return_length, adjust_to_box=self.copy_query_points)
+
+        # One result per query point, in the shape of the query points
+        shape = x.shape[:-1]
+        if return_length:
+            return result.reshape(shape)
+        if not shape:
+            return result[0]
+        out = numpy.fromiter(result, dtype=object, count=len(result))
+        return out.reshape(shape)
 
     def query_ball_tree(self, other, r, p=2.0, eps=0.0):
         """
@@ -406,8 +420,8 @@ class KDTree:
         >>> plt.show()
 
         """
-        return other.query_ball_point(
-            self.data, r, p=p, eps=eps, return_sorted=True)
+        return list(other.query_ball_point(
+            self.data, r, p=p, eps=eps, return_sorted=True))
 
     def query_pairs(self, r, p=2.0, eps=0, output_type='ndarray'):
         """
