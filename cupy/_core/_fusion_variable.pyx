@@ -7,6 +7,16 @@ from cupy._core import _fusion_interface
 from cupy._core._scalar cimport get_typename, _get_cuda_scalar_repr
 
 
+cdef extern from *:
+    """
+    #if defined(__GNUC__)
+    /* suppress false-positive GCC warnings in Cython-generated sources
+       pertaining to implementation of _TraceArray.key method
+    */
+    #pragma GCC diagnostic ignored "-Warray-bounds"
+    #endif
+    """
+
 cdef class _AbstractDim:
     """An abstracted data structure for a length of dimensions.
 
