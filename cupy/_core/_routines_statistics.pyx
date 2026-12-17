@@ -113,8 +113,10 @@ cdef _ndarray_base _ndarray_ptp(_ndarray_base self, axis, out, keepdims):
                 self, axis, None, out, keepdims, cuda_cutensor.OP_MAX, 1, 0)
             if maxv is None:
                 continue
-            return cutensor._try_reduction_routine(
+            result = cutensor._try_reduction_routine(
                 self, axis, None, maxv, keepdims, cuda_cutensor.OP_MIN, -1, 1)
+            if result is not None:
+                return result
 
     result = _amax(self, axis=axis, out=out, keepdims=keepdims)
     result -= _amin(self, axis=axis, out=None, keepdims=keepdims)
