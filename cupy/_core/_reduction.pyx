@@ -84,7 +84,7 @@ extern "C" __global__ void ${name}(${params}) {
          _j += _j_stride, _J += _J_stride) {
       _in_ind.set(_j);
       ${input_expr}
-      _type_reduce _a = static_cast<_type_reduce>(${pre_map_expr});
+      _type_reduce _a = cupy::cast<_type_reduce>(${pre_map_expr});
       _s = REDUCE(_s, _a);
     }
     _sdata[_tid] = _s;
