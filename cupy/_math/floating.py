@@ -30,7 +30,7 @@ ldexp = _core.create_ufunc(
     'cupy_ldexp',
     ('ei->e', *bf16_loop((None, 'i'), 1), 'fi->f',
      'el->e', *bf16_loop((None, 'l'), 1), 'fl->f', 'di->d', 'dq->d'),
-    'out0 = ldexp(in0, in1)',
+    'out0 = ldexp(in0, in1 < -4096 ? -4096 : (in1 > 4096 ? 4096 : (int)in1))',
     doc='''Computes ``x1 * 2 ** x2`` elementwise.
 
     .. seealso:: :data:`numpy.ldexp`

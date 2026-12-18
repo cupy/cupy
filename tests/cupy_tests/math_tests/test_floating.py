@@ -40,6 +40,37 @@ class TestFloating(unittest.TestCase):
         return xp.ldexp(a, b)
 
     @testing.for_float_dtypes()
+    @testing.numpy_cupy_array_equal()
+    def test_ldexp_int64_overflow(self, xp, dtype):
+        a = xp.array(
+            [-xp.inf, -1.0, -0.0, 0.0, 1.0, xp.inf, xp.nan], dtype=dtype
+        )[:, None]
+        b = xp.array(
+            [
+                -(2**63),
+                -(2**40) - 3,
+                -(2**32) + 1,
+                -(2**31) - 1,
+                -(2**31),
+                -4097,
+                -4096,
+                -1000,
+                0,
+                5,
+                1000,
+                4096,
+                4097,
+                2**31 - 1,
+                2**31,
+                2**32,
+                2**40 + 3,
+                2**63 - 1,
+            ],
+            dtype=numpy.int64,
+        )[None, :]
+        return xp.ldexp(a, b)
+
+    @testing.for_float_dtypes()
     def test_frexp(self, dtype):
         numpy_a = numpy.array([-300, -20, -10, -1, 0, 1, 10, 20, 300],
                               dtype=dtype)
