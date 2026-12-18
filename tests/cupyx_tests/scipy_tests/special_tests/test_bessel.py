@@ -67,6 +67,17 @@ class TestSpecial:
         return scp.special.yn(n[:, xp.newaxis], a[xp.newaxis, :])
 
 
+@testing.with_requires('scipy')
+class TestBesselpoly:
+    @testing.for_dtypes('fd')
+    @testing.numpy_cupy_allclose(scipy_name='scp', rtol=1e-12, atol=1e-14)
+    def test_values(self, xp, scp, dtype):
+        a = xp.array([0, 0.25, 1, 2], dtype=dtype)
+        lmb = xp.array([-0.5, 0, 1.5, 3], dtype=dtype)
+        nu = xp.array([-2, -1, 0, 0.5, 1, 2], dtype=dtype)
+        return scp.special.besselpoly(a[:, None, None], lmb[:, None], nu)
+
+
 @testing.with_requires('scipy>=1.15')
 class TestFusionSpecial(unittest.TestCase):
 
