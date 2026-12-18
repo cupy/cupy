@@ -22,6 +22,16 @@ class TestEllipk:
 
 
 @testing.with_requires('scipy')
+class TestEllipe:
+    @testing.for_dtypes('fd')
+    @testing.numpy_cupy_allclose(scipy_name='scp', rtol=1e-14)
+    def test_values(self, xp, scp, dtype):
+        m = xp.array([-xp.inf, -100, -1, 0, 0.5, 0.999999, 1, 2,
+                      xp.inf, xp.nan], dtype=dtype)
+        return scp.special.ellipe(m)
+
+
+@testing.with_requires('scipy')
 class TestEllipj:
     @testing.numpy_cupy_allclose(scipy_name="scp", rtol=1e-13)
     def test_basic(self, xp, scp):
