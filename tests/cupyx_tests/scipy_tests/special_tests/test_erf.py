@@ -35,6 +35,9 @@ class _TestBase:
     def test_erfcx(self):
         self.check_unary('erfcx')
 
+    def test_erfcx_complex(self):
+        self.check_unary_complex('erfcx')
+
     def test_erfinv(self):
         self.check_unary('erfinv')
         self.check_unary_random('erfinv', scale=2, offset=-1)
@@ -78,6 +81,39 @@ class TestSpecial(unittest.TestCase, _TestBase):
         a = _boundary_inputs(boundary, 1.0 / 1024, 1.0 / 1024)
         a = xp.array(a, dtype=dtype)
         return getattr(scp.special, name)(a)
+
+    @testing.for_dtypes(['f', 'd'])
+    @testing.numpy_cupy_allclose(atol=1e-13, rtol=1e-6, scipy_name='scp')
+    def check_unary_complex(self, name, xp, scp, dtype):
+        import scipy.special  # NOQA
+
+        x = xp.linspace(-5.0, 5.0, 21, dtype=dtype)
+        y = xp.linspace(-5.0, 5.0, 21, dtype=dtype)
+        x, y = xp.meshgrid(x, y)
+        z = (x + 1j * y).ravel()
+        return getattr(scp.special, name)(z)
+
+    @testing.for_dtypes(['F', 'D'])
+    @testing.numpy_cupy_allclose(atol=1e-13, rtol=1e-6, scipy_name='scp')
+    def test_erfcx_complex_special_values(self, xp, scp, dtype):
+        import scipy.special  # NOQA
+
+        vals = [
+            0.0 + 0.0j,
+            -0.0 + 0.0j,
+            1.0 + 2.0j,
+            -0.5 + 0.25j,
+            3.0 - 1.0j,
+            100.0 + 100.0j,
+            numpy.inf + 0.0j,
+            -numpy.inf + 0.0j,
+            0.0 + 1j * numpy.inf,
+            0.0 - 1j * numpy.inf,
+            numpy.nan + 0.0j,
+            1.0 + 1j * numpy.nan,
+        ]
+        z = xp.array(vals, dtype=dtype)
+        return scp.special.erfcx(z)
 
     @testing.with_requires('scipy')
     @testing.for_dtypes(['f', 'd'])
@@ -161,3 +197,19 @@ class TestFusionSpecial(unittest.TestCase, _TestBase):
             return getattr(scp.special, name)(x)
 
         return f(a)
+
+    @testing.for_dtypes(['f', 'd'])
+    @testing.numpy_cupy_allclose(atol=1e-13, rtol=1e-6, scipy_name='scp')
+    def check_unary_complex(self, name, xp, scp, dtype):
+        import scipy.special  # NOQA
+
+        x = xp.linspace(-5.0, 5.0, 21, dtype=dtype)
+        y = xp.linspace(-5.0, 5.0, 21, dtype=dtype)
+        x, y = xp.meshgrid(x, y)
+        z = (x + 1j * y).ravel()
+
+        @cupy.fuse()
+        def f(a):
+            return getattr(scp.special, name)(a)
+
+        return f(z)

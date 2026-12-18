@@ -24,8 +24,16 @@ erfc = _core.create_ufunc(
 
 
 erfcx = _core.create_ufunc(
-    'cupyx_scipy_special_erfcx', ('e->d', 'f->f', 'd->d'),
+    'cupyx_scipy_special_erfcx',
+    (
+        'e->d',
+        'f->f',
+        'd->d',
+        ('F->F', 'out0 = xsf::erfcx(in0)'),
+        ('D->D', 'out0 = xsf::erfcx(in0)'),
+    ),
     'out0 = erfcx(in0)',
+    preamble='#include <cupy/xsf/erf.h>',
     doc='''Scaled complementary error function.
 
     .. seealso:: :func:`scipy.special.erfcx`
