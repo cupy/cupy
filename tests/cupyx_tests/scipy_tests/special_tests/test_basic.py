@@ -128,7 +128,7 @@ class TestBasic:
     @testing.for_all_dtypes()
     def test_xlogy_nonfinite(self, dtype, function):
         func = getattr(cupyx.scipy.special, function)
-        y = cupy.ones((5,), dtype=dtype)
+        y = cupy.array([0, 1], dtype=dtype)
         assert cupy.all(cupy.isnan(func(cupy.nan, y)))
         assert cupy.all(cupy.isnan(func(y, cupy.nan)))
 
