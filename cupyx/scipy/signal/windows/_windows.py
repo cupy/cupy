@@ -496,9 +496,11 @@ def blackman(M, sym=True):
 
     Notes
     -----
-    The Blackman window is defined as
+    For :math:`M > 1`, the symmetric Blackman window is defined as
 
-    .. math::  w(n) = 0.42 - 0.5 \cos(2\pi n/M) + 0.08 \cos(4\pi n/M)
+    .. math::  w(n) = 0.42 - 0.5 \cos(2\pi n/(M-1)) + 0.08 \cos(4\pi n/(M-1))
+
+    For ``M = 1``, the window is ``[1]``.
 
     The "exact Blackman" window was designed to null out the third and fourth
     sidelobes, but has discontinuities at the boundaries, resulting in a
@@ -1594,7 +1596,7 @@ def general_gaussian(M, p, sig, sym=True):
 
     the half-power point is at
 
-    .. math::  (2 \log(2))^{1/(2 p)} \sigma
+    .. math::  (\log(2))^{1/(2 p)} \sigma
 
     Examples
     --------
