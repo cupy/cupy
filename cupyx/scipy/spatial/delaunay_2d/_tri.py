@@ -11,7 +11,7 @@ from cupyx.scipy.spatial.delaunay_2d._kernels import (
     check_delaunay_exact_fast, check_delaunay_exact_exact, mark_rejected_flips,
     flip, update_opp, update_flip_trace, relocate_points_fast,
     relocate_points_exact, mark_inf_tri, collect_free_slots, make_compact_map,
-    compact_tris, update_vert_idx, get_morton_number, compute_distance_2d,
+    compact_tris, finalize_tris, get_morton_number, compute_distance_2d,
     init_predicate, make_key_from_tri_has_vert, check_if_coplanar_points,
     encode_edges, encode_barycenters, find_closest_tri, count_vertex_neighbors,
     fill_vertex_neighbors)
@@ -525,7 +525,8 @@ class GDel2D:
 
         self._compact_tris()
 
-        update_vert_idx(self.triangles, self.triangle_info, self.points_idx)
+        finalize_tris(self.triangles, self.triangle_info, self.points_idx,
+                      self.triangle_opp)
 
     def compute(self):
         self._init_for_flip()
