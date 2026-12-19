@@ -26,11 +26,25 @@ copysign = ufunc.create_math_ufunc(
     ''')
 
 
+_ldexp_preamble = '''
+template <typename T>
+__device__ inline int _cupy_clamp_ldexp_exp(T exp) {
+    if (sizeof(T) <= sizeof(int)) {
+        return (int)exp;
+    }
+    const long long e = (long long)exp;
+    const long long lo = -2147483648LL;
+    const long long hi = 2147483647LL;
+    return e < lo ? (int)lo : (e > hi ? (int)hi : (int)e);
+}
+'''
+
 ldexp = _core.create_ufunc(
     'cupy_ldexp',
     ('ei->e', *bf16_loop((None, 'i'), 1), 'fi->f',
      'el->e', *bf16_loop((None, 'l'), 1), 'fl->f', 'di->d', 'dq->d'),
-    'out0 = ldexp(in0, in1 < -4096 ? -4096 : (in1 > 4096 ? 4096 : (int)in1))',
+    'out0 = ldexp(in0, _cupy_clamp_ldexp_exp(in1))',
+    preamble=_ldexp_preamble,
     doc='''Computes ``x1 * 2 ** x2`` elementwise.
 
     .. seealso:: :data:`numpy.ldexp`
