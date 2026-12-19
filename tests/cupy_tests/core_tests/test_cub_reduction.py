@@ -103,6 +103,16 @@ class TestSimpleCubReductionKernelMisc(CubReductionTestBase):
         testing.assert_array_equal(buf[:, 0], x.get().argmax(axis=1))
         testing.assert_array_equal(buf[:, 1], 0)
 
+    def test_f_order_input_c_order_output(self):
+        x = cupy.asfortranarray(
+            testing.shaped_random((1000, 6, 50), cupy, 'd'))
+        k = cupy.ReductionKernel('T x', 'T y', 'x', 'a + b', 'y = a', '0')
+        buf = cupy.zeros(300)
+        out = buf.reshape(6, 50)
+        k(x, out, axis=0)
+        assert out.strides == (400, 8)
+        testing.assert_allclose(buf.reshape(6, 50), x.get().sum(axis=0))
+
     def test_can_use_cub_nonsense_input2(self):
         # reduce_axis and out_axis do not add up to full axis set
         self._test_can_use((2, 3, 4), (2, 3), (2,), (0,), 'C', False)

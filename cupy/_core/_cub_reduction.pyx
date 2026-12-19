@@ -617,7 +617,7 @@ cdef bint _try_to_call_cub_reduction(
         map_expr, reduce_expr, post_map_expr,
         reduce_type, _kernel._TypeMap type_map,
         tuple reduce_axis, tuple out_axis, const shape_t& out_shape,
-        _ndarray_base ret) except *:
+        _ndarray_base ret, list user_outs) except *:
     """Try to use cub.
 
     Updates `ret` and returns a boolean value whether cub is used.
@@ -639,6 +639,13 @@ cdef bint _try_to_call_cub_reduction(
         return False
 
     axis_permutes, contiguous_size, full_reduction = can_use_cub
+
+    # CUB writes F-order outputs and restrides them, so a passed out must
+    # already be F-contiguous
+    if in_args[0]._f_contiguous:
+        for o in user_outs:
+            if o is not None and not o._f_contiguous:
+                return False
 
     in_shape = _reduction._set_permuted_args(
         in_args, axis_permutes, a_shape, self.in_params)
