@@ -2604,14 +2604,14 @@ class TestLsmr:
         b = testing.shaped_random((self.m,), xp, dtype, scale=1)
         return b / xp.linalg.norm(b)
 
-    def _test_lsmr(self, xp, sp, a):
-        b = self._make_normalized_vector(xp, a.dtype)
+    def _test_lsmr(self, xp, sp, a, b_dtype=None):
+        b = self._make_normalized_vector(xp, b_dtype or a.dtype)
         x0 = None
         if self.x0 == 'ones':
-            x0 = xp.ones((self.n,))
+            x0 = xp.ones((self.n,), numpy.result_type(a.dtype, b.dtype, 'd'))
         return sp.linalg.lsmr(a, b, x0=x0, damp=self.damp)
 
-    @testing.for_float_dtypes(no_float16=True)
+    @testing.for_dtypes('fdFD')
     @testing.numpy_cupy_allclose(rtol=1e-1, atol=1e-1, sp_name='sp')
     def test_sparse(self, xp, sp, dtype):
         if runtime.is_hip and self.format in ('csr', 'csc'):
@@ -2625,7 +2625,7 @@ class TestLsmr:
             a = sp.linalg.aslinearoperator(a)
         return self._test_lsmr(xp, sp, a)[0]
 
-    @testing.for_float_dtypes(no_float16=True)
+    @testing.for_dtypes('fdFD')
     @testing.numpy_cupy_allclose(rtol=1e-1, atol=1e-1, sp_name='sp')
     def test_dense(self, xp, sp, dtype):
         if (self.damp == 0 and self.x0 == 'ones' and self.n != 20):
@@ -2634,6 +2634,17 @@ class TestLsmr:
         if self.use_linear_operator:
             a = sp.linalg.aslinearoperator(a)
         return self._test_lsmr(xp, sp, a)[0]
+
+    @testing.for_float_dtypes(no_float16=True)
+    @testing.numpy_cupy_allclose(rtol=1e-1, atol=1e-1, sp_name='sp')
+    def test_real_matrix_complex_rhs(self, xp, sp, dtype):
+        if (self.damp == 0 and self.x0 == 'ones' and self.n != 20):
+            pytest.skip()
+        a = self._make_matrix(xp, dtype)
+        if self.use_linear_operator:
+            a = sp.linalg.aslinearoperator(a)
+        b_dtype = numpy.promote_types(dtype, numpy.complex64)
+        return self._test_lsmr(xp, sp, a, b_dtype)[0]
 
     @testing.for_float_dtypes(no_float16=True)
     def test_invalid(self, dtype):
