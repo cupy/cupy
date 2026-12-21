@@ -146,5 +146,5 @@ We support environmental compatibilities in the following ways.
 
 .. note::
    The installation compatibility does not guarantee that all the features of CuPy correctly run on supported environments.
-   It may contain bugs that only occurs in certain environments.
+   It may contain bugs that only occur in certain environments.
    Such bugs should be fixed in some updates.

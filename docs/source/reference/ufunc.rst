@@ -28,7 +28,7 @@ These methods are only available for selected ufuncs.
 
 * :meth:`ufunc.reduce <cupy.ufunc.reduce>`: :func:`~cupy.add`, :func:`~cupy.multiply`
 * :meth:`ufunc.accumulate <cupy.ufunc.accumulate>`: :func:`~cupy.add`, :func:`~cupy.multiply`
-* :meth:`ufunc.reduceat <ufunc.reduceat>`: :func:`~cupy.add`
+* :meth:`ufunc.reduceat <cupy.ufunc.reduceat>`: :func:`~cupy.add`
 * :meth:`ufunc.outer <cupy.ufunc.outer>`: All ufuncs
 * :meth:`ufunc.at <cupy.ufunc.at>`: :func:`~cupy.add`, :func:`~cupy.subtract`, :func:`~cupy.maximum`, :func:`~cupy.minimum`, :func:`~cupy.bitwise_and`, :func:`~cupy.bitwise_or`, :func:`~cupy.bitwise_xor`
 

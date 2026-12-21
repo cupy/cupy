@@ -34,7 +34,7 @@ Here are the environment variables that CuPy uses at runtime.
   Default: ``0``
 
   If set to ``1``, :envvar:`CUPY_CACHE_DIR` and :envvar:`CUPY_CACHE_SAVE_CUDA_SOURCE` will be ignored, and the cache is in memory.
-  This environment variable allows reducing disk I/O, but is ignoed when ``nvcc`` is set to be the compiler backend.
+  This environment variable allows reducing disk I/O, but is ignored when ``nvcc`` is set to be the compiler backend.
 
 .. envvar:: CUPY_NVRTC_USE_PCH
 
@@ -44,7 +44,7 @@ Here are the environment variables that CuPy uses at runtime.
   (e.g. because the CuPy kernel cache is empty or due to ``CUPY_CACHE_IN_MEMORY``).
   I.e. if set, CuPy always passes the ``--pch`` option to all NVRTC kernel compilations.
 
-  PCH does come at at the cost of temporary files which can be configured further, see:
+  PCH does come at the cost of temporary files which can be configured further, see:
   https://docs.nvidia.com/cuda/nvrtc/index.html#precompiled-header-pch-cuda-12-8
 
   The option is only available for CUDA 12.8 or later.
@@ -145,7 +145,7 @@ Here are the environment variables that CuPy uses at runtime.
 
   Default: ``0``
 
-  By default, CuPy directly compiles kernels into SASS (CUBIN) to support `CUDA Enhanced Compatibility <https://docs.nvidia.com/deploy/cuda-compatibility/>`_
+  By default, CuPy directly compiles kernels into SASS (CUBIN) to support `CUDA Enhanced Compatibility <https://docs.nvidia.com/deploy/cuda-compatibility/>`_.
   If set to ``1``, CuPy instead compiles kernels into PTX and lets CUDA Driver assemble SASS from PTX.
   This option is only effective for CUDA 11.1 or later; CuPy always compiles into PTX on earlier CUDA versions. Also, this option only applies when NVRTC is selected as the compilation backend. NVCC backend always compiles into SASS (CUBIN).
 
