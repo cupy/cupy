@@ -34,7 +34,7 @@ from cupy_backends.cuda.api cimport runtime
 from cupy_backends.cuda.api import driver as _driver
 
 try:
-    from cupy_backends.cuda.libs import cutensor as cuda_cutensor
+    from cupy_backends.cuda.libs import _cutensor as cuda_cutensor
 except ImportError:
     cuda_cutensor = None
 

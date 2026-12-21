@@ -7,6 +7,7 @@ import threading
 import unittest
 import warnings
 
+import numpy
 import pytest
 
 import cupy
@@ -16,8 +17,9 @@ from cupy.cuda import device
 from cupy.cuda import driver
 from cupy.cuda import runtime
 from cupy.fft import config
+from cupyx.scipy import fftpack
 
-from .test_fft import multi_gpu_config
+from .test_fft import multi_gpu_config, use_nvmath_accelerator
 
 
 def intercept_stdout(func):
@@ -31,16 +33,30 @@ n_devices = runtime.getDeviceCount()
 is_cuda_python = driver._is_cuda_python()
 
 
-@contextlib.contextmanager
+@pytest.fixture
 def use_native_fft():
     # For tests that check native plan types or memsize accounting; nvmath
-    # plans release their workspace and report a memsize of 0.
-    old_use_nvmath = config.use_nvmath
-    config.use_nvmath = False
-    try:
+    # plans release their workspace and report a memsize of 0. Kept a fixture
+    # so the global accelerators change once per test, not in each thread.
+    with use_nvmath_accelerator(False):
         yield
+
+
+@contextlib.contextmanager
+def _fresh_plan_cache(size, use_nvmath):
+    cache = config.get_plan_cache()
+    old_size = cache.get_size()
+    old_memsize = cache.get_memsize()
+    cache.clear()
+    cache.set_size(size)
+    cache.set_memsize(-1)
+    try:
+        with use_nvmath_accelerator(use_nvmath):
+            yield
     finally:
-        config.use_nvmath = old_use_nvmath
+        cache.clear()
+        cache.set_size(old_size)
+        cache.set_memsize(old_memsize)
 
 
 class _ExplicitFreePlan:
@@ -58,6 +74,100 @@ class _ExplicitFreePlan:
 
     def _cupy_fft_cache_cleanup(self):
         self.free()
+
+
+@pytest.mark.thread_unsafe(reason='fixture prepares main thread cache')
+@pytest.mark.parametrize('use_nvmath', [False, True])
+@pytest.mark.parametrize('name, value_type', [
+    ('fft', 'C2C'), ('ifft', 'C2C'), ('rfft', 'R2C'), ('irfft', 'C2R'),
+    ('fftn', 'C2C'), ('ifftn', 'C2C'), ('rfftn', 'R2C'), ('irfftn', 'C2R'),
+])
+class TestPlanCacheStreams:
+
+    @pytest.fixture(autouse=True)
+    def prepare_cache(self, name, use_nvmath):
+        if use_nvmath and not is_cuda_python:
+            pytest.skip('requires a CUDA-Python build')
+        if runtime.is_hip and name == 'irfftn':
+            pytest.skip("hipFFT's PlanNd for C2R is buggy")
+        with _fresh_plan_cache(2, use_nvmath):
+            yield
+
+    def test_stream_plan_reuse(self, name, value_type, use_nvmath):
+        cache = config.get_plan_cache()
+        dtype = cupy.float32 if value_type == 'R2C' else cupy.complex64
+        a = testing.shaped_random((16, 127), cupy, dtype)
+        cupy.cuda.get_current_stream().synchronize()
+        axes = None if name.endswith('n') else -1
+        fft = getattr(cupy.fft, name)
+        streams = [cupy.cuda.Stream(non_blocking=True) for _ in range(2)]
+        plans = []
+        for stream in streams:
+            with stream:
+                fft(a)
+                key, node = next(iter(cache))
+                assert (key[0] == 'nvmath') == use_nvmath
+                plan = node.plan
+                plans.append(plan)
+                # Explicit plans are always cuFFT, so only the native cache
+                # entry can be shared with get_fft_plan.
+                if not use_nvmath:
+                    assert fftpack.get_fft_plan(
+                        a, axes=axes, value_type=value_type) is plan
+            stream.synchronize()
+
+        assert plans[0] is not plans[1]
+        assert cache.get_curr_size() == 2
+        with streams[0]:
+            fft(a)
+            reused = next(iter(cache))[1].plan
+        streams[0].synchronize()
+        assert reused is plans[0]
+        assert cache.get_curr_size() == 2
+
+        # A third stream still obeys the shared cache's LRU capacity.
+        with cupy.cuda.Stream(non_blocking=True) as stream:
+            fft(a)
+            plan = next(iter(cache))[1].plan
+            stream.synchronize()
+        assert plan is not plans[0] and plan is not plans[1]
+        assert cache.get_curr_size() == 2
+        assert all(node.plan is not plans[1] for _, node in cache)
+
+    def test_concurrent_transforms(self, name, value_type, use_nvmath):
+        # Large shapes whose length has large prime factors (4097 = 17 * 241)
+        # make a race more likely if plans were shared across streams.
+        shape = (1024, 4098 if value_type == 'C2R' else 4097)
+        # No scaling in either direction, so nvmath needs no callback, which
+        # cuFFT may not support at this size.
+        norm = 'forward' if name.startswith('i') else 'backward'
+        dtype = numpy.float32 if value_type == 'R2C' else numpy.complex64
+        arrays = [testing.shaped_random(
+            shape, numpy, dtype, scale=1, seed=i)
+            for i in range(2)]
+        references = [getattr(numpy.fft, name)(a, norm=norm) for a in arrays]
+        inputs = [cupy.asarray(a) for a in arrays]
+        cupy.cuda.get_current_stream().synchronize()
+        streams = [cupy.cuda.Stream(non_blocking=True) for _ in range(2)]
+        fft = getattr(cupy.fft, name)
+        cache = config.get_plan_cache()
+        # Warm up both plans before issuing concurrent transforms.
+        for stream, a in zip(streams, inputs):
+            with stream:
+                fft(a, norm=norm)
+                assert (next(iter(cache))[0][0] == 'nvmath') == use_nvmath
+            stream.synchronize()
+        outputs = []
+        for _ in range(5):
+            for stream, a, ref in zip(streams, inputs, references):
+                with stream:
+                    outputs.append((fft(a, norm=norm), ref))
+        for stream in streams:
+            stream.synchronize()
+        for output, ref in outputs:
+            # float32 error grows with size, so scale atol by the output.
+            testing.assert_allclose(
+                output, ref, rtol=1e-3, atol=1e-3 * numpy.abs(ref).max())
 
 
 class TestPlanCache(unittest.TestCase):
@@ -423,7 +533,7 @@ class TestPlanCache(unittest.TestCase):
         assert cache1.get_curr_size() == 2 <= cache1.get_size()
 
     @prepare_and_restore_caches()
-    @use_native_fft()
+    @pytest.mark.usefixtures('use_native_fft')
     def test_LRU_cache8(self):
         # test if Plan1d and PlanNd can coexist in the same cache
         cache = config.get_plan_cache()
@@ -446,7 +556,7 @@ class TestPlanCache(unittest.TestCase):
         assert isinstance(next(iterator)[1].plan, cufft.Plan1d)
 
     @prepare_and_restore_caches()
-    @use_native_fft()
+    @pytest.mark.usefixtures('use_native_fft')
     def test_LRU_cache9(self):
         # test if memsizes in the cache adds up
         cache = config.get_plan_cache()
@@ -466,7 +576,7 @@ class TestPlanCache(unittest.TestCase):
         assert memsize == cache.get_curr_memsize()
 
     @prepare_and_restore_caches()
-    @use_native_fft()
+    @pytest.mark.usefixtures('use_native_fft')
     @pytest.mark.thread_unsafe(reason="intercepts stdout")
     def test_LRU_cache10(self):
         # test if deletion works and if show_info() is consistent with data
@@ -579,7 +689,7 @@ class TestPlanCache(unittest.TestCase):
     @unittest.skipIf(runtime.runtimeGetVersion() >= 11080,
                      "CUDA 11.8 has different plan size")
     @prepare_and_restore_caches()
-    @use_native_fft()
+    @pytest.mark.usefixtures('use_native_fft')
     def test_LRU_cache13(self):
         # test if plan insertion respect the memory size limit
         cache = config.get_plan_cache()
@@ -629,18 +739,8 @@ class TestNvmathFFTCache:
 
     @pytest.fixture(autouse=True)
     def prepare_cache(self):
-        cache = config.get_plan_cache()
-        old_size = cache.get_size()
-        old_memsize = cache.get_memsize()
-        cache.clear()
-        cache.set_size(16)
-        cache.set_memsize(-1)
-        try:
+        with _fresh_plan_cache(16, True):
             yield
-        finally:
-            cache.clear()
-            cache.set_size(old_size)
-            cache.set_memsize(old_memsize)
 
     def test_cached_lifecycle(self, monkeypatch):
         import nvmath.fft
@@ -699,22 +799,6 @@ class TestNvmathFFTCache:
 
         cache.clear()
         assert free_count == 1
-
-    def test_cache_is_separated_by_stream(self):
-        stream1 = cupy.cuda.Stream(non_blocking=True)
-        stream2 = cupy.cuda.Stream(non_blocking=True)
-
-        cache = config.get_plan_cache()
-        assert cache.get_curr_size() == 0
-
-        with stream1:
-            a1 = testing.shaped_random((16,), cupy, cupy.complex64)
-            cupy.fft.fft(a1)
-        with stream2:
-            a2 = testing.shaped_random((16,), cupy, cupy.complex64)
-            cupy.fft.fft(a2)
-
-        assert cache.get_curr_size() == 2
 
     def test_disabled_cache_frees_ephemeral_plan(self, monkeypatch):
         import nvmath.fft

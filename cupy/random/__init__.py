@@ -26,9 +26,9 @@ def default_rng(seed=None):  # NOQA  avoid redefinition of seed
         seed (None, int, array_like[ints], numpy.random.SeedSequence, cupy.random.BitGenerator, cupy.random.Generator, optional):
             A seed to initialize the :class:`cupy.random.BitGenerator`. If an
             ``int`` or ``array_like[ints]`` or None is passed, then it will be
-            passed to :class:`numpy.random.SeedSequence` to detive the initial
-            :class:`BitGenerator` state. One may also pass in a `SeedSequence
-            instance. Adiditionally, when passed :class:`BitGenerator`, it will
+            passed to :class:`numpy.random.SeedSequence` to derive the initial
+            :class:`BitGenerator` state. One may also pass in a ``SeedSequence``
+            instance. Additionally, when passed :class:`BitGenerator`, it will
             be wrapped by :class:`Generator`. If passed a :class:`Generator`,
             it will be returned unaltered.
 

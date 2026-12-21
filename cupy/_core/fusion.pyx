@@ -165,6 +165,25 @@ class _FusionOp(object):
         return code
 
 
+_WEAK_KIND_TO_TYPE = {'i': int, 'u': int, 'f': float, 'c': complex}
+
+
+def _weak_scalar_type(value):
+    typ = type(value)
+    return typ if typ in (int, float, complex) else False
+
+
+def _call_python_operator(ufunc, *args):
+    result = ufunc(*args)
+    # A Python scalar expression stays weak when it later meets an array.
+    # Calling the ufunc explicitly still produces a typed result.
+    if result.ndim == -1 and all(
+            a.is_weak if type(a) is _FusionVarScalar
+            else _weak_scalar_type(a) for a in args):
+        result.is_weak = _WEAK_KIND_TO_TYPE.get(result.dtype.kind, False)
+    return result
+
+
 class _FusionVarScalar(object):
 
     """The values of variables in target function of fusion.
@@ -178,6 +197,9 @@ class _FusionVarScalar(object):
         dtype (dtype): The data type.
     """
 
+    # Let NumPy scalars defer to reflected operators with their dtype intact.
+    __array_priority__ = 100
+
     def __init__(self, var, ndim, is_postmap, is_weak):
         self._var = var
         self.dtype = var.dtype
@@ -190,103 +212,103 @@ class _FusionVarScalar(object):
         return '<_FusionVar {} scalar ({})>'.format(self.dtype, self.is_weak)
 
     def __neg__(self):
-        return cupy.negative(self)
+        return _call_python_operator(cupy.negative, self)
 
     def __add__(self, other):
-        return cupy.add(self, other)
+        return _call_python_operator(cupy.add, self, other)
 
     def __radd__(self, other):
-        return cupy.add(other, self)
+        return _call_python_operator(cupy.add, other, self)
 
     def __sub__(self, other):
-        return cupy.subtract(self, other)
+        return _call_python_operator(cupy.subtract, self, other)
 
     def __rsub__(self, other):
-        return cupy.subtract(other, self)
+        return _call_python_operator(cupy.subtract, other, self)
 
     def __mul__(self, other):
-        return cupy.multiply(self, other)
+        return _call_python_operator(cupy.multiply, self, other)
 
     def __rmul__(self, other):
-        return cupy.multiply(other, self)
+        return _call_python_operator(cupy.multiply, other, self)
 
     def __div__(self, other):
-        return cupy.divide(self, other)
+        return _call_python_operator(cupy.divide, self, other)
 
     def __rdiv__(self, other):
-        return cupy.divide(other, self)
+        return _call_python_operator(cupy.divide, other, self)
 
     def __truediv__(self, other):
-        return cupy.true_divide(self, other)
+        return _call_python_operator(cupy.true_divide, self, other)
 
     def __rtruediv__(self, other):
-        return cupy.true_divide(other, self)
+        return _call_python_operator(cupy.true_divide, other, self)
 
     def __floordiv__(self, other):
-        return cupy.floor_divide(self, other)
+        return _call_python_operator(cupy.floor_divide, self, other)
 
     def __rfloordiv__(self, other):
-        return cupy.floor_divide(other, self)
+        return _call_python_operator(cupy.floor_divide, other, self)
 
     def __mod__(self, other):
-        return cupy.remainder(self, other)
+        return _call_python_operator(cupy.remainder, self, other)
 
     def __rmod__(self, other):
-        return cupy.remainder(other, self)
+        return _call_python_operator(cupy.remainder, other, self)
 
     def __pow__(x, y):
-        return cupy.power(x, y)
+        return _call_python_operator(cupy.power, x, y)
 
     def __lshift__(self, other):
-        return cupy.left_shift(self, other)
+        return _call_python_operator(cupy.left_shift, self, other)
 
     def __rlshift__(self, other):
-        return cupy.left_shift(other, self)
+        return _call_python_operator(cupy.left_shift, other, self)
 
     def __rshift__(self, other):
-        return cupy.right_shift(self, other)
+        return _call_python_operator(cupy.right_shift, self, other)
 
     def __rrshift__(self, other):
-        return cupy.right_shift(other, self)
+        return _call_python_operator(cupy.right_shift, other, self)
 
     def __and__(self, other):
-        return cupy.bitwise_and(self, other)
+        return _call_python_operator(cupy.bitwise_and, self, other)
 
     def __rand__(self, other):
-        return cupy.bitwise_and(other, self)
+        return _call_python_operator(cupy.bitwise_and, other, self)
 
     def __or__(self, other):
-        return cupy.bitwise_or(self, other)
+        return _call_python_operator(cupy.bitwise_or, self, other)
 
     def __ror__(self, other):
-        return cupy.bitwise_or(other, self)
+        return _call_python_operator(cupy.bitwise_or, other, self)
 
     def __xor__(self, other):
-        return cupy.bitwise_xor(self, other)
+        return _call_python_operator(cupy.bitwise_xor, self, other)
 
     def __rxor__(self, other):
-        return cupy.bitwise_xor(other, self)
+        return _call_python_operator(cupy.bitwise_xor, other, self)
 
     def __invert__(self):
-        return cupy.invert(self)
+        return _call_python_operator(cupy.invert, self)
 
     def __lt__(self, other):
-        return cupy.less(self, other)
+        return _call_python_operator(cupy.less, self, other)
 
     def __le__(self, other):
-        return cupy.less_equal(self, other)
+        return _call_python_operator(cupy.less_equal, self, other)
 
     def __eq__(self, other):
-        return cupy.equal(self, other)
+        return _call_python_operator(cupy.equal, self, other)
 
     def __ne__(self, other):
-        return cupy.not_equal(self, other)
+        return _call_python_operator(cupy.not_equal, self, other)
 
     def __gt__(self, other):
-        return cupy.greater(self, other)
+        return _call_python_operator(cupy.greater, self, other)
 
     def __ge__(self, other):
-        return cupy.greater_equal(self, other)
+        return _call_python_operator(cupy.greater_equal, self, other)
 
     def __nonzero__(self):
         raise Exception('Can\'t cast to bool')
@@ -514,7 +536,7 @@ class _FusionHistory(object):
                 raise Exception('Shape mismatch')
         if isinstance(arg, (int, float, bool, complex, numpy.generic)):
             pytype = type(arg)
-            is_weak = pytype if [bool, int, float, complex] else False
+            is_weak = _weak_scalar_type(arg)
             var = self._fresh_local(numpy.dtype(pytype), const_value=arg)
             return _FusionVarScalar(var, -1, self._has_reduction(), is_weak)
         raise TypeError('Unsupported type {}'.format(type(arg)))
@@ -668,7 +690,7 @@ class _FusionHistory(object):
             python_var = None
         else:
             pytype = type(a)
-            is_weak = type(a) if [bool, int, float, complex] else False
+            is_weak = _weak_scalar_type(a)
 
             cuda_var = self._fresh_premap_param(numpy.dtype(pytype))
             python_var = _FusionVarScalar(cuda_var, -1, False, is_weak)
@@ -839,24 +861,19 @@ class Fusion(object):
             if isinstance(arg, core.ndarray):
                 # Key on dtype, not dtype.char: bfloat16 and complex32 both
                 # use char 'E'.
-                params_info.append(arg.dtype)
-                params_info.append(arg.ndim)
+                params_info.append((arg.dtype, arg.ndim))
             elif isinstance(arg, numpy.generic):
                 params_info.append(arg.dtype)
             elif arg is None:
                 params_info.append(None)
-            elif isinstance(arg, float):
-                params_info.append('d')
-                params_info.append(float)
-            elif isinstance(arg, int):
-                params_info.append('l')
-                params_info.append(int)
             elif isinstance(arg, bool):
-                params_info.append('?')
-                params_info.append(bool)
+                params_info.append(('?', bool))
+            elif isinstance(arg, float):
+                params_info.append(('d', float))
+            elif isinstance(arg, int):
+                params_info.append(('l', int))
             elif isinstance(arg, complex):
-                params_info.append('D')
-                params_info.append(complex)
+                params_info.append(('D', complex))
             else:
                 assert False
 

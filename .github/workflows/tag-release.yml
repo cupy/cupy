@@ -1,0 +1,105 @@
+name: "Tag Release"
+run-name: "Tag Release (${{ inputs.version }})"
+
+# The tag is created with a GitHub App token (Contents: write): one created
+# with GITHUB_TOKEN would not trigger ci.yml, which builds the release docs.
+# Requires repository configuration: variable RELEASE_TAG_APP_ID, secret
+# RELEASE_TAG_APP_PRIVATE_KEY in the `release-tag` environment, and the App
+# on the bypass list of the tag creation ruleset.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Tag to Create (e.g., v14.0.0a1)"
+        required: true
+      commit:
+        description: "Commit to Tag (default: head of main)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    if: github.repository_owner == 'cupy'
+    runs-on: ubuntu-latest
+    environment: release-tag
+    permissions:
+      actions: read   # to find the CI run that built the release artifacts
+      contents: read
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        sparse-checkout: |
+          .github/actions/update-pip
+          ci
+        persist-credentials: false
+
+    - name: Check Version
+      id: check
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        COMMIT: ${{ inputs.commit }}
+      run: |
+        set -euo pipefail
+        sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT:-main}" --jq .sha)"
+        source_version="$(gh api -H "Accept: application/vnd.github.raw" \
+            "repos/${GITHUB_REPOSITORY}/contents/cupy/_version.py?ref=${sha}" \
+            | sed -n "s/^__version__ = '\(.*\)'$/\1/p")"
+        if [[ "${VERSION}" != "v${source_version}" || "${VERSION}" == *.dev* ]]; then
+          echo "::error::${sha} has __version__ = '${source_version}'; refusing to tag it as ${VERSION}"
+          exit 1
+        fi
+        if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" > /dev/null 2>&1; then
+          echo "::error::Tag ${VERSION} already exists"
+          exit 1
+        fi
+        echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+
+    # The tools come from the checkout above; this one only provides the
+    # build matrix of the commit.
+    - name: Checkout (release source)
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        ref: ${{ steps.check.outputs.sha }}
+        path: release-src
+        sparse-checkout: ci
+        persist-credentials: false
+
+    - name: Setup Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      with:
+        python-version: '~3.11.18'
+
+    - name: Update pip
+      uses: ./.github/actions/update-pip
+
+    - name: Check CI Artifacts
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        SHA: ${{ steps.check.outputs.sha }}
+      run: |
+        RUN_ID="$(./ci/tools/lookup-run-id "${SHA}" "${GITHUB_REPOSITORY}")"
+        pip install distlib packaging pyyaml
+        ./ci/tools/check_release_assets.py --version "${VERSION}" --source-root release-src --ci-run "${RUN_ID}"
+
+    - name: Mint release-tag App token
+      id: app-token
+      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0
+      with:
+        app-id: ${{ vars.RELEASE_TAG_APP_ID }}
+        private-key: ${{ secrets.RELEASE_TAG_APP_PRIVATE_KEY }}
+
+    - name: Create Tag
+      env:
+        GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        VERSION: ${{ inputs.version }}
+        SHA: ${{ steps.check.outputs.sha }}
+      run: |
+        gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${VERSION}" -f sha="${SHA}" --jq .ref
+        echo "::notice::Tagged ${SHA} as ${VERSION}"

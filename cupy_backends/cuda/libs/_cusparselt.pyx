@@ -15,7 +15,11 @@ from cupy_backends.cuda.libs import cusparse as _cusparse
 # Types
 ###############################################################################
 cdef extern from *:
-    ctypedef void* libraryPropertyType 'libraryPropertyType'
+    ctypedef int libraryPropertyType 'libraryPropertyType'
+    cdef enum:
+        MAJOR_VERSION = 0
+        MINOR_VERSION = 1
+        PATCH_LEVEL = 2
 
 
 cdef extern from '../../cupy_cusparselt.h' nogil:
@@ -587,3 +591,18 @@ cpdef spMMACompress2(Handle handle, MatDescriptor sparseMatDescr,
 
 def get_build_version():
     return CUSPARSELT_VERSION
+
+
+cpdef int get_property(int property_type) except? -1:
+    cdef int value = 0
+    status = cusparseLtGetProperty(<libraryPropertyType>property_type, &value)
+    check_status(status)
+    return value
+
+
+cpdef tuple get_version():
+    return (
+        get_property(MAJOR_VERSION),
+        get_property(MINOR_VERSION),
+        get_property(PATCH_LEVEL),
+    )

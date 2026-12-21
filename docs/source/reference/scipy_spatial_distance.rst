@@ -6,7 +6,7 @@ Distance computations (:mod:`cupyx.scipy.spatial.distance`)
 .. note::
 
    The ``distance`` module uses the ``cuVS`` library as a backend.
-   You need to install `cuVS package <https://anaconda.org/rapidsai/cuvs>` from ``rapidsai`` Conda channel to use features listed on this page.
+   You need to install `cuVS package <https://anaconda.org/rapidsai/cuvs>`__ from ``rapidsai`` Conda channel to use features listed on this page.
 
 .. note::
    Currently, the ``distance`` module is not supported on AMD ROCm platforms.

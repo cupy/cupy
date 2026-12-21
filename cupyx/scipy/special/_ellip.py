@@ -83,7 +83,7 @@ static __device__ double ellpkm1(double x)
 """
 
 ellipkm1 = _core.create_ufunc(
-    'cupyx_scipy_special_ellipk',
+    'cupyx_scipy_special_ellipkm1',
     ('f->f', 'd->d'),
     'out0 = ellpk(in0)',
     preamble=polevl_definition+ellpk_definition,
@@ -102,7 +102,7 @@ ellipkm1 = _core.create_ufunc(
 
 
 ellipk = _core.create_ufunc(
-    'cupyx_scipy_special_ellipkm1',
+    'cupyx_scipy_special_ellipk',
     ("f->f", "d->d"),
     'out0 = ellpkm1(in0)',
     preamble=polevl_definition+ellpk_definition,

@@ -11,10 +11,12 @@ from cupy._core import _routines_linalg as _linalg
 from cupy import testing
 from cupy.cuda import device
 
-from cupy.cuda import cutensor as ct
-
-if ct.available:
+try:
+    from cupy_backends.cuda.libs import _cutensor as ct
     from cupyx import cutensor
+    _cutensor_available = True
+except ImportError:
+    _cutensor_available = False
 
 
 @testing.parameterize(
@@ -24,7 +26,7 @@ if ct.available:
     {'dtype': numpy.complex64, 'tol': 1e-6},
     {'dtype': numpy.complex128, 'tol': 1e-12},
 )
-@pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
+@pytest.mark.skipif(not _cutensor_available, reason='cuTensor is unavailable')
 class TestCuTensor:
 
     @pytest.fixture(autouse=True)
@@ -154,7 +156,7 @@ class TestCuTensor:
         )
 
 
-@pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
+@pytest.mark.skipif(not _cutensor_available, reason='cuTensor is unavailable')
 class TestMode:
 
     def test_create_mode_int(self):
@@ -178,7 +180,7 @@ class TestMode:
         assert m1.data != m2.data
 
 
-@pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
+@pytest.mark.skipif(not _cutensor_available, reason='cuTensor is unavailable')
 class TestScalar:
 
     def test_create(self):
@@ -186,7 +188,7 @@ class TestScalar:
         assert repr(s) == 'scalar(10.0, dtype=float32)'
 
 
-@pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
+@pytest.mark.skipif(not _cutensor_available, reason='cuTensor is unavailable')
 class TestCuTensorDescriptor:
 
     @pytest.fixture(autouse=True)
@@ -265,7 +267,7 @@ class TestCuTensorDescriptor:
     'alpha': [1.0],
     'beta': [0.0, 1.0],
 }))
-@pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
+@pytest.mark.skipif(not _cutensor_available, reason='cuTensor is unavailable')
 class TestCuTensorContraction:
     _tol = {'e': 1e-3, 'f': 1e-6, 'd': 1e-12}
 
@@ -351,7 +353,7 @@ class TestCuTensorContraction:
     'beta': [0.0, 1.0],
     'order': ['C', 'F']
 }))
-@pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
+@pytest.mark.skipif(not _cutensor_available, reason='cuTensor is unavailable')
 class TestCuTensorIncontiguous:
     _tol = {'e': 1e-3, 'f': 2e-6, 'd': 1e-12}
 
@@ -477,7 +479,7 @@ class TestCuTensorIncontiguous:
     'dtype_char': ['e', 'f', 'd', 'F', 'D'],
     'shape': [32],
 }))
-@pytest.mark.skipif(not ct.available, reason='cuTensor is unavailable')
+@pytest.mark.skipif(not _cutensor_available, reason='cuTensor is unavailable')
 class TestCuTensorMg:
     _tol = {'e': 4e-3, 'f': 2e-6, 'd': 1e-12}
 
