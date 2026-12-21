@@ -929,6 +929,7 @@ class TestLanczosThreeTermUpdate:
                                      rtol=0, atol=atol)
 
 
+@pytest.mark.thread_unsafe(reason='monkeypatches _lanczos_checked')
 class TestEigshRestartVectorOrtho:
     # gh-10257: after a thick restart V[k+1] is projected against V[:k] with
     # beta_k, the coupling row the Ritz arrowhead predicts, which makes it
@@ -955,7 +956,7 @@ class TestEigshRestartVectorOrtho:
         return sparse.csr_matrix(cupy.asarray((a + a.T) / 2))
 
     @staticmethod
-    def _restart_overlaps(a, k, ncv, v0):
+    def _restart_overlaps(monkeypatch, a, k, ncv, v0):
         from cupyx.scipy.sparse.linalg import _eigen
         inner = _eigen._lanczos_checked
         seen = []
@@ -968,20 +969,17 @@ class TestEigshRestartVectorOrtho:
             return inner(a_, lanczos, V, u, alpha, beta, i_start,
                          *args, **kwargs)
 
-        _eigen._lanczos_checked = spy
-        try:
-            sparse.linalg.eigsh(a, k=k, ncv=ncv, which='LM', v0=v0,
-                                return_eigenvectors=False)
-        finally:
-            _eigen._lanczos_checked = inner
+        monkeypatch.setattr(_eigen, '_lanczos_checked', spy)
+        sparse.linalg.eigsh(a, k=k, ncv=ncv, which='LM', v0=v0,
+                            return_eigenvectors=False)
         return seen
 
-    def test_restart_vector_stays_orthogonal(self):
+    def test_restart_vector_stays_orthogonal(self, monkeypatch):
         n, k, ncv, dtype = 128, 6, 14, numpy.float64
         a = self._clustered(n, dtype, 0)
         v0 = cupy.asarray(
             numpy.random.RandomState(7).standard_normal(n).astype(dtype))
-        seen = self._restart_overlaps(a, k, ncv, v0)
+        seen = self._restart_overlaps(monkeypatch, a, k, ncv, v0)
         # A problem that never restarts would pass vacuously.
         assert len(seen) > 0
         # Measured on this matrix: 5.6e-17 with the pass, and 7e-09 to

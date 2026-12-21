@@ -348,7 +348,7 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
     w, s, converged = _eigsh_solve_ritz(a_h, b_h, None, k, which, tol)
     x = V.T @ s
 
-    uu = cupy.empty((k,), dtype=a.dtype)
+    uu = cupy.empty((k + 1,), dtype=a.dtype)
 
     while not converged and iter < maxiter and k + 1 < ncv:
         beta_k = beta[-1] * s[-1, :]
@@ -358,8 +358,8 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         V[:k] = x.T
 
         # u -= u.T @ V[:k].conj().T @ V[:k]
-        cublas.gemv(_cublas.CUBLAS_OP_C, 1, V[:k].T, u, 0, uu)
-        cublas.gemv(_cublas.CUBLAS_OP_N, -1, V[:k].T, uu, 1, u)
+        cublas.gemv(_cublas.CUBLAS_OP_C, 1, V[:k].T, u, 0, uu[:k])
+        cublas.gemv(_cublas.CUBLAS_OP_N, -1, V[:k].T, uu[:k], 1, u)
         # The deflation above can eat nearly all of u (residual almost inside
         # the locked Ritz span, common in single precision): dividing by the
         # collapsed norm would inject a huge junk vector and wild Ritz values.
@@ -389,9 +389,9 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         # the sweep is reorthogonalized against measured overlaps. Measure
         # them here too, one classical Gram-Schmidt pass. alpha[k] absorbs
         # the V[k] component the pass removes, or T stops matching V A V^H.
-        c = V[:k + 1].conj() @ u
-        u -= V[:k + 1].T @ c
-        alpha[k] += c[k]
+        cublas.gemv(_cublas.CUBLAS_OP_C, 1, V[:k + 1].T, u, 0, uu)
+        cublas.gemv(_cublas.CUBLAS_OP_N, -1, V[:k + 1].T, uu, 1, u)
+        alpha[k] += uu[k]
         cublas.nrm2(u, out=beta[k])
         # NaN-proof normalization: beta[k] = ||u||, so the division is finite
         # for beta[k] > 0; an exact zero (restart subspace invariant) yields a
