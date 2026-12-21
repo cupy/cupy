@@ -264,7 +264,7 @@ def triang(M, sym=True):
     Plot the window and its frequency response:
 
     >>> from cupyx.scipy.signal.windows import triang
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -439,7 +439,7 @@ def bohman(M, sym=True):
     Plot the window and its frequency response:
 
     >>> from cupyx.scipy.signal.windows import bohman
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -534,7 +534,7 @@ def blackman(M, sym=True):
     Plot the window and its frequency response:
 
     >>> from cupyx.scipy.signal import blackman
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -601,7 +601,7 @@ def nuttall(M, sym=True):
     Plot the window and its frequency response:
 
     >>> from cupyx.scipy.signal.windows import nuttall
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -649,7 +649,7 @@ def blackmanharris(M, sym=True):
     Plot the window and its frequency response:
 
     >>> from cupyx.scipy.signal.windows import blackmanharris
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -711,7 +711,7 @@ def flattop(M, sym=True):
     Plot the window and its frequency response:
 
     >>> from cupyx.scipy.signal.windows import flattop
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -794,7 +794,7 @@ def bartlett(M, sym=True):
     processing literature, where it is used as one of many windowing
     functions for smoothing values.  Note that convolution with this
     window produces linear interpolation.  It is also known as an
-    apodization (which means"removing the foot", i.e. smoothing
+    apodization (which means "removing the foot", i.e. smoothing
     discontinuities at the beginning and end of the sampled signal) or
     tapering function. The Fourier transform of the Bartlett is the product
     of two sinc functions.
@@ -820,7 +820,7 @@ def bartlett(M, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -910,7 +910,7 @@ def hann(M, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -924,7 +924,7 @@ def hann(M, sym=True):
     >>> A = fft(window, 2048) / (len(window)/2.0)
     >>> freq = cupy.linspace(-0.5, 0.5, len(A))
     >>> response = cupy.abs(fftshift(A / cupy.abs(A).max()))
-    >>> response = 20 * cupy.log10(np.maximum(response, 1e-10))
+    >>> response = 20 * cupy.log10(cupy.maximum(response, 1e-10))
     >>> plt.plot(cupy.asnumpy(freq), cupy.asnumpy(response))
     >>> plt.axis([-0.5, 0.5, -120, 0])
     >>> plt.title("Frequency response of the Hann window")
@@ -998,7 +998,7 @@ def tukey(M, alpha=0.5, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1071,7 +1071,7 @@ def barthann(M, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1151,7 +1151,7 @@ def general_hamming(M, alpha, sym=True):
     plot these different windows.
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1261,7 +1261,7 @@ def hamming(M, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1388,7 +1388,7 @@ def kaiser(M, beta, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1523,7 +1523,7 @@ def gaussian(M, std, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1603,7 +1603,7 @@ def general_gaussian(M, p, sig, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1730,7 +1730,7 @@ def chebwin(M, at, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1826,7 +1826,7 @@ def cosine(M, sym=True):
     Plot the window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1910,7 +1910,8 @@ def exponential(M, center=None, tau=1.0, sym=True):
     Plot the symmetric window and its frequency response:
 
     >>> import cupyx.scipy.signal.windows
-    >>> import cupy as cp
+    >>> import cupy
+    >>> import numpy as np
     >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
 
@@ -1988,6 +1989,7 @@ _taylor_kernel = cupy.ElementwiseKernel(
 def taylor(M, nbar=4, sll=30, norm=True, sym=True):
     """
     Return a Taylor window.
+
     The Taylor window taper function approximates the Dolph-Chebyshev window's
     constant sidelobe level for a parameterized number of near-in sidelobes,
     but then allows a taper beyond [2]_.
@@ -2026,7 +2028,7 @@ def taylor(M, nbar=4, sll=30, norm=True, sym=True):
 
     See Also
     --------
-    chebwin, kaiser, bartlett, blackman, hamming, hanning
+    chebwin, kaiser, bartlett, blackman, hamming, hann
 
     References
     ----------
@@ -2036,22 +2038,28 @@ def taylor(M, nbar=4, sll=30, norm=True, sym=True):
     .. [2] Armin Doerry, "Catalog of Window Taper Functions for
            Sidelobe Control", 2017.
            https://www.researchgate.net/profile/Armin_Doerry/publication/316281181_Catalog_of_Window_Taper_Functions_for_Sidelobe_Control/links/58f92cb2a6fdccb121c9d54d/Catalog-of-Window-Taper-Functions-for-Sidelobe-Control.pdf
+
     Examples
     --------
     Plot the window and its frequency response:
-    >>> from scipy import signal
-    >>> from scipy.fft import fft, fftshift
+
+    >>> import cupyx.scipy.signal.windows
+    >>> import cupy
+    >>> from cupy.fft import fft, fftshift
     >>> import matplotlib.pyplot as plt
-    >>> window = signal.windows.taylor(51, nbar=20, sll=100, norm=False)
-    >>> plt.plot(window)
+
+    >>> window = cupyx.scipy.signal.windows.taylor(51, nbar=20, sll=100,
+    ...                                            norm=False)
+    >>> plt.plot(cupy.asnumpy(window))
     >>> plt.title("Taylor window (100 dB)")
     >>> plt.ylabel("Amplitude")
     >>> plt.xlabel("Sample")
+
     >>> plt.figure()
     >>> A = fft(window, 2048) / (len(window)/2.0)
-    >>> freq = np.linspace(-0.5, 0.5, len(A))
-    >>> response = 20 * np.log10(np.abs(fftshift(A / abs(A).max())))
-    >>> plt.plot(freq, response)
+    >>> freq = cupy.linspace(-0.5, 0.5, len(A))
+    >>> response = 20 * cupy.log10(cupy.abs(fftshift(A / cupy.abs(A).max())))
+    >>> plt.plot(cupy.asnumpy(freq), cupy.asnumpy(response))
     >>> plt.axis([-0.5, 0.5, -120, 0])
     >>> plt.title("Frequency response of the Taylor window (100 dB)")
     >>> plt.ylabel("Normalized magnitude [dB]")
@@ -2115,7 +2123,7 @@ def lanczos(M, sym=True):
     .. math::  sinc(x) = \frac{\sin(\pi x)}{\pi x}
 
     The Lanczos window has reduced Gibbs oscillations and is widely used for
-    filtering climate timeseries with good properties in the physical and
+    filtering climate time series with good properties in the physical and
     spectral domains.
 
     See Also
@@ -2214,7 +2222,7 @@ def get_window(window, Nx, fftbins=True):
     fftbins : bool, optional
         If True (default), create a "periodic" window, ready to use with
         `ifftshift` and be multiplied by the result of an FFT (see also
-        `fftpack.fftfreq`).
+        :func:`~cupyx.scipy.fft.fftfreq`).
         If False, create a "symmetric" window, for use in filter design.
 
     Returns
