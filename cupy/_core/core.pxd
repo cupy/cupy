@@ -39,7 +39,7 @@ cdef class _ndarray_base:
         self, dtype, order=*, casting=*, subok=*, copy=*)
     cpdef _ndarray_base byteswap(self, inplace=*)
     cpdef _ndarray_base copy(self, order=*)
-    cpdef _ndarray_base view(self, dtype=*, array_class=*)
+    cpdef _ndarray_base view(self, dtype=*, object type=*)
     cpdef fill(self, value)
     cpdef _ndarray_base swapaxes(self, Py_ssize_t axis1, Py_ssize_t axis2)
     cpdef _ndarray_base flatten(self, order=*)
@@ -94,6 +94,7 @@ cdef class _ndarray_base:
         self, Py_ssize_t itemsize, bint is_c_contiguous)
     cdef CPointer get_pointer(self)
     cpdef object toDlpack(self)
+    cdef inline _ndarray_base _view_impl(self, dtype, array_class)
 
 
 cpdef _ndarray_base _internal_ascontiguousarray(_ndarray_base a)
@@ -119,7 +120,6 @@ cpdef _ndarray_base array(
     bint blocking=*)
 cpdef _ndarray_base _convert_object_with_cuda_array_interface(a)
 
-cdef _ndarray_base _view_default(_ndarray_base a)
 cdef _ndarray_base _ndarray_init(
     subtype, const shape_t& shape, dtype, obj, bint c_order=*)
 cpdef _ndarray_base empty_like(

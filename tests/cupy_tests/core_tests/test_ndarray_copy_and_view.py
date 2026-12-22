@@ -451,6 +451,23 @@ class C_np(numpy.ndarray):
 
 class TestSubclassArrayView:
 
+    def test_view_override_and_private_impl_shadowing(self):
+        calls = []
+
+        class Array(cupy.ndarray):
+            def view(self, dtype=None, type=None):
+                calls.append(self)
+                return super().view(dtype=dtype, type=type)
+
+            def _view_impl(self, *args, **kwargs):
+                raise AssertionError('Python override must not be called')
+
+        a = cupy.empty((2, 3)).view(Array)
+        v = a.T
+        assert len(calls) == 1 and calls[0] is a
+        assert type(v) is Array
+        assert v.shape == (3, 2)
+
     def test_view_casting(self):
         for xp, C in [(numpy, C_np), (cupy, C_cp)]:
             a = xp.arange(5, dtype='i').view('f')

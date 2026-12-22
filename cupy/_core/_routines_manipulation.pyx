@@ -18,7 +18,6 @@ from cupy._core._dtype cimport get_dtype, _raise_if_invalid_cast
 from cupy._core cimport core
 from cupy._core.core cimport _ndarray_base
 from cupy._core.core cimport _convert_from_cupy_like
-from cupy._core.core cimport _view_default
 from cupy._core cimport internal
 from cupy._core._kernel cimport _check_peer_access
 
@@ -259,7 +258,7 @@ cdef _ndarray_base _ndarray_squeeze(_ndarray_base self, axis):
             newshape.push_back(self._shape[i])
             newstrides.push_back(self._strides[i])
 
-    v = _view_default(self)
+    v = self.view()
     # TODO(niboshi): Confirm update_x_contiguity flags
     v._set_shape_and_strides(newshape, newstrides, False, True)
     return v
@@ -365,7 +364,7 @@ cpdef _ndarray_base _reshape(
     shape = internal.infer_unknown_dimension(shape_spec, self.size)
     if internal.vector_equal(shape, self._shape):
         # numpy also returns a C-contiguous copy
-        return self.copy() if copy else _view_default(self)
+        return self.copy() if copy else self.view()
 
     _get_strides_for_nocopy_reshape(self, shape, strides)
     if strides.size() == shape.size():
@@ -383,7 +382,7 @@ cpdef _ndarray_base _reshape(
 
 
 cpdef _ndarray_base _T(_ndarray_base self):
-    ret = _view_default(self)
+    ret = self.view()
     ret._shape.assign(self._shape.rbegin(), self._shape.rend())
     ret._strides.assign(self._strides.rbegin(), self._strides.rend())
     ret._c_contiguous = self._f_contiguous
@@ -420,11 +419,11 @@ cpdef _ndarray_base _transpose(
         is_trans &= ndim - 1 - i == axis
 
     if is_normal:
-        return _view_default(self)
+        return self.view()
     if is_trans:
         return _T(self)
 
-    ret = _view_default(self)
+    ret = self.view()
     ret._shape.clear()
     ret._strides.clear()
     for axis in a_axes:
@@ -468,7 +467,7 @@ cpdef array_split(_ndarray_base ary, indices_or_sections, Py_ssize_t axis):
     for index in indices:
         index = min(index, size)
         shape[axis] = max(index - prev, 0)
-        v = _view_default(ary)
+        v = ary.view()
         v.data = ary.data + prev * stride
         # TODO(niboshi): Confirm update_x_contiguity flags
         v._set_shape_and_strides(shape, ary._strides, True, True)
@@ -477,7 +476,7 @@ cpdef array_split(_ndarray_base ary, indices_or_sections, Py_ssize_t axis):
         prev = index
 
     shape[axis] = size - prev
-    v = _view_default(ary)
+    v = ary.view()
     v.data = ary.data + prev * stride
     # TODO(niboshi): Confirm update_x_contiguity flags
     v._set_shape_and_strides(shape, ary._strides, True, True)
@@ -516,7 +515,7 @@ cpdef _ndarray_base broadcast_to(_ndarray_base array, shape):
                 'operands could not be broadcast together with shape {} and '
                 'requested shape {}'.format(array.shape, shape))
 
-    view = _view_default(array)
+    view = array.view()
     # TODO(niboshi): Confirm update_x_contiguity flags
     view._set_shape_and_strides(_shape, strides, True, True)
     if view.size * view.itemsize >= 2**31:

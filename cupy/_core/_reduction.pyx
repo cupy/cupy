@@ -18,6 +18,7 @@ from cupy._core.core cimport _convert_from_cupy_like
 from cupy._core.core cimport _create_ndarray_from_shape_strides
 from cupy._core.core cimport compile_with_cache
 from cupy._core.core cimport _ndarray_base
+from cupy._core.core cimport _is_plain_value
 from cupy._core cimport internal
 from cupy.cuda cimport device
 from cupy.cuda cimport function
@@ -612,7 +613,7 @@ cdef class _SimpleReductionKernel(_AbstractReductionKernel):
     def __call__(self, object a, axis=None, dtype=None, _ndarray_base out=None,
                  bint keepdims=False, bint cuda_compute_only=False):
         cdef shape_t in_shape
-        if (not isinstance(a, _ndarray_base) and
+        if (not _is_plain_value(a) and
                 hasattr(a, '__cupy_override_reduction_kernel__')):
             return a.__cupy_override_reduction_kernel__(
                 self, axis, dtype, out, keepdims)
