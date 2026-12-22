@@ -5,6 +5,7 @@ import threading
 from unittest import mock
 
 import cupy
+import numpy
 import pytest
 
 from cupy import testing
@@ -225,6 +226,46 @@ class TestFusionDecorator:
 
         assert func_w_paren.__name__ == 'func_w_paren'
         assert func_w_paren.__doc__ == 'Fuse with parentheses'
+
+    def test_public_bytecode_with_kernel_name(self):
+        @cupy.fuse(kernel_name='conditional_map')
+        def f(x, *, negate=False):
+            if negate:
+                return -x
+            return x + 1
+
+        x = cupy.arange(5)
+        testing.assert_array_equal(f(x), x + 1)
+        testing.assert_array_equal(f(x, negate=True), -x)
+        assert f.diagnostics['status'] == 'executed'
+        plan = next(iter(f._plans.values()))[0]
+        assert plan.regions[0].fusion.name == 'conditional_map'
+
+    def test_public_host_scalar_arithmetic(self):
+        def scale(amount):
+            return 1.5 * amount + 2.
+
+        @cupy.fuse
+        def f(x, amount):
+            return x * scale(amount)
+
+        x = cupy.arange(5, dtype='float32')
+        actual = f(x, 2.5)
+        assert actual.dtype == x.dtype
+        assert f.diagnostics['host_operations'] == ['mul', 'add']
+        testing.assert_array_equal(actual, x * scale(2.5))
+
+    def test_public_reduction_options(self):
+        @cupy.fuse
+        def f(x):
+            return (x * x).sum(axis=1, dtype=numpy.float64, keepdims=True)
+
+        x = cupy.arange(12, dtype='float32').reshape(3, 4)
+        actual = f(x)
+        assert f.diagnostics['status'] == 'executed'
+        assert actual.dtype == numpy.float64
+        testing.assert_array_equal(
+            actual, (x * x).sum(axis=1, dtype=numpy.float64, keepdims=True))
 
 
 @pytest.mark.thread_unsafe(reason="Uses mock.patch on global state")
@@ -467,18 +508,15 @@ class TestFusionInvalid:
             f(x)
 
 
-class TestOldFusionExplicit:
-    def test_weak_int(self):
-        count = 0
+def test_eager_on_analysis_refusal_executes_once():
+    calls = []
 
-        @cupy.fuse()
-        def f(x, y):
-            nonlocal count
-            count += 1
-            return cupy.equal(x, 1)
+    @cupy.fuse
+    def f(x):
+        calls.append(x)
+        return x + 1
 
-        x = cupy.arange(10)
-        fuse = cupy._core.fusion.Fusion(f, 'test_weak_int')
-        fuse(x, 1)
-        # Check that fusion only called f once (i.e. old fusion)
-        assert count == 1
+    x = cupy.arange(10)
+    testing.assert_array_equal(f(x), x + 1)
+    assert len(calls) == 1 and calls[0] is x
+    assert f.diagnostics['status'] == 'eager'

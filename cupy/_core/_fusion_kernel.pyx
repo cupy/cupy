@@ -3,6 +3,7 @@ import string
 
 from libcpp cimport vector
 
+from cupy._core cimport _accelerator
 from cupy._core cimport _carray
 from cupy._core.core cimport _ndarray_init
 from cupy._core.core cimport compile_with_cache
@@ -17,6 +18,7 @@ from cupy._core import _dtype
 from cupy._core import _scalar
 from cupy import _util
 from cupy._core import _codeblock
+from cupy._core._cub_reduction import _CUB_REDUCE_SIZE_THRESHOLD
 from cupy._core import _fusion_op
 from cupy._core._fusion_variable import _TraceVariable
 from cupy._core._fusion_variable import _TraceScalar
@@ -25,6 +27,14 @@ from cupy._core._fusion_variable import _TraceArray
 
 cdef Py_ssize_t _default_block_size = (
     256 if runtime._is_hip_environment else 512)
+
+
+@_util.memoize(for_each_device=True)
+def _get_device_limits():
+    attributes = _cupy.cuda.Device().attributes
+    return (attributes['MultiProcessorCount'],
+            not runtime._is_hip_environment
+            and bool(attributes.get('CooperativeLaunch', 0)))
 
 
 @_util.memoize(for_each_device=True)
@@ -64,11 +74,13 @@ cdef class FusedKernel:
         readonly str _submodule_code
         readonly str _cuda_body
         readonly dict _cuda_params_memo
+        readonly tuple _mapped_reduction
         readonly list _block_strides
         readonly bint _use_grid_sync
 
         readonly list _reduction_in_array
         readonly list _reduction_out_array
+        readonly list _stages
         readonly vector.vector[bint] _is_base
         readonly list _dtypes
         readonly vector.vector[Py_ssize_t] _input_index
@@ -84,6 +96,8 @@ cdef class FusedKernel:
         self._name = name
         self._params = sorted(params, key=lambda x: x.serial_number)
         self._cuda_params_memo = {}
+        self._mapped_reduction = _fusion_op._build_mapped_reduction(
+            name, trace_result)
 
         type_decls = set()
 
@@ -154,6 +168,7 @@ cdef class FusedKernel:
             self._view_of.push_back(view_of)
 
         self._block_strides = []
+        self._stages = []
 
         for op in op_list:
             if isinstance(op, _fusion_op._ReductionTraceOp):
@@ -163,6 +178,54 @@ cdef class FusedKernel:
                     array_dict[op.out_params.item().key()])
                 self._block_strides.append(
                     'int {}'.format(op.block_stride_name))
+                # The tracer has rotated the reduction axes to the front.
+                self._stages.append((
+                    'reduction', op.reduce_func,
+                    array_dict[op.in_params.item().key()],
+                    array_dict[op.out_params.item().key()],
+                    tuple(range(len(op.axis)))))
+            else:
+                output = next(iter(op.out_params))
+                self._stages.append((
+                    'elementwise', str(op.emit_code(type_decls)),
+                    array_dict[output.key()]))
+
+    cdef bint _should_split_reductions(
+            self, list arrays, list block_strides,
+            Py_ssize_t block_size, Py_ssize_t multiprocessors,
+            bint cooperative_launch):
+        if self._use_grid_sync and not cooperative_launch:
+            return True
+        for i in range(len(self._reduction_in_array)):
+            source = arrays[self._reduction_in_array[i]]
+            result = arrays[self._reduction_out_array[i]]
+            # An output group is owned by one block in the fused reducer.
+            # Large reductions with fewer groups than SMs cannot use the
+            # whole device. The ordinary reducer can split the input and use
+            # its parallel library implementation instead.
+            if (source.size > block_size * multiprocessors
+                    and result.size < block_strides[i] * multiprocessors):
+                return True
+        return False
+
+    cdef _execute_stages(self, tuple args, list arrays, list block_strides):
+        # Keep original ranks here: reductions use the axes rotated by the
+        # tracer, before _reduce_dims collapses contiguous dimensions.
+        cuda_params = self._get_cuda_params(arrays)
+        kernel_args = self._get_inout_args(args, arrays) + block_strides
+        preamble = self._get_typedefs(args) + self._submodule_code
+        for index, stage in enumerate(self._stages):
+            if stage[0] == 'reduction':
+                source, result = arrays[stage[2]], arrays[stage[3]]
+                stage[1](source, axis=stage[4], dtype=result.dtype, out=result)
+            else:
+                size = arrays[stage[2]].size
+                if size == 0:
+                    continue
+                kernel = _cuda_compile(
+                    preamble, '{}_stage_{}'.format(self._name, index),
+                    cuda_params, '{\n' + stage[1] + '\n}', False)
+                kernel.linear_launch(size, kernel_args, 0, 256)
 
     def get_shapes_of_kernel_params(self, tuple args):
         """Returns the shapes of parameters passed to kern.linear_launch.
@@ -188,7 +251,7 @@ cdef class FusedKernel:
         """
         cdef list ndarray_list = []
         cdef list params = self._params
-        cdef int i
+        cdef int i, axis
         for i in range(len(params)):
             param = params[i]
             shape = shapes[i]
@@ -207,9 +270,9 @@ cdef class FusedKernel:
                     array = view_of[param.slice_key]
                 elif param.rotate_axis is not None:
                     axis_permutes = list(param.rotate_axis)
-                    for i in range(param.ndim):
-                        if i not in param.rotate_axis:
-                            axis_permutes.append(i)
+                    for axis in range(param.ndim):
+                        if axis not in param.rotate_axis:
+                            axis_permutes.append(axis)
                     axis_permutes = tuple(axis_permutes)
                     array = _manipulation._transpose(view_of, axis_permutes)
                 else:
@@ -243,6 +306,7 @@ cdef class FusedKernel:
         """
         cdef _ndarray_base in_array, out_array
         cdef Py_ssize_t block_size, block_stride, contiguous_size
+        cdef Py_ssize_t axis
 
         cdef list block_strides = []
 
@@ -257,10 +321,10 @@ cdef class FusedKernel:
             # TODO(asi1024): Fix block strides for performance.
             contiguous_size = 1
             itemsize = in_array.dtype.itemsize
-            for i in range(out_array.ndim):
-                if in_array.strides[-i-1] != contiguous_size * itemsize:
+            for axis in range(out_array.ndim):
+                if in_array.strides[-axis-1] != contiguous_size * itemsize:
                     break
-                contiguous_size *= in_array.shape[-i-1]
+                contiguous_size *= in_array.shape[-axis-1]
             contiguous_size = min(contiguous_size, 32)
 
             reduce_block_size = max(1, in_array.size // max(1, out_array.size))
@@ -272,11 +336,9 @@ cdef class FusedKernel:
         shared_mem = block_size * 32  # max bytesize of reduce_ctype.
         return block_strides, block_size, shared_mem
 
-    cdef tuple _reduce_dims(self, list ndarray_list):
-        """Reduce number of dimensions of ndarrays and returns the cache key.
-        """
+    cdef void _reduce_dims(self, list ndarray_list):
+        """Collapse contiguous dimensions of the kernel's array arguments."""
         cdef list params = self._params
-        cdef list ndims = []
         cdef _ndarray_base array
         cdef int i
 
@@ -285,11 +347,7 @@ cdef class FusedKernel:
             if param.ndim <= 1:
                 continue
             array = ndarray_list[i]
-            array = array.reduced_view()
-            ndarray_list[i] = array
-            ndims.append(array.ndim)
-
-        return tuple(ndims)
+            ndarray_list[i] = array.reduced_view()
 
     cdef list _get_inout_args(self, tuple args, list ndarray_list):
         """Get the arguments passed to ``kern.linear_launch``.
@@ -311,10 +369,18 @@ cdef class FusedKernel:
 
         return params + indexers
 
-    cdef str _get_cuda_params(self, tuple key, list ndarray_list):
+    cdef str _get_cuda_params(self, list ndarray_list):
         """Get a string of parameters of CUDA main function code.
         """
         cdef int i
+        cdef _ndarray_base array
+        layouts = []
+        for a in ndarray_list:
+            if isinstance(a, _ndarray_base):
+                array = a
+                layouts.append((array.ndim, array._c_contiguous,
+                                array._index_32_bits))
+        key = tuple(layouts)
 
         if key in self._cuda_params_memo:
             return self._cuda_params_memo[key]
@@ -353,11 +419,39 @@ cdef class FusedKernel:
         return f'typedef {index_type} IndexT;\n'
 
     def execute(self, tuple args, list shapes):
+        cdef _ndarray_base source
+        cdef Py_ssize_t axis
+        multiprocessors, cooperative_launch = _get_device_limits()
+        if (self._mapped_reduction is not None
+                and _accelerator.ACCELERATOR_CUB
+                in _accelerator._reduction_accelerators):
+            reducer, input_index, axis = self._mapped_reduction
+            source = args[input_index]
+            if source._shape[axis] >= _CUB_REDUCE_SIZE_THRESHOLD:
+                if source.ndim == 1:
+                    # Inline the map once the full reduction needs staging.
+                    if (source._c_contiguous
+                            and source.size > _default_block_size
+                            * multiprocessors):
+                        return reducer(source, axis=axis)
+                elif ((axis == 1 and source._c_contiguous)
+                      or (axis == 0 and source._f_contiguous)
+                      or not (source._c_contiguous or source._f_contiguous)):
+                    # ReductionKernel uses its stride-aware kernel for views
+                    # that are ineligible for CUB's block reducer.
+                    return reducer(source, axis=axis)
         ndarray_list = self._get_ndarray_list(args, shapes)
         ret = self._get_return_value(ndarray_list)
-        reduce_key = self._reduce_dims(ndarray_list)
+        block_strides, block_size, shared_mem = (
+            self._get_kernel_size(ndarray_list))
+        if self._should_split_reductions(
+                ndarray_list, block_strides, block_size,
+                multiprocessors, cooperative_launch):
+            self._execute_stages(args, ndarray_list, block_strides)
+            return ret
+        self._reduce_dims(ndarray_list)
         inout_args = self._get_inout_args(args, ndarray_list)
-        cuda_params = self._get_cuda_params(reduce_key, ndarray_list)
+        cuda_params = self._get_cuda_params(ndarray_list)
         typedef = self._get_typedefs(args)
         kern = _cuda_compile(
             typedef + self._submodule_code,
@@ -368,11 +462,23 @@ cdef class FusedKernel:
 
         # TODO(asi1024): Optimize kernel size parameter.
         if not runtime._is_hip_environment:
-            kern_size = driver.occupancyMaxActiveBlocksPerMultiprocessor(
-                kern.ptr, block_size, shared_mem) * block_size
+            kern_size = (
+                driver.occupancyMaxActiveBlocksPerMultiprocessor(
+                    kern.ptr, block_size, shared_mem)
+                * block_size * multiprocessors)
         else:
-            # In HIP sometimes the occupancy calc seems to be broken
-            kern_size = block_size * 512
+            # HIP's occupancy query can be unreliable. Use the actual device
+            # width instead of assuming a fixed number of blocks.
+            kern_size = block_size * multiprocessors
+
+        # Occupancy is a residency limit, not a reason to launch empty work
+        # across the whole device for a small input.
+        max_size = 0
+        for array in ndarray_list:
+            if isinstance(array, _ndarray_base):
+                max_size = max(max_size, array.size)
+        work_blocks = max(1, (max_size + block_size - 1) // block_size)
+        kern_size = min(kern_size, work_blocks * block_size)
 
         kargs = inout_args + block_strides
         kern.linear_launch(

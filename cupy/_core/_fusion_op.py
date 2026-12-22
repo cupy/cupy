@@ -11,7 +11,7 @@ from cupy._core._fusion_variable import _VariableSet
 from cupy._core import _fusion_thread_local
 from cupy._core import _kernel
 from cupy._core import _reduction
-from cupy._core._scalar import get_typename
+from cupy._core._scalar import format_type_decls, get_typename
 
 
 class _UfuncRoutine:
@@ -201,6 +201,36 @@ class _ElementwiseTraceOp:
     def emit_submodule_codes(self, type_decls):
         return [str(subm.emit_code(type_decls)) for subm in self.ops]
 
+    def emit_scalar_map(self, name, source, type_decls):
+        """Emit a read-only, single-input map with no array indexing."""
+        if len(self.out_params) != 1 or source not in self.in_params:
+            return None
+        if any(source in routine.out_params for routine in self.ops):
+            return None
+
+        result = self.out_params.item()
+        signature = source.format('${type} ${lvar}', type_decls)
+        result_type = get_typename(result.dtype, type_decls)
+        lines = []
+        for param in self.params:
+            if param is source:
+                continue
+            if isinstance(param, _TraceArray):
+                if (param in self.in_params or not param.is_base
+                        or param.memory.is_input
+                        or param.ashape != source.ashape):
+                    return None
+                declaration = '${type} ${lvar};'
+            else:
+                if param.const_value is None:
+                    return None
+                declaration = '${type} ${lvar} = ${var};'
+            lines.append(param.format(declaration, type_decls))
+        lines.extend(routine.emit_call_code() for routine in self.ops)
+        lines.append(f'return {result.lvar_name};')
+        return str(_codeblock.CodeBlock(
+            f'__device__ {result_type} {name}({signature})', lines))
+
 
 class _ReductionTraceOp:
     def __init__(self, name, reduce_func, expr, in_param, out_param, axis):
@@ -215,6 +245,7 @@ class _ReductionTraceOp:
         assert all(0 <= x < in_param.ndim for x in axis)
 
         self.name = name
+        self.reduce_func = reduce_func
         self.preamble = reduce_func.preamble
         self.in_params = _VariableSet(in_param)
         self.out_params = _VariableSet(out_param)
@@ -226,7 +257,8 @@ class _ReductionTraceOp:
         else:
             self.identity = str(reduce_func.identity)
 
-        _, self.expr, self.postmap_cast_code, self.reduce_ctype = expr
+        (self.map_expr, self.expr, self.postmap_cast_code,
+         self.reduce_ctype) = expr
         if self.reduce_ctype is None:
             out_param, = self.out_params
             self.reduce_ctype = get_typename(out_param.dtype)
@@ -326,3 +358,70 @@ __device__ void ${name}(
         )
 
         return [code]
+
+
+def _build_mapped_reduction(name, trace_result):
+    """Lower single-input mapped reductions to ReductionKernel."""
+    ops = trace_result.op_list
+    if trace_result.return_size != 'single' or len(ops) not in (2, 3):
+        return None
+    premap, reduction, *epilogue = ops
+    if (not isinstance(premap, _ElementwiseTraceOp)
+            or not isinstance(reduction, _ReductionTraceOp)
+            or len(premap.out_params) != 1
+            or len(reduction.axis) != 1
+            or not reduction.identity or reduction.map_expr != 'in0'
+            or reduction.postmap_cast_code != 'out0 = type_out0_raw(a)'):
+        return None
+
+    inputs = [p for p in premap.in_params if isinstance(p, _TraceArray)]
+    if len(inputs) != 1 or not inputs[0].is_input:
+        return None
+    source, = inputs
+    if source.ndim not in (1, 2):
+        return None
+    mapped = premap.out_params.item()
+    red_input = reduction.in_params.item()
+    if red_input is not mapped and (
+            red_input._view_of is not mapped or red_input.rotate_axis is None):
+        return None
+
+    type_decls = set()
+    premap_code = premap.emit_scalar_map(
+        '_cupy_fused_map', source, type_decls)
+    if premap_code is None:
+        return None
+
+    result = reduction.out_params.item()
+    if not result.is_base or result.memory.is_input:
+        return None
+    result_type = get_typename(result.dtype, type_decls)
+    postmap_expr = f'static_cast<{result_type}>(a)'
+    functions = [premap_code]
+    if epilogue:
+        postmap, = epilogue
+        if not isinstance(postmap, _ElementwiseTraceOp):
+            return None
+        postmap_code = postmap.emit_scalar_map(
+            '_cupy_fused_epilogue', result, type_decls)
+        if postmap_code is None:
+            return None
+        functions.append(postmap_code)
+        postmap_expr = f'_cupy_fused_epilogue({postmap_expr})'
+        result = postmap.out_params.item()
+
+    if not result.is_output:
+        return None
+    preambles = dict.fromkeys(code for op in ops
+                              for code in op.emit_preamble_codes())
+    definitions = [code for op in (premap, *epilogue)
+                   for code in op.emit_submodule_codes(type_decls)]
+    kernel = _reduction.ReductionKernel(
+        f'{source.dtype.name} fusion_arg',
+        f'{result.dtype.name} fusion_result',
+        '_cupy_fused_map(fusion_arg)', reduction.expr,
+        f'fusion_result = {postmap_expr}', reduction.identity, name=name,
+        reduce_type=reduction.reduce_ctype,
+        preamble='\n'.join([format_type_decls(type_decls), *preambles,
+                            *definitions, *functions]))
+    return kernel, source.input_index, reduction.axis[0]

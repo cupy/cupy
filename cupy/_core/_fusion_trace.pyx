@@ -529,10 +529,12 @@ class TraceImpl:
                     var = in_params[array_dict[arg_id]]
                     assert isinstance(var, _TraceArray)
                 elif base_id in memory_dict:
-                    # The is an array which shares the same memory.
+                    # An input view shares memory, but has its own layout.
                     base = in_params[memory_dict[base_id]]
                     assert isinstance(base, _TraceArray)
-                    var = self.vc.make_view(base, input_index=input_index)
+                    var = self.vc.make_view(
+                        base, input_index=input_index, dtype=arg.dtype,
+                        rshape=arg.shape, ashape=None)
                 else:
                     # Otherwise.
                     var = self.vc.generate_new_array(

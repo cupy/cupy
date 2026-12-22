@@ -6,6 +6,7 @@ import numpy
 import cupy
 import math
 from cupy import _core
+from cupy._util import BF16
 from cupy._warnings import warn_external
 
 
@@ -222,10 +223,9 @@ def trim_zeros(filt, trim='fb'):
     return filt[start:end]
 
 
-@_core.fusion.fuse()
-def _unique_update_mask_equal_nan(mask, x0):
-    mask1 = cupy.logical_not(cupy.isnan(x0))
-    mask[:] = cupy.logical_and(mask, mask1)
+_unique_update_mask_equal_nan = _core.ElementwiseKernel(
+    'T x', 'bool mask', 'mask = mask && !isnan(x)',
+    'cupy_unique_update_mask_equal_nan')
 
 
 def unique(ar, return_index=False, return_inverse=False,
@@ -392,8 +392,8 @@ def _unique_1d(ar, return_index=False, return_inverse=False,
     mask = cupy.empty(aux.shape, dtype=cupy.bool_)
     mask[:1] = True
     mask[1:] = aux[1:] != aux[:-1]
-    if equal_nan:
-        _unique_update_mask_equal_nan(mask[1:], aux[:-1])
+    if equal_nan and (aux.dtype.kind in 'fc' or aux.dtype.type is BF16):
+        _unique_update_mask_equal_nan(aux[:-1], mask[1:])
 
     ret = aux[mask]
     if not return_index and not return_inverse and not return_counts:

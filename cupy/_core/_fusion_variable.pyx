@@ -251,10 +251,11 @@ class _TraceArray(_TraceVariable):
         return _fusion_interface._ArrayProxy(self)
 
     def make_view(self, serial_number, **kwargs):
+        dtype = kwargs.pop('dtype', self.dtype)
         rshape = kwargs.pop('rshape', self.rshape)
         ashape = kwargs.pop('ashape', self.ashape)
         return _TraceArray(
-            self.memory, serial_number, self.dtype,
+            self.memory, serial_number, dtype,
             rshape=rshape, ashape=ashape, **kwargs)
 
     def key(self):

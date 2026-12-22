@@ -109,17 +109,8 @@ def check_fusion(
                 if k in generate_inputs_params
             }
 
-            # TODO(imanishi): Fix these workaround after `cupy.fuse`
-            # supports lambda function.
-            # If `cupy.fuse` supports lambda function, these lines can be
-            # written more simply (as `impl_fuse_np = cupy.fuse(impl_np)`).
-            @cupy.fuse()
-            def impl_fuse_np(*args, **kwargs):
-                return impl_np(*args, **kwargs)
-
-            @cupy.fuse()
-            def impl_fuse_cp(*args, **kwargs):
-                return impl_cp(*args, **kwargs)
+            impl_fuse_np = cupy.fuse(impl_np)
+            impl_fuse_cp = cupy.fuse(impl_cp)
 
             args_np, kwargs_np = generate_inputs(
                 numpy, *generate_inputs_args, **generate_inputs_kwargs)

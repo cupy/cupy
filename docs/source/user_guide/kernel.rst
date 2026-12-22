@@ -578,7 +578,50 @@ You can specify the kernel name by using the ``kernel_name`` keyword argument as
    ...     return (x - y) * (x - y)
 
 .. note::
-   Currently, :func:`cupy.fuse` can fuse only simple elementwise and reduction operations.  Most other routines (e.g. :func:`cupy.matmul`, :func:`cupy.reshape`) are not supported.
+   :func:`cupy.fuse` scans the function's Python bytecode. It can fuse
+   elementwise and reduction expressions, specialize host branches, and call
+   supported routines such as :func:`cupy.matmul` and :func:`cupy.reshape`
+   between fused regions. Some functions run eagerly when analysis cannot
+   compile them. Use the decorated function's ``explain(*args, **kwargs)``
+   method to inspect a plan without running the function.
+
+.. _fusion_heat_equation:
+
+Solving the 1D heat equation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Each timestep updates the temperature at a cell using that cell and its
+two neighbors from the previous timestep. Three slices of the source buffer
+provide those values. Two buffers alternate as source and destination so
+each timestep reads a complete copy of the previous state.
+
+.. literalinclude:: ../../../examples/fusion/bytecode_stencil.py
+   :language: python
+   :end-before: if __name__ == '__main__':
+
+Allocate one extra cell at each end of each buffer. These *ghost cells*
+stay at zero and supply the missing neighbor at either end of the physical
+domain. The following example heats the middle of 1,001 cells and advances
+the solution by 1,000 timesteps.
+
+.. code-block:: python
+
+   src = cp.zeros(1003, dtype=cp.float64)
+   dst = cp.zeros_like(src)
+   src[501] = 10_000
+   temperature = solve_heat_equation(src, dst, 1000, 0.25)[1:-1]
+
+The function updates both buffers as it alternates between them and returns
+the buffer holding the latest timestep. The final slice removes the ghost
+cells.
+
+On CUDA with CPython 3.14, :func:`cupy.fuse` can run all the timesteps in
+one kernel for the separate, equally sized 1D buffers in this example.
+It detects that later timesteps read neighbors written by other threads
+and synchronizes the block or cooperative grid between timesteps. For a
+same-index update, each thread can keep its values in registers without
+this barrier. If the buffers overlap, fusion uses an ordered host loop
+that reuses the compiled timestep body.
 
 .. _jit_kernel_definition:
 

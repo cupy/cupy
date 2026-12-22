@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy
 
 from cupy import _core
-from cupy._core import fusion
+from cupy._core import _fusion_thread_local
 
 
 def array(obj, dtype=None, copy=True, order='K', subok=False, ndmin=0, *,
@@ -149,11 +149,11 @@ def copy(a, order='K'):
     .. seealso:: :func:`numpy.copy`, :meth:`cupy.ndarray.copy`
 
     """
-    if fusion._is_fusing():
+    if _fusion_thread_local.is_fusing():
         if order != 'K':
             raise NotImplementedError(
                 'cupy.copy does not support `order` in fusion yet.')
-        return fusion._call_ufunc(_core.elementwise_copy, a)
+        return _fusion_thread_local.call_ufunc(_core.elementwise_copy, a)
 
     # If the current device is different from the device of ``a``, then this
     # function allocates a new array on the current device, and copies the
