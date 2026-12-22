@@ -144,7 +144,7 @@ Steps
        $ CUPY_CACHE_SAVE_CUDA_SOURCE=1 ncu -f -o profiling_example --set full --import-source 1 -k regex:my_kernel python profiling_example.py
 
    Replace ``profiling_example.py`` with the name of your script, and adjust the kernel name filter (``-k regex:my_kernel``) to match your kernel's name.
-   If no filter is provided, ncu defaults to profile all kernels run in the program, which may or may not be desired.
+   If no filter is provided, ncu defaults to profiling all kernels run in the program, which may or may not be desired.
 
    When running ``ncu`` with ``--import-source 1``, it may raise a warning like this: 
 
@@ -216,7 +216,7 @@ The ``nvmath`` backend uses `nvmath-python <https://docs.nvidia.com/cuda/nvmath-
 Note that while in general the accelerated reductions are faster, there could be exceptions
 depending on the data layout. In particular, the CUB reduction only supports reduction over
 contiguous axes.
-In any case, we recommend to perform some benchmarks to determine whether CUB/cuTENSOR offers
+In any case, we recommend performing some benchmarks to determine whether CUB/cuTENSOR offers
 better performance or not.
 
 .. note::

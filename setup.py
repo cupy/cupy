@@ -93,6 +93,7 @@ optional_dependencies = {
         "pytest>=7.2",
         "hypothesis>=6.37.2,<6.55.0",
         "mpmath",
+        "setuptools>=77",
     ],
 }
 setup_requires = []

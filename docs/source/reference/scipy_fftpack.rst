@@ -1,6 +1,6 @@
 .. module:: cupyx.scipy.fftpack
 
-Legacy discrete fourier transforms (:mod:`cupyx.scipy.fftpack`)
+Legacy discrete Fourier transforms (:mod:`cupyx.scipy.fftpack`)
 ===============================================================
 
 .. note::
