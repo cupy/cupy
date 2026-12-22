@@ -42,7 +42,7 @@ __device__ inline int _cupy_clamp_ldexp_exp(T exp) {
 ldexp = _core.create_ufunc(
     'cupy_ldexp',
     ('ei->e', *bf16_loop((None, 'i'), 1), 'fi->f',
-     'el->e', *bf16_loop((None, 'l'), 1), 'fl->f', 'di->d', 'dq->d'),
+     'eq->e', *bf16_loop((None, 'q'), 1), 'fq->f', 'di->d', 'dq->d'),
     'out0 = ldexp(in0, _cupy_clamp_ldexp_exp(in1))',
     preamble=_ldexp_preamble,
     doc='''Computes ``x1 * 2 ** x2`` elementwise.
