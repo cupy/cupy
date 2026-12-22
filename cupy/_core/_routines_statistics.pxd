@@ -4,8 +4,10 @@ from cupy._core.core cimport _ndarray_base
 # TODO(niboshi): Move {nan,}arg{min,max} to sorting
 
 
-cdef _ndarray_base _ndarray_max(_ndarray_base self, axis, out, dtype, keepdims)
-cdef _ndarray_base _ndarray_min(_ndarray_base self, axis, out, dtype, keepdims)
+cdef _ndarray_base _ndarray_max(
+    _ndarray_base self, axis, out, dtype, keepdims, initial=*, where=*)
+cdef _ndarray_base _ndarray_min(
+    _ndarray_base self, axis, out, dtype, keepdims, initial=*, where=*)
 cdef _ndarray_base _ndarray_ptp(_ndarray_base self, axis, out, keepdims)
 cdef _ndarray_base _ndarray_argmax(
     _ndarray_base self, axis, out, dtype, keepdims)

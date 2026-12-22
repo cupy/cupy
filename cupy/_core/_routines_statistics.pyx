@@ -25,7 +25,11 @@ except ImportError:
 
 
 cdef _ndarray_base _ndarray_max(
-        _ndarray_base self, axis, out, dtype, keepdims):
+        _ndarray_base self, axis, out, dtype, keepdims, initial=None,
+        where=True):
+    if initial is not None or where is not True:
+        return _amax(self, axis=axis, out=out, dtype=dtype,
+                     keepdims=keepdims, initial=initial, where=where)
     for accelerator in _accelerator._routine_accelerators:
         if accelerator == _accelerator.ACCELERATOR_CUDA_COMPUTE:
             # result will be None if the reduction is not served by
@@ -54,7 +58,11 @@ cdef _ndarray_base _ndarray_max(
 
 
 cdef _ndarray_base _ndarray_min(
-        _ndarray_base self, axis, out, dtype, keepdims):
+        _ndarray_base self, axis, out, dtype, keepdims, initial=None,
+        where=True):
+    if initial is not None or where is not True:
+        return _amin(self, axis=axis, out=out, dtype=dtype,
+                     keepdims=keepdims, initial=initial, where=where)
     for accelerator in _accelerator._routine_accelerators:
         if accelerator == _accelerator.ACCELERATOR_CUDA_COMPUTE:
             # result will be None if the reduction is not served by

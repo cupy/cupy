@@ -1280,7 +1280,9 @@ cdef class _ndarray_base:
     # -------------------------------------------------------------------------
     # Calculation
     # -------------------------------------------------------------------------
-    cpdef _ndarray_base max(self, axis=None, out=None, keepdims=False):
+    cpdef _ndarray_base max(
+            self, axis=None, out=None, keepdims=False, initial=None,
+            where=True):
         """Returns the maximum along a given axis.
 
         .. seealso::
@@ -1288,7 +1290,8 @@ cdef class _ndarray_base:
            :meth:`numpy.ndarray.max`
 
         """
-        return _statistics._ndarray_max(self, axis, out, None, keepdims)
+        return _statistics._ndarray_max(
+            self, axis, out, None, keepdims, initial, where)
 
     cpdef _ndarray_base argmax(
             self, axis=None, out=None, dtype=None, keepdims=False):
@@ -1309,7 +1312,9 @@ cdef class _ndarray_base:
         """
         return _statistics._ndarray_argmax(self, axis, out, dtype, keepdims)
 
-    cpdef _ndarray_base min(self, axis=None, out=None, keepdims=False):
+    cpdef _ndarray_base min(
+            self, axis=None, out=None, keepdims=False, initial=None,
+            where=True):
         """Returns the minimum along a given axis.
 
         .. seealso::
@@ -1317,7 +1322,8 @@ cdef class _ndarray_base:
            :meth:`numpy.ndarray.min`
 
         """
-        return _statistics._ndarray_min(self, axis, out, None, keepdims)
+        return _statistics._ndarray_min(
+            self, axis, out, None, keepdims, initial, where)
 
     cpdef _ndarray_base argmin(
             self, axis=None, out=None, dtype=None, keepdims=False):
@@ -1381,10 +1387,12 @@ cdef class _ndarray_base:
 
         """
         d = self.diagonal(offset, axis1, axis2)
-        return d.sum(-1, dtype, out, False)
+        # Python call so subclass overrides only get the given arguments.
+        return (<object>d).sum(-1, dtype, out, False)
 
     cpdef _ndarray_base sum(
-            self, axis=None, dtype=None, out=None, keepdims=False):
+            self, axis=None, dtype=None, out=None, keepdims=False,
+            initial=None, where=True):
         """Returns the sum along a given axis.
 
         .. seealso::
@@ -1392,7 +1400,8 @@ cdef class _ndarray_base:
            :meth:`numpy.ndarray.sum`
 
         """
-        return _math._ndarray_sum(self, axis, dtype, out, keepdims)
+        return _math._ndarray_sum(
+            self, axis, dtype, out, keepdims, initial, where)
 
     cpdef _ndarray_base cumsum(self, axis=None, dtype=None, out=None):
         """Returns the cumulative sum of an array along a given axis.
@@ -1439,7 +1448,8 @@ cdef class _ndarray_base:
         return _statistics._ndarray_std(self, axis, dtype, out, ddof, keepdims)
 
     cpdef _ndarray_base prod(
-            self, axis=None, dtype=None, out=None, keepdims=None):
+            self, axis=None, dtype=None, out=None, keepdims=None,
+            initial=None, where=True):
         """Returns the product along a given axis.
 
         .. seealso::
@@ -1447,7 +1457,8 @@ cdef class _ndarray_base:
            :meth:`numpy.ndarray.prod`
 
         """
-        return _math._ndarray_prod(self, axis, dtype, out, keepdims)
+        return _math._ndarray_prod(
+            self, axis, dtype, out, keepdims, initial, where)
 
     cpdef _ndarray_base cumprod(self, axis=None, dtype=None, out=None):
         """Returns the cumulative product of an array along a given axis.
@@ -1462,13 +1473,15 @@ cdef class _ndarray_base:
     cpdef _ndarray_base _add_reduceat(self, indices, axis, dtype, out):
         return _indexing._add_reduceat(self, indices, axis, dtype, out)
 
-    cpdef _ndarray_base all(self, axis=None, out=None, keepdims=False):
+    cpdef _ndarray_base all(
+            self, axis=None, out=None, keepdims=False, where=True):
         # TODO(niboshi): Write docstring
-        return _logic._ndarray_all(self, axis, out, keepdims)
+        return _logic._ndarray_all(self, axis, out, keepdims, where)
 
-    cpdef _ndarray_base any(self, axis=None, out=None, keepdims=False):
+    cpdef _ndarray_base any(
+            self, axis=None, out=None, keepdims=False, where=True):
         # TODO(niboshi): Write docstring
-        return _logic._ndarray_any(self, axis, out, keepdims)
+        return _logic._ndarray_any(self, axis, out, keepdims, where)
 
     # -------------------------------------------------------------------------
     # Arithmetic and comparison operations
