@@ -32,11 +32,31 @@ class TestFloating(unittest.TestCase):
         return xp.copysign(a, b)
 
     @testing.for_float_dtypes(name='ftype')
-    @testing.for_dtypes(['i', 'l'], name='itype')
+    @testing.for_dtypes(['i', 'l', 'q'], name='itype')
     @testing.numpy_cupy_array_equal()
     def test_ldexp(self, xp, ftype, itype):
         a = xp.array([-3, -2, -1, 0, 1, 2, 3], dtype=ftype)
         b = xp.array([-3, -2, -1, 0, 1, 2, 3], dtype=itype)
+        return xp.ldexp(a, b)
+
+    @testing.for_float_dtypes()
+    @testing.numpy_cupy_array_equal()
+    def test_ldexp_int64_overflow(self, xp, dtype):
+        a = xp.array([-xp.inf, -1.0, 0.0, 1.0, xp.inf, xp.nan], dtype=dtype)[
+            :, None
+        ]
+        b = xp.array(
+            [
+                -(2**63),
+                -(2**31) - 1,
+                -(2**31),
+                0,
+                2**31 - 1,
+                2**31,
+                2**63 - 1,
+            ],
+            dtype=numpy.int64,
+        )[None, :]
         return xp.ldexp(a, b)
 
     @testing.for_float_dtypes()
