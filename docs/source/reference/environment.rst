@@ -34,7 +34,7 @@ Here are the environment variables that CuPy uses at runtime.
   Default: ``0``
 
   If set to ``1``, :envvar:`CUPY_CACHE_DIR` and :envvar:`CUPY_CACHE_SAVE_CUDA_SOURCE` will be ignored, and the cache is in memory.
-  This environment variable allows reducing disk I/O, but is ignoed when ``nvcc`` is set to be the compiler backend.
+  This environment variable allows reducing disk I/O, but is ignored when ``nvcc`` is set to be the compiler backend.
 
 .. envvar:: CUPY_NVRTC_USE_PCH
 
@@ -44,7 +44,7 @@ Here are the environment variables that CuPy uses at runtime.
   (e.g. because the CuPy kernel cache is empty or due to ``CUPY_CACHE_IN_MEMORY``).
   I.e. if set, CuPy always passes the ``--pch`` option to all NVRTC kernel compilations.
 
-  PCH does come at at the cost of temporary files which can be configured further, see:
+  PCH does come at the cost of temporary files which can be configured further, see:
   https://docs.nvidia.com/cuda/nvrtc/index.html#precompiled-header-pch-cuda-12-8
 
   The option is only available for CUDA 12.8 or later.
@@ -91,11 +91,13 @@ Here are the environment variables that CuPy uses at runtime.
 
 .. envvar:: CUPY_ACCELERATORS
 
-  Default: ``"cub"`` (In ROCm HIP environment, the default value is ``""``. i.e., no accelerators are used.)
+  Default: ``"cub,nvmath"`` (In ROCm HIP environment, the default value is ``""``. i.e., no accelerators are used.)
 
-  A comma-separated string of backend names (``cub``, ``cutensor``, ``cutensornet``, or ``cuda_compute``) which indicates the acceleration backends used in CuPy operations and its priority (in descending order).
-  By default, all accelerators are disabled on HIP and only CUB is enabled on CUDA.
-  The ``cuda_compute`` backend requires the `cuda-cccl <https://pypi.org/project/cuda-cccl/>`_ package and currently accelerates reductions such as :func:`~cupy.sum`, inclusive scans (:func:`~cupy.cumsum` and :func:`~cupy.cumprod`) and :func:`~cupy.bincount`.
+  A comma-separated string of backend names (``cub``, ``cutensor``, ``cutensornet``, ``cuda_compute``, or ``nvmath``) which indicates the acceleration backends used in CuPy operations and its priority (in descending order).
+  By default, all accelerators are disabled on HIP, while CUB and nvmath-python are enabled on CUDA.
+  The ``nvmath`` backend uses `nvmath-python <https://docs.nvidia.com/cuda/nvmath-python/>`_ for supported :mod:`cupy.fft` transforms on CUDA-Python builds, falling back to CuPy's native cuFFT path otherwise. It has no effect on other builds.
+  The ``cuda_compute`` backend requires the `cuda-cccl <https://pypi.org/project/cuda-cccl/>`_ package and currently accelerates reductions such as :func:`~cupy.sum`, inclusive scans (:func:`~cupy.cumsum` and :func:`~cupy.cumprod`), :func:`~cupy.bincount`, and sorting (:func:`~cupy.sort`, :func:`~cupy.argsort`, :func:`~cupy.lexsort`, :meth:`~cupy.ndarray.sort`, and :meth:`~cupy.ndarray.argsort`).
+  Accelerated sorting requires ``cuda-cccl`` 1.2.1 or later.
 
 .. envvar:: CUPY_TF32
 
@@ -143,7 +145,7 @@ Here are the environment variables that CuPy uses at runtime.
 
   Default: ``0``
 
-  By default, CuPy directly compiles kernels into SASS (CUBIN) to support `CUDA Enhanced Compatibility <https://docs.nvidia.com/deploy/cuda-compatibility/>`_
+  By default, CuPy directly compiles kernels into SASS (CUBIN) to support `CUDA Enhanced Compatibility <https://docs.nvidia.com/deploy/cuda-compatibility/>`_.
   If set to ``1``, CuPy instead compiles kernels into PTX and lets CUDA Driver assemble SASS from PTX.
   This option is only effective for CUDA 11.1 or later; CuPy always compiles into PTX on earlier CUDA versions. Also, this option only applies when NVRTC is selected as the compilation backend. NVCC backend always compiles into SASS (CUBIN).
 
@@ -178,9 +180,11 @@ These environment variables are used during installation (building CuPy from sou
 
 .. envvar:: CUPY_USE_CUDA_PYTHON
 
-  Default: ``0``
+  Default: ``1`` for CUDA, ``0`` for ROCm
 
-  If set to ``1``, CuPy is built using `CUDA Python <https://github.com/NVIDIA/cuda-python>`_.
+  If set to ``1``, CuPy is built using `CUDA Python <https://github.com/NVIDIA/cuda-python>`_ (cuda-bindings) and `nvmath-python <https://docs.nvidia.com/cuda/nvmath-python/>`_.
+  Setting it to ``0`` for CUDA is deprecated and will be removed in a future release.
+  It cannot be set to ``1`` for ROCm.
 
 .. envvar:: CUPY_NVCC_GENERATE_CODE
 

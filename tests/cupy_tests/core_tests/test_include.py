@@ -65,7 +65,7 @@ class TestIncludesCompileCUDA:
             opts.append('-I{}'.format(include_dir))
         return tuple(opts)
 
-    def test_nvcc(self):
+    def test_nvcc(self, require_nvcc):
         options = self._get_options()
         for arch in self._get_cuda_archs():
             cupy.cuda.compiler.compile_using_nvcc(

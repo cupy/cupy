@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from cupy.cuda import runtime as _runtime
 from cupyx.jit import _internal_types
 from cupyx.jit import _cuda_types
 from cupyx.jit._internal_types import Data as _Data
@@ -387,19 +388,30 @@ class _ConstantIterator(_cuda_types.PointerBase):
 
     def __str__(self) -> str:
         value_type = self.child_type
-        return f'thrust::constant_iterator<{value_type}>'
+        if _runtime.is_hip:
+            return f'thrust::constant_iterator<{value_type}>'
+        return f'cuda::constant_iterator<{value_type}>'
 
 
-@_wrap_thrust_func(['thrust/iterator/constant_iterator.h'])
+@_wrap_thrust_func(
+    ['thrust/iterator/constant_iterator.h']
+    if _runtime.is_hip
+    else ['cuda/iterator']
+)
 def make_constant_iterator(env, x, i=None):
-    """Finds the first positions whose values differ.
+    """Creates a constant iterator from a value.
     """
     if i is not None:
         raise NotImplementedError('index_type is not supported')
     args = [x]
     params = ', '.join([a.code for a in args])
+    func = (
+        'thrust::make_constant_iterator'
+        if _runtime.is_hip
+        else 'cuda::make_constant_iterator'
+    )
     return _Data(
-        f'thrust::make_constant_iterator({params})',
+        f'{func}({params})',
         _ConstantIterator(x.ctype)
     )
 

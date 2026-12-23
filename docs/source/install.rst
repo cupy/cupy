@@ -6,7 +6,7 @@ Requirements
 
 * `NVIDIA CUDA GPU <https://developer.nvidia.com/cuda-gpus>`_ with the Compute Capability 3.0 or larger.
 
-* `CUDA Toolkit <https://developer.nvidia.com/cuda-toolkit>`_: v12.0 / v12.1 / v12.2 / v12.3 / v12.4 / v12.5 / v12.6 / v12.8 / v12.9 / v13.0 / v13.1 / v13.2 / v13.3 / v13.4
+* `CUDA Toolkit <https://developer.nvidia.com/cuda-toolkit>`_: v12.0 / v12.1 / v12.2 / v12.3 / v12.4 / v12.5 / v12.6 / v12.8 / v12.9 / v13.0 / v13.1 / v13.2 / v13.3 / v13.4 / v13.5
 
     * If you have multiple versions of CUDA Toolkit installed, CuPy will automatically choose one of the CUDA installations.
       See :ref:`install_cuda` for details.
@@ -27,9 +27,17 @@ NumPy/SciPy-compatible API in CuPy v14 is based on NumPy 2.3 and SciPy 1.16, and
 
 * `NumPy <https://numpy.org/>`_: v2.0 / v2.1 / v2.2 / v2.3 / v2.4 / v2.5
 
+* `cuda-bindings <https://nvidia.github.io/cuda-python/cuda-bindings/>`_ (CUDA only): v12.x for CUDA 12 / v13.x for CUDA 13
+
+    * Low-level Python bindings for the CUDA driver, runtime and NVRTC. Its major version must match the CUDA major version.
+
+* `nvmath-python <https://docs.nvidia.com/cuda/nvmath-python/>`_ (CUDA only): v1.x
+
+    * Provides the bindings CuPy uses for cuBLAS, cuSPARSE, cuSOLVER and cuRAND.
+
 * `SciPy <https://scipy.org/>`_ (*optional*): v1.14 / v1.15 / v1.16 / v1.17 / v1.18
 
-    * Required only when copying sparse matrices from GPU to CPU (see :doc:`../reference/scipy_sparse`.)
+    * Required only when copying sparse matrices from GPU to CPU (see :doc:`reference/scipy_sparse`.)
 
 * `Optuna <https://optuna.org/>`_ (*optional*): v3.x / v4.x / v5.x
 
@@ -37,6 +45,7 @@ NumPy/SciPy-compatible API in CuPy v14 is based on NumPy 2.3 and SciPy 1.16, and
 
 .. note::
 
+   cuda-bindings and nvmath-python are installed automatically.
    SciPy and Optuna are optional dependencies and will not be installed automatically.
 
 .. note::
@@ -52,7 +61,7 @@ Part of the CUDA features in CuPy will be activated only when the corresponding 
 
 * `cuTENSOR <https://developer.nvidia.com/cutensor>`_: v2.0
 
-    * The library to accelerate tensor operations. See :doc:`../reference/environment` for the details.
+    * The library to accelerate tensor operations. See :doc:`reference/environment` for the details.
 
 * `NCCL <https://developer.nvidia.com/nccl>`_: v2.16 / v2.17 / v2.18 / v2.19 / v2.20 / v2.21 / v2.22 / v2.25 / v2.26 / v2.27 / v2.28 / v2.29 / v2.30 / v2.31
 
@@ -195,6 +204,13 @@ If you want to install the latest development version of CuPy from a cloned Git 
 
    Cython 3 is required to build CuPy from source.
    It will be automatically installed during the build process if not available.
+
+.. note::
+
+   For CUDA, cuda-bindings and nvmath-python are also needed to build CuPy, and pip installs them automatically.
+   cuda-bindings must match the minor version of your CUDA Toolkit, so building for CUDA 12 requires CUDA 12.9 or later.
+   If you build with ``--no-build-isolation``, install them first (e.g., ``pip install nvmath-python "cuda-bindings==13.0.*"`` for CUDA 13.0).
+   The installed CuPy then requires at least the nvmath-python version it was built with.
 
 .. note::
 
@@ -504,8 +520,6 @@ The following features are not available due to the limitation of ROCm or becaus
 The following features are not yet supported:
 
 * Sparse matrices (``cupyx.scipy.sparse``)
-* Hermitian/symmetric eigenvalue solver (``cupy.linalg.eigh``)
-* Polynomial roots (uses Hermitian/symmetric eigenvalue solver)
 * Splines in ``cupyx.scipy.interpolate`` (``make_interp_spline``, spline modes of ``RegularGridInterpolator``/``interpn``), as they depend on sparse matrices.
 
 The following features may not work in edge cases (e.g., some combinations of dtype):

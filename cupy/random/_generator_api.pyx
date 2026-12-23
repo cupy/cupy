@@ -89,14 +89,16 @@ class Generator:
     value is generated and returned. If `size` is an integer, then a 1-D
     array filled with generated values is returned. If `size` is a tuple,
     then an array with that shape is filled and returned.
-    The function :func:`numpy.random.default_rng` will instantiate
-    a `Generator` with numpy's default `BitGenerator`.
+    The function :func:`cupy.random.default_rng` will instantiate
+    a `Generator` with CuPy's default `BitGenerator`.
+
     **No Compatibility Guarantee**
+
     ``Generator`` does not provide a version compatibility guarantee. In
     particular, as better algorithms evolve the bit stream may change.
 
     Args:
-        bit_generator : (cupy.random.BitGenerator): BitGenerator to use
+        bit_generator (cupy.random.BitGenerator): BitGenerator to use
             as the core generator.
 
     """
@@ -203,6 +205,7 @@ class Generator:
         -------
         out : ndarray or scalar
             Drawn samples from the parameterized uniform distribution.
+
         See Also
         --------
         - :meth:`numpy.random.Generator.uniform`
@@ -531,7 +534,7 @@ class Generator:
         probability mass function is defined as
 
         .. math::
-            f(x) = p(1-p)^{k-1}.
+            f(x) = p(1-p)^{x-1}.
 
         Args:
             p (float or cupy.ndarray of floats): Success probability of
@@ -578,7 +581,7 @@ class Generator:
         Its probability mass function is defined as
 
         .. math::
-            f(x) = \\frac{\\binom{m}{n}\\binom{N-m}{n-x}}{\\binom{N}{n}}.
+            f(x) = \\frac{\\binom{n}{x}\\binom{m}{N-x}}{\\binom{n+m}{N}}.
 
         Args:
             ngood (int or array_like of ints): Parameter of the hypergeometric
@@ -884,12 +887,11 @@ class Generator:
         .. math::
            f(x) = \\frac{1}{\\Gamma(k)\\theta^k}x^{k-1}e^{-x/\\theta}.
 
-
         Args:
-            shape (float or array_like of float): The shape of the
+            shape (float or array_like of float): The shape :math:`k` of the
                 gamma distribution.  Must be non-negative.
-            scale (float or array_like of float): The scale of the
-                gamma distribution.  Must be non-negative.
+            scale (float or array_like of float): The scale :math:`\\theta`
+                of the gamma distribution.  Must be non-negative.
                 Default equals to 1
             size (int or tuple of ints): The shape of the array.
                 If ``None``, a zero-dimensional array is generated.
@@ -912,9 +914,8 @@ class Generator:
         .. math::
            f(x) = \\frac{1}{\\Gamma(k)}x^{k-1}e^{-x}.
 
-
         Args:
-            shape (float or array_like of float): The shape of the
+            shape (float or array_like of float): The shape :math:`k` of the
                 gamma distribution.  Must be non-negative.
             size (int or tuple of ints): The shape of the array.
                 If ``None``, a zero-dimensional array is generated.
@@ -979,7 +980,7 @@ class Generator:
         probability mass function is defined as
 
         .. math::
-           f(x) = \\binom{n}{x}p^x(1-p)^(n-x).
+           f(x) = \\binom{n}{x}p^x(1-p)^{n-x}.
 
         Args:
             n (int or cupy.ndarray of ints): Parameter of the distribution,
@@ -1096,7 +1097,7 @@ cdef class _FeistelBijectionParam(CPointer):
 cdef cached_object _feistel_bijection_with_cutoff_kernel
 
 
-cdef inline uint64_t get_cipher_bits(uint64_t m) nogil noexcept:
+cdef inline uint64_t get_cipher_bits(uint64_t m) noexcept nogil:
     if (m <= 256):
         return 8
     cdef uint64_t i = 0

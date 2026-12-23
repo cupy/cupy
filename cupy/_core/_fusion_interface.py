@@ -37,112 +37,140 @@ def _set_dtype_to_astype_dict():
     _dtype_to_astype_dict = dtype_to_astype_dict
 
 
+_WEAK_KIND_TO_TYPE = {'i': int, 'u': int, 'f': float, 'c': complex}
+
+
+def _weak_scalar_type(value):
+    typ = type(value)
+    return typ if typ in (int, float, complex) else False
+
+
+def _is_weak_scalar(value):
+    if isinstance(value, _VariableProxy):
+        return bool(value.content.pytype)
+    return bool(_weak_scalar_type(value))
+
+
+def _call_python_operator(ufunc, *args):
+    result = ufunc(*args)
+    # Keep Python scalar subexpressions weak when they later meet an array;
+    # explicit ufunc calls still produce a typed result.
+    if (isinstance(result, _ArrayProxy) and result.ndim == 0
+            and all(_is_weak_scalar(a) for a in args)):
+        result.content.pytype = _WEAK_KIND_TO_TYPE.get(
+            result.dtype.kind, False)
+    return result
+
+
 class _VariableProxy:
     """Abstracted array/scalar object passed to the target function.
     """
+
+    # Let NumPy scalars defer to reflected operators with their dtype intact.
+    __array_priority__ = 100
 
     def __init__(self, content):
         assert isinstance(content, cupy._core._fusion_variable._TraceVariable)
         self.content = content
 
     def __neg__(self):
-        return cupy.negative(self)
+        return _call_python_operator(cupy.negative, self)
 
     def __add__(self, other):
-        return cupy.add(self, other)
+        return _call_python_operator(cupy.add, self, other)
 
     def __radd__(self, other):
-        return cupy.add(other, self)
+        return _call_python_operator(cupy.add, other, self)
 
     def __sub__(self, other):
-        return cupy.subtract(self, other)
+        return _call_python_operator(cupy.subtract, self, other)
 
     def __rsub__(self, other):
-        return cupy.subtract(other, self)
+        return _call_python_operator(cupy.subtract, other, self)
 
     def __mul__(self, other):
-        return cupy.multiply(self, other)
+        return _call_python_operator(cupy.multiply, self, other)
 
     def __rmul__(self, other):
-        return cupy.multiply(other, self)
+        return _call_python_operator(cupy.multiply, other, self)
 
     def __div__(self, other):
-        return cupy.divide(self, other)
+        return _call_python_operator(cupy.divide, self, other)
 
     def __rdiv__(self, other):
-        return cupy.divide(other, self)
+        return _call_python_operator(cupy.divide, other, self)
 
     def __truediv__(self, other):
-        return cupy.true_divide(self, other)
+        return _call_python_operator(cupy.true_divide, self, other)
 
     def __rtruediv__(self, other):
-        return cupy.true_divide(other, self)
+        return _call_python_operator(cupy.true_divide, other, self)
 
     def __floordiv__(self, other):
-        return cupy.floor_divide(self, other)
+        return _call_python_operator(cupy.floor_divide, self, other)
 
     def __rfloordiv__(self, other):
-        return cupy.floor_divide(other, self)
+        return _call_python_operator(cupy.floor_divide, other, self)
 
     def __mod__(self, other):
-        return cupy.remainder(self, other)
+        return _call_python_operator(cupy.remainder, self, other)
 
     def __rmod__(self, other):
-        return cupy.remainder(other, self)
+        return _call_python_operator(cupy.remainder, other, self)
 
     def __pow__(self, other):
-        return cupy.power(self, other)
+        return _call_python_operator(cupy.power, self, other)
 
     def __lshift__(self, other):
-        return cupy.left_shift(self, other)
+        return _call_python_operator(cupy.left_shift, self, other)
 
     def __rlshift__(self, other):
-        return cupy.left_shift(other, self)
+        return _call_python_operator(cupy.left_shift, other, self)
 
     def __rshift__(self, other):
-        return cupy.right_shift(self, other)
+        return _call_python_operator(cupy.right_shift, self, other)
 
     def __rrshift__(self, other):
-        return cupy.right_shift(other, self)
+        return _call_python_operator(cupy.right_shift, other, self)
 
     def __invert__(self):
-        return cupy.invert(self)
+        return _call_python_operator(cupy.invert, self)
 
     def __and__(self, other):
-        return cupy.bitwise_and(self, other)
+        return _call_python_operator(cupy.bitwise_and, self, other)
 
     def __rand__(self, other):
-        return cupy.bitwise_and(other, self)
+        return _call_python_operator(cupy.bitwise_and, other, self)
 
     def __or__(self, other):
-        return cupy.bitwise_or(self, other)
+        return _call_python_operator(cupy.bitwise_or, self, other)
 
     def __ror__(self, other):
-        return cupy.bitwise_or(other, self)
+        return _call_python_operator(cupy.bitwise_or, other, self)
 
     def __xor__(self, other):
-        return cupy.bitwise_xor(self, other)
+        return _call_python_operator(cupy.bitwise_xor, self, other)
 
     def __rxor__(self, other):
-        return cupy.bitwise_xor(other, self)
+        return _call_python_operator(cupy.bitwise_xor, other, self)
 
     def __lt__(self, other):
-        return cupy.less(self, other)
+        return _call_python_operator(cupy.less, self, other)
 
     def __le__(self, other):
-        return cupy.less_equal(self, other)
+        return _call_python_operator(cupy.less_equal, self, other)
 
     def __eq__(self, other):
-        return cupy.equal(self, other)
+        return _call_python_operator(cupy.equal, self, other)
 
     def __ne__(self, other):
-        return cupy.not_equal(self, other)
+        return _call_python_operator(cupy.not_equal, self, other)
 
     def __ge__(self, other):
-        return cupy.greater_equal(self, other)
+        return _call_python_operator(cupy.greater_equal, self, other)
 
     def __gt__(self, other):
-        return cupy.greater(self, other)
+        return _call_python_operator(cupy.greater, self, other)
 
     def copy(self):
         return cupy.copy(self)
@@ -236,6 +264,8 @@ class _ArrayProxy(_VariableProxy):
             self.dtype.char, self.ndim)
 
     def _inplace_op(self, ufunc, other):
+        if self.content.pytype:
+            return _call_python_operator(ufunc, self, other)
         return ufunc(self, other, self)
 
     def __iadd__(self, other):

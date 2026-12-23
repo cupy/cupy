@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import warnings
@@ -8,6 +9,8 @@ import numpy as np
 import pytest
 
 import cupy
+from cupy._core import _accelerator
+from cupy.cuda import driver
 from cupy.fft import config
 from cupy.fft._fft import (_default_fft_func, _fft, _fftn,
                            _size_last_transform_axis)
@@ -20,6 +23,20 @@ def skip_forward_backward(request):
     if request.instance.norm in ('backward', 'forward'):
         if not (np.lib.NumpyVersion(np.__version__) >= '1.20.0'):
             pytest.skip('forward/backward is supported by NumPy 1.20+')
+
+
+@contextlib.contextmanager
+def use_nvmath_accelerator(enabled):
+    old_accelerators = _accelerator.get_routine_accelerators()
+    accelerators = [a for a in old_accelerators
+                    if a != _accelerator.ACCELERATOR_NVMATH]
+    if enabled:
+        accelerators.append(_accelerator.ACCELERATOR_NVMATH)
+    _accelerator.set_routine_accelerators(accelerators)
+    try:
+        yield
+    finally:
+        _accelerator.set_routine_accelerators(old_accelerators)
 
 
 def nd_planning_states(states=[True, False], name='enable_nd'):
@@ -86,8 +103,12 @@ def multi_gpu_config(gpu_configs=None):
                     try:
                         nGPUs = len(gpus)
                         assert nGPUs >= 2, 'Must use at least two gpus'
-                        config.use_multi_gpus = True
-                        config.set_cufft_gpus(gpus)
+                        with warnings.catch_warnings():
+                            warnings.filterwarnings(
+                                'ignore', 'Multi-GPU FFT is deprecated',
+                                DeprecationWarning)
+                            config.use_multi_gpus = True
+                            config.set_cufft_gpus(gpus)
 
                         impl(self, *args, **kw)
                     except Exception:
@@ -99,6 +120,23 @@ def multi_gpu_config(gpu_configs=None):
 
         return test_func
     return decorator
+
+
+@pytest.mark.filterwarnings('ignore:.* is experimental:FutureWarning')
+def test_multi_gpu_config_deprecated():
+    use_multi_gpus = config._use_multi_gpus.get()
+    _devices = config._devices.get()
+    try:
+        with pytest.warns(DeprecationWarning, match='Multi-GPU FFT'):
+            config.use_multi_gpus = True
+        with pytest.warns(DeprecationWarning, match='Multi-GPU FFT'):
+            config.set_cufft_gpus([0, 1])
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', DeprecationWarning)
+            config.use_multi_gpus = False
+    finally:
+        config._use_multi_gpus.set(use_multi_gpus)
+        config._devices.set(_devices)
 
 
 @testing.with_requires('numpy>=2.0')
@@ -670,10 +708,13 @@ def test_plan_nd_init_api(api):
     relevant_args = _get_cufft_plan_nd_args(
         a.shape, CUFFT_R2C, axes=axes, order='C', out_size=5)
     # But additionally pass order, last_axis, and last_size to test old API.
-    if api == 'old':
-        plan = PlanNd(*relevant_args, 'C', 2, 5)
-    else:
-        plan = PlanNd(*relevant_args)
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            'ignore', 'Direct instantiation', DeprecationWarning)
+        if api == 'old':
+            plan = PlanNd(*relevant_args, 'C', 2, 5)
+        else:
+            plan = PlanNd(*relevant_args)
 
     # These are not relevant and could probably be removed:
     assert plan.order == ('C' if api == 'old' else None)
@@ -853,6 +894,12 @@ class TestMultiGpuPlanCtxManagerFft:
 ))
 @pytest.mark.thread_unsafe(reason="`nd_planning_states` is not thread-safe")
 class TestFftnContiguity:
+
+    @pytest.fixture(autouse=True)
+    def disable_nvmath(self):
+        # Contiguity guarantees tested here are specific to native _fftn.
+        with use_nvmath_accelerator(False):
+            yield
 
     @nd_planning_states([True])
     @testing.for_all_dtypes()
@@ -1243,6 +1290,14 @@ class TestPlanCtxManagerRfftn:
 @pytest.mark.thread_unsafe(reason="`nd_planning_states` is not thread-safe")
 class TestRfftnContiguity:
 
+    @pytest.fixture(autouse=True)
+    def use_native_path(self):
+        # These assertions describe CuPy's own N-D plans. nvmath picks an
+        # optimized output layout instead, which CuPy does not guarantee
+        # either way, so pin the path rather than the layout.
+        with use_nvmath_accelerator(False):
+            yield
+
     @nd_planning_states([True])
     @testing.for_float_dtypes()
     def test_rfftn_orders(self, dtype, enable_nd):
@@ -1399,3 +1454,35 @@ class TestThreading:
 
         new_thread = threading.Thread(target=thread_do_fft)
         new_thread.start()
+
+
+@pytest.mark.skipif(
+    not driver._is_cuda_python(), reason='requires a CUDA-Python build')
+@pytest.mark.thread_unsafe(reason='mutates the global accelerators')
+class TestNvmathAccelerator:
+
+    @pytest.fixture(autouse=True)
+    def clear_cache(self):
+        cache = config.get_plan_cache()
+        try:
+            yield
+        finally:
+            cache.clear()
+
+    def test_nvmath_accelerator_selects_the_path(self):
+        from cupy.fft import _fft_nvmath
+
+        cache = config.get_plan_cache()
+        a = testing.shaped_random((16,), cupy, cupy.complex64)
+
+        cache.clear()
+        with use_nvmath_accelerator(True):
+            cupy.fft.fft(a)
+        assert cache.get_curr_size() == 1
+        assert isinstance(next(iter(cache))[1].plan, _fft_nvmath.CachedFFT)
+
+        cache.clear()
+        with use_nvmath_accelerator(False):
+            cupy.fft.fft(a)
+        assert cache.get_curr_size() == 1
+        assert isinstance(next(iter(cache))[1].plan, cupy.cuda.cufft.Plan1d)

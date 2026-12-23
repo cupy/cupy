@@ -76,7 +76,7 @@ __device__ complex<double> sph_harmonic(int m, int n, double theta, double phi)
 
 
 _sph_harm = _core.create_ufunc(
-    "cupyx_scipy_lpmv",
+    "cupyx_scipy_sph_harm",
     ("iiff->F", "iidd->D", "llff->F", "lldd->D"),
     "out0 = out0_type(sph_harmonic(in0, in1, in2, in3));",
     preamble=sph_harmonic_definition,
@@ -97,7 +97,7 @@ def sph_harm(m, n, theta, phi, out=None):
 
     warnings.warn(DeprecationWarning(
         "`cupyx.scipy.special.sph_harm` is deprecated in CuPy v14 "
-        "and are planned to be removed in the future."))
+        "and is planned to be removed in the future."))
 
     return _sph_harm(m, n, theta, phi, out=out)
 

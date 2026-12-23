@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import multiprocessing
 import os
 import os.path
 import shutil
@@ -141,11 +142,27 @@ class custom_build_ext(setuptools.command.build_ext.build_ext):
         # Enable CUDA Python.
         use_cuda_python = ctx.use_cuda_python
         compile_time_env['CUPY_USE_CUDA_PYTHON'] = use_cuda_python
+        compile_time_env['CUPY_CUDA_BINDINGS_VERSION'] = ''
+        compile_time_env['CUPY_NVMATH_VERSION'] = ''
         if use_cuda_python:
             print('Using CUDA Python')
+            import cuda.bindings
+            import nvmath
+            compile_time_env['CUPY_CUDA_BINDINGS_VERSION'] = (
+                cuda.bindings.__version__)
+            compile_time_env['CUPY_NVMATH_VERSION'] = nvmath.__version__
+
+        import numpy
 
         compile_time_env['CUPY_CUFFT_STATIC'] = False
         compile_time_env['CUPY_CYTHON_VERSION'] = Cython.__version__
+        compile_time_env['CUPY_NUMPY_VERSION'] = numpy.version.full_version
+        compile_time_env['CUPY_NCCL_BUILD_VERSION'] = (
+            build._nccl_version or 0)
+        compile_time_env['CUPY_CUTENSOR_BUILD_VERSION'] = (
+            build._cutensor_version or 0)
+        compile_time_env['CUPY_CUSPARSELT_BUILD_VERSION'] = (
+            build._cusparselt_version or 0)
         if ctx.use_hip:  # on ROCm/HIP
             compile_time_env['CUPY_CUDA_VERSION'] = 0
             compile_time_env['CUPY_HIP_VERSION'] = build.get_hip_version()
@@ -161,10 +178,23 @@ class custom_build_ext(setuptools.command.build_ext.build_ext):
             # Disable multiprocessing on Windows (spawn)
             nthreads = 0
 
-        Cython.Build.cythonize(
-            self.extensions, verbose=True, nthreads=nthreads, language_level=3,
-            compiler_directives=compiler_directives, annotate=ctx.annotate,
-            compile_time_env=compile_time_env)
+        if ctx.werror:
+            import Cython.Compiler.Options
+            Cython.Compiler.Options.warning_errors = True
+        # cythonize's workers only inherit Options when forked; the Linux
+        # default is forkserver since Python 3.14.
+        force_fork = bool(ctx.werror and nthreads)
+        if force_fork:
+            start_method = multiprocessing.get_start_method(allow_none=True)
+            multiprocessing.set_start_method('fork', force=True)
+        try:
+            Cython.Build.cythonize(
+                self.extensions, verbose=True, nthreads=nthreads,
+                language_level=3, compiler_directives=compiler_directives,
+                annotate=ctx.annotate, compile_time_env=compile_time_env)
+        finally:
+            if force_fork:
+                multiprocessing.set_start_method(start_method, force=True)
 
         if os.environ.get('CUPY_TEST_CYTHON_NOEXCEPT'):
             self._check_noexcept()

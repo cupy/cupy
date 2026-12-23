@@ -23,11 +23,11 @@ def log_softmax(x, axis=None):
         Input array
     axis : int or tuple of ints, optional
         Axis to compute values along. Default is None and softmax
-        will be  computed over the entire array `x`
+        will be computed over the entire array `x`
 
     Returns
     -------
-    s : cupy.ndarry
+    s : cupy.ndarray
         An array with the same shape as `x`. Exponential of the
         result will sum to 1 along the specified axis. If `x` is a
         scalar, a scalar is returned

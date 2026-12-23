@@ -117,13 +117,20 @@ class _RuntimeInfo:
     nccl_path = None
     cub_build_version = None
     jitify_build_version = None
+    cutensor_build_version = None
     cutensor_version = None
     cutensor_path = None
+    cusparselt_build_version = None
     cusparselt_version = None
     cusparselt_path = None
     cython_build_version = None
     cython_version = None
+    cuda_bindings_build_version = None
+    cuda_bindings_version = None
+    nvmath_build_version = None
+    nvmath_version = None
 
+    numpy_build_version = None
     numpy_version = None
     scipy_version = None
 
@@ -145,17 +152,25 @@ class _RuntimeInfo:
 
         # CUDA Driver
         self.cuda_build_version = str(cupy.cuda.driver.get_build_version())
-        if cupy.cuda.driver._is_cuda_python():
-            try:
-                import cuda.bindings
-                cuda_version = cuda.bindings.__version__
-            except ImportError:
-                import cuda
-                cuda_version = cuda.__version__
-            self.cuda_build_version += f' (CUDA Python: {cuda_version})'
         self.cuda_driver_version = _eval_or_error(
             cupy.cuda.runtime.driverGetVersion,
             cupy.cuda.runtime.CUDARuntimeError)
+
+        # CUDA Python
+        if not is_hip:
+            self.cuda_bindings_build_version = (
+                cupy._util.cuda_bindings_build_ver)
+            self.nvmath_build_version = cupy._util.nvmath_build_ver
+            try:
+                import cuda.bindings
+                self.cuda_bindings_version = cuda.bindings.__version__
+            except ImportError:
+                pass
+            try:
+                import nvmath
+                self.nvmath_version = nvmath.__version__
+            except ImportError:
+                pass
 
         # CUDA Runtime
         self.cuda_runtime_version = _eval_or_error(
@@ -241,25 +256,25 @@ class _RuntimeInfo:
                 self.cuda_extra_include_dirs = str([d] if d else [])
 
         # NCCL
-        if cupy._environment._can_attempt_preload('nccl'):
-            if full:
-                # TODO(leofang): get rid of preloading?
-                cupy._environment._preload_library('nccl')
-                if not is_hip:
+        self.nccl_build_version = cupy._util.nccl_build_ver
+        if self.nccl_build_version is not None:
+            if cupy._environment._can_attempt_preload('nccl'):
+                if full:
+                    # TODO(leofang): get rid of preloading?
+                    cupy._environment._preload_library('nccl')
+                else:
+                    self.nccl_runtime_version = (
+                        '(not loaded; try `import cupy.cuda.nccl` first)')
+            try:
+                from cupy_backends.cuda.libs import nccl
+                nccl_runtime_version = nccl.get_version()
+                if nccl_runtime_version == 0:
+                    nccl_runtime_version = '(unknown)'
+                self.nccl_runtime_version = nccl_runtime_version
+                if full and not is_hip:
                     self.nccl_path = _load_and_get_path('nccl')
-            else:
-                self.nccl_build_version = (
-                    '(not loaded; try `import cupy.cuda.nccl` first)')
-                self.nccl_runtime_version = self.nccl_build_version
-        try:
-            from cupy_backends.cuda.libs import nccl
-            self.nccl_build_version = nccl.get_build_version()
-            nccl_runtime_version = nccl.get_version()
-            if nccl_runtime_version == 0:
-                nccl_runtime_version = '(unknown)'
-            self.nccl_runtime_version = nccl_runtime_version
-        except ImportError:
-            pass
+            except ImportError:
+                pass
 
         # CUB
         self.cub_build_version = cupy.cuda.cub.get_build_version()
@@ -271,22 +286,26 @@ class _RuntimeInfo:
             pass
 
         # cuTENSOR
-        try:
-            from cupy_backends.cuda.libs import cutensor
-            self.cutensor_version = cutensor.get_version()
-        except ImportError:
-            pass
-        if full and not is_hip:
-            self.cutensor_path = _load_and_get_path('cutensor')
+        self.cutensor_build_version = cupy._util.cutensor_build_ver
+        if self.cutensor_build_version is not None:
+            try:
+                from cupy_backends.cuda.libs import _cutensor as cutensor
+                self.cutensor_version = cutensor.get_version()
+                if full and not is_hip:
+                    self.cutensor_path = _load_and_get_path('cutensor')
+            except ImportError:
+                pass
 
         # cuSparseLT
-        try:
-            from cupy_backends.cuda.libs import cusparselt
-            self.cusparselt_version = cusparselt.get_build_version()
-        except ImportError:
-            pass
-        if full and not is_hip:
-            self.cusparselt_path = _load_and_get_path('cusparseLt')
+        self.cusparselt_build_version = cupy._util.cusparselt_build_ver
+        if self.cusparselt_build_version is not None:
+            try:
+                from cupy_backends.cuda.libs import _cusparselt as cusparselt
+                self.cusparselt_version = cusparselt.get_version()
+                if full and not is_hip:
+                    self.cusparselt_path = _load_and_get_path('cusparseLt')
+            except ImportError:
+                pass
 
         # Cython
         self.cython_build_version = cupy._util.cython_build_ver
@@ -297,6 +316,7 @@ class _RuntimeInfo:
             pass
 
         # NumPy
+        self.numpy_build_version = cupy._util.numpy_build_ver
         self.numpy_version = numpy.version.full_version
 
         # SciPy
@@ -314,7 +334,8 @@ class _RuntimeInfo:
             ('Python Version', platform.python_version()),
             ('CuPy Version', self.cupy_version),
             ('CuPy Platform', 'NVIDIA CUDA' if not is_hip else 'AMD ROCm'),
-            ('NumPy Version', self.numpy_version),
+            ('NumPy Build Version', self.numpy_build_version),
+            ('NumPy Runtime Version', self.numpy_version),
             ('SciPy Version', self.scipy_version),
             ('Cython Build Version', self.cython_build_version),
             ('Cython Runtime Version', self.cython_version),
@@ -337,6 +358,10 @@ class _RuntimeInfo:
 
         records += [
             ('CUDA Extra Include Dirs', self.cuda_extra_include_dirs),
+            ('cuda-bindings Build Version', self.cuda_bindings_build_version),
+            ('cuda-bindings Runtime Version', self.cuda_bindings_version),
+            ('nvmath-python Build Version', self.nvmath_build_version),
+            ('nvmath-python Runtime Version', self.nvmath_version),
         ]
 
         ctk_lib_vers = [
@@ -372,13 +397,15 @@ class _RuntimeInfo:
             records += [('NCCL Path', self.nccl_path)]
 
         records += [
-            ('cuTENSOR Version', self.cutensor_version),
+            ('cuTENSOR Build Version', self.cutensor_build_version),
+            ('cuTENSOR Runtime Version', self.cutensor_version),
         ]
         if full and not is_hip:
             records += [('cuTENSOR Path', self.cutensor_path)]
 
         records += [
-            ('cuSPARSELt Build Version', self.cusparselt_version),
+            ('cuSPARSELt Build Version', self.cusparselt_build_version),
+            ('cuSPARSELt Runtime Version', self.cusparselt_version),
         ]
         if full and not is_hip:
             records += [('cuSPARSELt Path', self.cusparselt_path)]

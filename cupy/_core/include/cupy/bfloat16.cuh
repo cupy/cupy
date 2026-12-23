@@ -5,6 +5,7 @@
 #if defined(__HIPCC_RTC__) || defined(__HIPCC__)
 
 #include <hip/hip_bf16.h>
+#include "cupy/hip_bfloat16_rounding.cuh"
 #define __nv_bfloat16 __hip_bfloat16
 
 #else
@@ -25,11 +26,31 @@ public:
 
   // Explicit constructors from other numeric types
   explicit __device__ bfloat16(bool v) : data_(float(v)) {}
-  explicit __device__ bfloat16(double v) : data_(float(v)) {}
-  explicit __device__ bfloat16(int v) : data_(float(v)) {}
-  explicit __device__ bfloat16(unsigned int v) : data_(float(v)) {}
-  explicit __device__ bfloat16(long long v) : data_(float(v)) {}
-  explicit __device__ bfloat16(unsigned long long v) : data_(float(v)) {}
+
+#if defined(__HIPCC_RTC__) || defined(__HIPCC__)
+  // Compatibility fallback: released ROCm lacks 64-bit integer constructors
+  // and some HIP toolchains truncate the native float -> bfloat16 narrowing,
+  // so round to nearest even directly with integer arithmetic.
+  explicit __device__ bfloat16(double v)
+      : data_(__ushort_as_bfloat16(double_to_bfloat16_round_to_neven(v))) {}
+  explicit __device__ bfloat16(int v)
+      : data_(__ushort_as_bfloat16(
+            integer_to_bfloat16_round_to_neven(static_cast<long long>(v)))) {}
+  explicit __device__ bfloat16(unsigned int v)
+      : data_(__ushort_as_bfloat16(
+            integer_to_bfloat16_round_to_neven(
+                static_cast<unsigned long long>(v)))) {}
+  explicit __device__ bfloat16(long long v)
+      : data_(__ushort_as_bfloat16(integer_to_bfloat16_round_to_neven(v))) {}
+  explicit __device__ bfloat16(unsigned long long v)
+      : data_(__ushort_as_bfloat16(integer_to_bfloat16_round_to_neven(v))) {}
+#else
+  explicit __device__ bfloat16(double v) : data_(v) {}
+  explicit __device__ bfloat16(int v) : data_(v) {}
+  explicit __device__ bfloat16(unsigned int v) : data_(v) {}
+  explicit __device__ bfloat16(long long v) : data_(v) {}
+  explicit __device__ bfloat16(unsigned long long v) : data_(v) {}
+#endif
 
   __device__ operator float() const {return float(data_);}
 
@@ -44,22 +65,22 @@ public:
   // convert)
   bfloat16& operator=(const bfloat16&) = default;
 
-  bfloat16& operator+=(const bfloat16 &rhs) {
+  __device__ bfloat16& operator+=(const bfloat16 &rhs) {
     data_ += rhs.data_;
     return *this;
   }
 
-  bfloat16& operator-=(const bfloat16 &rhs) {
+  __device__ bfloat16& operator-=(const bfloat16 &rhs) {
     data_ -= rhs.data_;
     return *this;
   }
 
-  bfloat16& operator*=(const bfloat16 &rhs) {
+  __device__ bfloat16& operator*=(const bfloat16 &rhs) {
     data_ *= rhs.data_;
     return *this;
   }
 
-  bfloat16& operator/=(const bfloat16 &rhs) {
+  __device__ bfloat16& operator/=(const bfloat16 &rhs) {
     data_ /= rhs.data_;
     return *this;
   }
@@ -69,6 +90,25 @@ public:
     *this = static_cast<bfloat16>(rhs);
     return *this;
   }
+
+#if !defined(__HIPCC_RTC__) && !defined(__HIPCC__)
+  // CUDA selects the comparison for the underlying type. Mixed comparisons
+  // go through operator float().
+#define CUPY_BFLOAT16_COMPARE(op)                                            \
+  template <typename T,                                                      \
+    typename = typename cupy::type_traits::enable_if<                        \
+      cupy::type_traits::is_same<T, bfloat16>::value>::type>                 \
+  __device__ bool operator op(const T& rhs) const {                          \
+    return data_ op rhs.data_;                                               \
+  }
+  CUPY_BFLOAT16_COMPARE(==)
+  CUPY_BFLOAT16_COMPARE(!=)
+  CUPY_BFLOAT16_COMPARE(<)
+  CUPY_BFLOAT16_COMPARE(<=)
+  CUPY_BFLOAT16_COMPARE(>)
+  CUPY_BFLOAT16_COMPARE(>=)
+#undef CUPY_BFLOAT16_COMPARE
+#endif
 
   // Bit conversions
   __device__ unsigned short to_bits() const {
@@ -148,12 +188,12 @@ __device__ bfloat16 nextafter(bfloat16 x, bfloat16 y) {
 
   if (x.isnan() || y.isnan()) {
     ret_raw = 0x7fc0u;  // NaN
-  } else if (x == y) {
+  } else if (x_raw == y_raw || ((x_raw | y_raw) & 0x7fffu) == 0) {
     ret_raw = x_raw;
   } else if (isinf(x)) {
     // maximum finite value plus sign bit
     ret_raw = 0x7f7fu | (x_raw & 0x8000u);
-  } else if (x == 0) {
+  } else if ((x_raw & 0x7fffu) == 0) {
     ret_raw = (y_raw & 0x8000u) + 1;
   } else if (!(x_raw & 0x8000u)) {
     if (static_cast<signed short>(x_raw) > static_cast<signed short>(y_raw)) {

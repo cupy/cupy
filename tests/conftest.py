@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import collections
+import functools
 import os
 import subprocess
 import sys
@@ -17,6 +18,39 @@ if numpy.lib.NumpyVersion(numpy.__version__) < "2.0.0":
 # `pytest_plugins` cannot be locally configured. See also
 # https://docs.pytest.org/en/stable/deprecations.html#pytest-plugins-in-non-top-level-conftest-files
 pytest_plugins = ['pytester']
+
+
+@pytest.fixture
+def allow_full_header_cache(monkeypatch):
+    """Exercise user kernels with intentionally unclassified inputs."""
+    from cupy._core import _header_cache_keys
+    monkeypatch.setattr(_header_cache_keys, '_error_on_unknown_header', False)
+
+
+@functools.cache
+def _nvcc_skip_reason():
+    import cupy
+    if cupy.cuda.runtime.is_hip:
+        return None
+    if cupy.cuda.get_nvcc_path() is None:
+        return 'nvcc is not found'
+    try:
+        cupy.cuda.compiler.compile_using_nvcc(
+            '__global__ void _cupy_nvcc_probe() {}\n',
+            filename='_cupy_nvcc_probe.cu',
+        )
+    except Exception as e:
+        lines = str(e).strip().splitlines()
+        detail = lines[-1] if lines else type(e).__name__
+        return f'nvcc is not functional ({detail})'
+    return None
+
+
+@pytest.fixture
+def require_nvcc():
+    reason = _nvcc_skip_reason()
+    if reason is not None:
+        pytest.skip(reason)
 
 
 def _is_pip_installed():
@@ -70,6 +104,22 @@ def pytest_configure(config):
                 devices.rotate(-w)
                 devices = ','.join(devices)
                 os.environ['CUDA_VISIBLE_DEVICES'] = devices
+
+
+def pytest_collectstart(collector):
+    # Keep install/typing tests usable without built CuPy extensions. Enable
+    # before GPU test modules are imported, after CUDA_VISIBLE_DEVICES is set.
+    if not {'cupy_tests', 'cupyx_tests'}.intersection(collector.path.parts):
+        return
+    config = collector.config
+    if getattr(config, '_cupy_header_cache_configured', False):
+        return
+    from cupy._core import _header_cache_keys
+    previous = _header_cache_keys._error_on_unknown_header
+    _header_cache_keys._error_on_unknown_header = True
+    config._cupy_header_cache_configured = True
+    config.add_cleanup(lambda: setattr(
+        _header_cache_keys, '_error_on_unknown_header', previous))
 
 
 if int(os.environ.get('CUPY_ENABLE_UMP', 0)) != 0:

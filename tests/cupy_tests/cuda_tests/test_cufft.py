@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pickle
 import unittest
+import warnings
 
 import numpy
 import pytest
@@ -22,6 +23,28 @@ class TestExceptionPicklable(unittest.TestCase):
         e2 = pickle.loads(pickle.dumps(e1))
         assert e1.args == e2.args
         assert str(e1) == str(e2)
+
+
+@pytest.mark.parametrize('create_plan', [
+    pytest.param(lambda: cufft.Plan1d(8, cufft.CUFFT_C2C, 4), id='Plan1d'),
+    pytest.param(lambda: cufft.PlanNd(
+        (4, 8), None, 1, 0, None, 1, 0, cufft.CUFFT_C2C, 1), id='PlanNd'),
+])
+def test_plan_instantiation_deprecated(create_plan):
+    if cupy.cuda.runtime.is_hip:
+        # Not deprecated on ROCm as nvmath.fft does not support it.
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', DeprecationWarning)
+            create_plan()
+        return
+
+    match = (r'Direct instantiation of .* is deprecated\. '
+             r'Use nvmath\.fft\.FFT instead\. \(deprecated in CuPy 14\.3\)')
+    with pytest.warns(DeprecationWarning, match=match) as record:
+        plan = create_plan()
+    assert len(record) == 1
+    assert type(plan).__name__ in str(record[0].message)
+    assert record[0].filename == __file__
 
 
 # This class tests multi-GPU Plan1d with data sitting on host.
@@ -49,7 +72,8 @@ class TestMultiGpuPlan1dNumPy(unittest.TestCase):
 
         # compute via cuFFT
         cufft_type = _convert_fft_type(a.dtype, 'C2C')
-        plan = cufft.Plan1d(nx, cufft_type, batch, devices=config.devices)
+        plan = cufft.Plan1d._create(
+            nx, cufft_type, batch, devices=config.devices)
         out_cp = numpy.empty_like(a)
         plan.fft(a, out_cp, cufft.CUFFT_FORWARD)
 
@@ -79,7 +103,8 @@ class TestMultiGpuPlan1dNumPy(unittest.TestCase):
 
         # compute via cuFFT
         cufft_type = _convert_fft_type(a.dtype, 'C2C')
-        plan = cufft.Plan1d(nx, cufft_type, batch, devices=config.devices)
+        plan = cufft.Plan1d._create(
+            nx, cufft_type, batch, devices=config.devices)
         out_cp = numpy.empty_like(a)
         plan.fft(a, out_cp, cufft.CUFFT_INVERSE)
         # normalization
@@ -134,7 +159,11 @@ class TestXtPlanNd(unittest.TestCase):
             out_cp = cupy.fft.fft(a)
         else:
             out_cp = cupy.fft.fftn(a, axes=(-1, -2))
-        testing.assert_allclose(out, out_cp)
+        tol = (
+            {'rtol': 1e-4, 'atol': 1e-6}
+            if dtype == cupy.complex64 else {'rtol': 1e-7, 'atol': 0}
+        )
+        testing.assert_allclose(out, out_cp, **tol)
 
     @testing.for_complex_dtypes()
     def test_backward_fft(self, dtype):
@@ -157,7 +186,11 @@ class TestXtPlanNd(unittest.TestCase):
             out_cp = cupy.fft.ifft(a)
         else:
             out_cp = cupy.fft.ifftn(a, axes=(-1, -2))
-        testing.assert_allclose(out/length, out_cp)
+        tol = (
+            {'rtol': 1e-4, 'atol': 1e-6}
+            if dtype == cupy.complex64 else {'rtol': 1e-7, 'atol': 0}
+        )
+        testing.assert_allclose(out/length, out_cp, **tol)
 
     @pytest.mark.skipif(int(cupy.cuda.device.get_compute_capability()) < 53,
                         reason='half-precision complex FFT is not supported')

@@ -137,8 +137,8 @@ def minkowski(u, v, p):
 
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -168,8 +168,8 @@ def canberra(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -199,8 +199,8 @@ def chebyshev(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -231,8 +231,8 @@ def cityblock(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -267,8 +267,8 @@ def correlation(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -300,8 +300,8 @@ def cosine(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -321,9 +321,9 @@ def hamming(u, v):
     in both `u` and `v` that are not in the exact same position:
 
     .. math::
-        d(u, v) = \\frac{1}{n} \\sum_{k=0}^n u_i \\neq v_i
+        d(u, v) = \\frac{1}{n} \\sum_{i=0}^{n-1} [u_i \\neq v_i]
 
-    where :math:`x \\neq y` is one if :math:`x` is different from :math:`y`
+    where :math:`[x \\neq y]` is one if :math:`x` is different from :math:`y`
     and zero otherwise.
 
     Args:
@@ -335,8 +335,8 @@ def hamming(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -355,7 +355,7 @@ def euclidean(u, v):
     The Euclidean distance is defined as
 
     .. math::
-        d(u, v) = \\left(\\sum_{i} (u_i - v_i)^2\\right)^{\\sfrac{1}{2}}
+        d(u, v) = \\left(\\sum_{i} (u_i - v_i)^2\\right)^{\\frac{1}{2}}
 
     Args:
         u (array_like): Input array of size (N,)
@@ -366,8 +366,8 @@ def euclidean(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -401,8 +401,8 @@ def jensenshannon(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -416,28 +416,29 @@ def jensenshannon(u, v):
 
 
 def russellrao(u, v):
-    """Compute the Russell-Rao distance between two 1-D arrays.
+    """Compute the Russell-Rao dissimilarity between two boolean 1-D arrays.
 
-    The Russell-Rao distance is defined as the proportion of elements
-    in both `u` and `v` that are in the exact same position:
+    The Russell-Rao dissimilarity between two boolean 1-D arrays, `u` and
+    `v`, is defined as
 
     .. math::
-        d(u, v) = \\frac{1}{n} \\sum_{k=0}^n u_i = v_i
+        \\frac{n - c_{TT}}{n}
 
-    where :math:`x = y` is one if :math:`x` is different from :math:`y`
-    and zero otherwise.
+    where :math:`c_{ij}` is the number of occurrences of :math:`u_k = i`
+    and :math:`v_k = j` for :math:`k < n`.
 
     Args:
         u (array_like): Input array of size (N,)
         v (array_like): Input array of size (N,)
 
     Returns:
-        hamming (double): The Hamming distance between vectors `u` and `v`.
+        russellrao (double): The Russell-Rao dissimilarity between vectors
+        `u` and `v`.
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -468,8 +469,8 @@ def sqeuclidean(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -501,8 +502,8 @@ def hellinger(u, v):
     """
     check_soft_dependencies()
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -536,8 +537,8 @@ def kl_divergence(u, v):
     u = cupy.asarray(u)
     v = cupy.asarray(v)
 
-    u_order = "F" if cupy.isfortran(u) else "C"
-    v_order = "F" if cupy.isfortran(v) else "C"
+    u_order = "F" if u.flags.fnc else "C"
+    v_order = "F" if v.flags.fnc else "C"
 
     if u_order != v_order:
         raise ValueError('u and v must have the same layout '
@@ -588,8 +589,8 @@ def cdist(XA, XB, metric='euclidean', out=None, **kwargs):
             (cuvs_available and XB.dtype not in ['float32', 'float64']):
         XB = cupy.asarray(XB, dtype='float32')
 
-    XA_order = "F" if cupy.isfortran(XA) else "C"
-    XB_order = "F" if cupy.isfortran(XB) else "C"
+    XA_order = "F" if XA.flags.fnc else "C"
+    XB_order = "F" if XB.flags.fnc else "C"
 
     if XA_order != XB_order:
         raise ValueError('XA and XB must have the same layout '
@@ -614,7 +615,7 @@ def cdist(XA, XB, metric='euclidean', out=None, **kwargs):
     if out is not None:
         if (pylibraft_available and out.dtype != 'float32') or \
                 (cuvs_available and out.dtype not in ['float32', 'float64']):
-            out_order = "F" if cupy.isfortran(out) else "C"
+            out_order = "F" if out.flags.fnc else "C"
             if out_order != XA_order:
                 raise ValueError('out must have same layout as input '
                                  '(out.order=%s)' % out_order)

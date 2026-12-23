@@ -123,6 +123,47 @@ class TestMatrixNorm:
         return sp.linalg.norm(b, ord=self.ord, axis=self.axis)
 
 
+@testing.with_requires('scipy')
+class TestFrobeniusNormEdgeCases:
+
+    @pytest.mark.parametrize('fmt', ['csr', 'csc', 'coo', 'dia'])
+    @testing.numpy_cupy_allclose(sp_name='sp')
+    def test_bool_frobenius_norm(self, fmt, xp, sp):
+        if fmt == 'dia':
+            data = xp.array([[True, True, False], [False, True, True]],
+                            dtype=bool)
+            b = sp.dia_matrix((data, xp.array([0, 1])), shape=(2, 3))
+        else:
+            a = xp.array([[True, False, True], [False, True, False]],
+                         dtype=bool)
+            b = getattr(sp, fmt + '_matrix')(a)
+        return sp.linalg.norm(b)
+
+    def test_dia_frobenius_norm_excludes_padding(self):
+        # Out-of-bounds DIA padding entries must not contribute to the norm.
+        data = cupy.array([[True, True, True], [True, True, True]], dtype=bool)
+        offsets = cupy.array([0, 1])
+        b = sparse.dia_matrix((data, offsets), shape=(2, 3))
+        testing.assert_allclose(
+            sparse.linalg.norm(b), cupy.linalg.norm(b.toarray()))
+
+    @pytest.mark.parametrize('fmt', ['coo', 'csr', 'csc'])
+    @testing.numpy_cupy_allclose(sp_name='sp')
+    def test_frobenius_norm_duplicates(self, fmt, xp, sp):
+        data = xp.array([3.0, 4.0, 2.0])
+        row = xp.array([0, 0, 1])
+        col = xp.array([0, 0, 1])
+        coo = sp.coo_matrix((data, (row, col)), shape=(2, 2))
+        if fmt == 'coo':
+            m = coo
+        else:
+            indptr = xp.array([0, 2, 3])
+            indices = xp.array([0, 0, 1])
+            m = getattr(sp, fmt + '_matrix')((data, indices, indptr),
+                                             shape=(2, 2))
+        return sp.linalg.norm(m)
+
+
 @testing.parameterize(*testing.product({
     'ord': [None, -numpy.inf, -2, -1, 0, 1, 2, numpy.inf, 'fro'],
     'dtype': [
@@ -257,6 +298,11 @@ class TestEigsh:
             cupy.sort(w), cupy.ones(self.k), rtol=tol, atol=tol)
 
     clustered_tol = {'f': 1e-4, 'd': 1e-6}
+    # Residuals need more room than the eigenvalues in single
+    # precision: measured in review at up to 1.8e-4 relative over 1,200
+    # solves on two cards, and 2.0e-4 over 8,000 further single-precision
+    # solves, against 1e-4 here (cupy/cupy#10260).
+    clustered_res_tol = {'f': 4e-4, 'd': 1e-6}
 
     @testing.for_dtypes('fdFD')
     def test_clustered_large_k(self, dtype):
@@ -301,13 +347,19 @@ class TestEigsh:
         a = cupy.asarray((q * evals) @ q.T).astype(dtype)
         v0 = cupy.asarray(
             numpy.random.default_rng(1).random(n)).astype(dtype)
-        w = sparse.linalg.eigsh(sparse.csr_matrix(a), k=k, which='LA',
-                                v0=v0, return_eigenvectors=False)
+        w, x = sparse.linalg.eigsh(sparse.csr_matrix(a), k=k, which='LA',
+                                   v0=v0, return_eigenvectors=True)
         assert not bool(cupy.isnan(w).any())
         assert bool((cupy.abs(w) < 1e3).all())      # no ghost / overflow
         tol = self.clustered_tol[numpy.dtype(dtype).char.lower()]
         cupy.testing.assert_allclose(
             cupy.sort(w.real), cupy.full(k, 50.0), rtol=tol, atol=tol)
+        # True residual of every returned pair, not just the eigenvalues:
+        # this is the path where a fabricated locked pair would surface.
+        r = cupy.linalg.norm(sparse.csr_matrix(a) @ x - x * w[None, :],
+                             axis=0)
+        res_tol = self.clustered_res_tol[numpy.dtype(dtype).char.lower()]
+        assert bool((r <= res_tol * 50.0).all())
 
     @testing.for_dtypes('fdFD')
     def test_null_space_start(self, dtype):
@@ -489,6 +541,63 @@ class TestEigsh:
         assert cupy.linalg.norm(v - v_v0) < cupy.linalg.norm(v - v_aux)
 
 
+@pytest.mark.parametrize('dtype', list('fdFD'))
+@pytest.mark.parametrize('case', ['original', 'scaled', 'outlier'])
+def test_eigsh_relative_residual(dtype, case):
+    single = numpy.dtype(dtype).char.lower() == 'f'
+    diag = cupy.linspace(1., 2., 80, dtype=dtype.lower())
+    if case == 'scaled':
+        # Keep the scaled Ritz values above the near-zero floor.
+        diag *= 2. ** (-12 if single else -25)
+    elif case == 'outlier':
+        diag[-1] = 100. if single else 1e5
+    a = sparse.diags(diag).tocsr().astype(dtype)
+    tol = 1e-4 if single else 1e-6
+    w, v = sparse.linalg.eigsh(a, k=3, ncv=12, tol=tol,
+                               v0=cupy.ones(diag.shape, dtype=dtype))
+    residuals = cupy.linalg.norm(a @ v - v * w, axis=0)
+    assert bool((residuals <= tol * cupy.abs(w)).all())
+    testing.assert_allclose(w, diag[-3:], rtol=tol, atol=0)
+
+
+@pytest.mark.parametrize('dtype', list('fdFD'))
+@pytest.mark.parametrize('use_default_tol', [True, False])
+def test_eigsh_shift_invert_relative_residual(dtype, use_default_tol):
+    n, k, ncv = 48, 6, 16
+    single = numpy.dtype(dtype).char.lower() == 'f'
+    tol = 0. if use_default_tol else (1e-4 if single else 1e-6)
+    scale = 2. ** (11 if single else 22)
+    sigma = 2 * scale
+    off = numpy.ones(n - 1)
+    shifted = scale * (3 * numpy.eye(n) - numpy.diag(off, 1)
+                       - numpy.diag(off, -1))
+    a = cupy.asarray(shifted + sigma * numpy.eye(n), dtype=dtype)
+    inverse = cupy.asarray(numpy.linalg.inv(shifted), dtype=dtype)
+    calls = 0
+
+    def solve(x):
+        nonlocal calls
+        calls += 1
+        return inverse @ x
+
+    opinv = sparse.linalg.LinearOperator(a.shape, matvec=solve, dtype=a.dtype)
+    rng = numpy.random.default_rng(101)
+    start = rng.standard_normal(n)
+    if numpy.dtype(dtype).kind == 'c':
+        start = start + 1j * rng.standard_normal(n)
+    v0 = cupy.asarray(start, dtype=dtype)
+    w, v = sparse.linalg.eigsh(a, k=k, sigma=sigma, OPinv=opinv, ncv=ncv,
+                               v0=v0, tol=tol, maxiter=600)
+    assert ncv < calls < 600
+
+    theta = 1 / (w - sigma)
+    residual = cupy.linalg.norm(inverse @ v - v * theta, axis=0)
+    limit = max(tol, 100 * numpy.finfo(dtype).eps)
+    assert bool((residual <= limit * abs(theta)).all())
+    testing.assert_allclose(w - sigma, numpy.linalg.eigvalsh(shifted)[:k],
+                            rtol=limit, atol=0)
+
+
 @testing.with_requires('scipy')
 class TestEigshLateNormDiscovery:
     # An operator with wide dynamic range and a v0 orthogonal to its
@@ -508,10 +617,75 @@ class TestEigshLateNormDiscovery:
         v0 = numpy.random.default_rng(0).random(n)
         v0[0] = 0.0                        # exactly orthogonal to e_0
         v0 = cupy.asarray((v0 / numpy.linalg.norm(v0)).astype(dtype))
-        w = sparse.linalg.eigsh(a, k=6, which='LA', v0=v0,
-                                return_eigenvectors=False)
+        w, x = sparse.linalg.eigsh(a, k=6, which='LA', v0=v0,
+                                   return_eigenvectors=True)
         assert not bool(cupy.isnan(w).any())
         assert bool((cupy.abs(w) <= 8 * big).all())
+        # The point of the test: the dominant eigenvalue hidden from v0
+        # must actually be discovered -- six copies of 1 would otherwise
+        # satisfy the two assertions above.
+        assert abs(float(cupy.abs(w).max()) - big) <= 1e-6 * big
+        # And every returned pair must be a true eigenpair, not a value
+        # that the projected residual alone declared converged.
+        r = cupy.linalg.norm(a @ x - x * w[None, :], axis=0)
+        tol = {'f': 1e-4, 'd': 1e-9}[numpy.dtype(dtype).char.lower()]
+        assert bool((r <= tol * big).all())
+
+
+@testing.with_requires('scipy')
+class TestEigshNormBound:
+    # The divergence guard compares the Lanczos ||A|| estimate against a
+    # true upper bound computed from the operator's entries. A previous
+    # revision used cupy.abs() on a sparse matrix, which raises and was
+    # swallowed, so the bound was None -- and the guard inert -- for every
+    # sparse operator (cupy/cupy#10257). Pin the bound on all three sparse
+    # formats and confirm it is unavailable (None) for a LinearOperator.
+    @testing.for_dtypes('fdFD')
+    @pytest.mark.parametrize('fmt', ['csr', 'csc', 'coo'])
+    def test_sparse_bound_matches_dense(self, dtype, fmt):
+        from cupyx.scipy.sparse.linalg import _eigen
+        a = testing.shaped_random((40, 40), cupy, dtype=dtype, seed=0)
+        a = a + a.conj().T
+        expected = float(cupy.abs(a).sum(axis=1).max())
+        sp_a = sparse.csr_matrix(a).asformat(fmt)
+        got = _eigen._norm_upper_bound(sp_a)
+        assert got is not None
+        assert abs(got - expected) <= 1e-5 * expected
+
+    @testing.for_dtypes('fdFD')
+    def test_dense_bound_matches_reference(self, dtype):
+        # The dense path reduces |a| row-wise in one kernel; pin it against
+        # the expression it replaces.
+        from cupyx.scipy.sparse.linalg import _eigen
+        a = testing.shaped_random((40, 40), cupy, dtype=dtype, seed=0)
+        a = a + a.conj().T
+        expected = float(cupy.abs(a).sum(axis=1).max())
+        got = _eigen._norm_upper_bound(a)
+        assert got is not None
+        assert abs(got - expected) <= 1e-5 * expected
+
+    @testing.for_dtypes('fd')
+    def test_bound_reads_the_compressed_axis(self, dtype):
+        # Each layout is read along the axis it compresses, so pin which
+        # sum comes back on a matrix whose row and column sums differ. The
+        # two are equal for the Hermitian input eigsh requires, where
+        # either bounds ||A||_2. Neither bounds it for a general matrix.
+        from cupyx.scipy.sparse.linalg import _eigen
+        a = testing.shaped_random((40, 40), cupy, dtype=dtype, seed=1)
+        a_abs = cupy.abs(a)
+        row_max = float(a_abs.sum(axis=1).max())
+        col_max = float(a_abs.sum(axis=0).max())
+        sp_a = sparse.csr_matrix(a)
+        csr_bound = _eigen._norm_upper_bound(sp_a)
+        csc_bound = _eigen._norm_upper_bound(sp_a.asformat('csc'))
+        assert abs(csr_bound - row_max) <= 1e-5 * row_max
+        assert abs(csc_bound - col_max) <= 1e-5 * col_max
+
+    def test_linear_operator_has_no_bound(self):
+        from cupyx.scipy.sparse.linalg import _eigen
+        a = sparse.csr_matrix(cupy.eye(8))
+        lo = sparse.linalg.aslinearoperator(a)
+        assert _eigen._norm_upper_bound(lo.H @ lo) is None
 
 
 @testing.parameterize(*testing.product({
@@ -755,6 +929,142 @@ class TestLanczosThreeTermUpdate:
                                      rtol=0, atol=atol)
 
 
+class TestLanczosGramDecoupleGuard:
+    # gh-10257: the sweep-boundary Gram branch infers a breakdown position
+    # q = j - 1 from the basis row j that lost orthogonality, and then sets
+    # beta[q] = 0. That is only harmless while beta[q] is itself at the
+    # roundoff floor -- decoupling perturbs the spectrum by at most beta[q].
+    # Orthogonality is also lost at perfectly ordinary beta when a Ritz value
+    # converges (Paige), so the position is guarded rather than trusted.
+    #
+    # _lanczos_checked takes the sweep function as an argument, so the state
+    # that reaches the branch is constructed directly instead of searched for.
+
+    @staticmethod
+    def _resweep(V, start, i_end, seed):
+        # A real re-sweep regenerates rows [start, i_end) from the repaired
+        # V[start - 1], so they come back orthonormal to the prefix. The stub
+        # has to do the same: leaving stale rows in place would make the
+        # NEXT row fail the Gram check against the freshly reseeded one, and
+        # the test would be measuring its own scaffolding.
+        b = cupy.asnumpy(V)
+        rs = numpy.random.RandomState(seed)
+        for i in range(start, i_end):
+            w = rs.standard_normal(b.shape[1])
+            for _ in range(2):                   # CGS2
+                w -= b[:i].T @ (b[:i] @ w)
+            b[i] = w / numpy.linalg.norm(w)
+        V[...] = cupy.asarray(b)
+
+    def _call(self, beta_at_q):
+        from cupyx.scipy.sparse.linalg import _eigen
+        n, ncv = 32, 8
+        dtype = numpy.float64
+        rs = numpy.random.RandomState(0)
+        q, _ = numpy.linalg.qr(rs.standard_normal((n, ncv)))
+        basis = numpy.ascontiguousarray(q.T)     # orthonormal rows
+        basis[5] = basis[3]                      # Gram row 5 fails => q = 4
+        beta_np = numpy.full(ncv, 0.5)
+        beta_np[6] = 1e-18        # a coupling at the floor: opens the Gram
+        beta_np[4] = beta_at_q    # the coupling the branch wants to zero
+
+        calls = []
+
+        def lanczos(a, V, u, alpha, beta, start, i_end):
+            calls.append(start)
+            if len(calls) > 1:                   # first sweep: corrupt state
+                self._resweep(V, start, i_end, len(calls))
+
+        return _eigen._lanczos_checked(
+            None, lanczos,
+            cupy.asarray(basis), cupy.zeros(n, dtype=dtype),
+            cupy.ones(ncv, dtype=dtype), cupy.asarray(beta_np),
+            1, ncv, 64.0 * float(numpy.finfo(dtype).eps))
+
+    def test_large_beta_at_gram_position_is_declined(self):
+        # The Gram branch infers position 4, but beta[4] = 0.5 sits far above
+        # ortho_rtol * anorm, so decoupling there would discard a real
+        # coupling. The branch must DECLINE the position -- leave beta[4]
+        # intact and carry on -- not zero it and not abort the solve.
+        anorm, shift, work, _, beta_host = self._call(0.5)
+        assert numpy.isfinite(anorm) and anorm > 0
+        assert beta_host[4] == 0.5
+
+    def test_small_beta_at_gram_position_is_repaired(self):
+        # Same corrupt basis, but the coupling there really is negligible:
+        # the branch may decouple, and the sweep returns a finite ||A||.
+        # 1e-10 is inside the allow window: anorm_run[4] = 2, so
+        # break_rtol * anorm = 2.8e-14 and ortho_rtol * anorm = 3.0e-8.
+        # `hits` therefore leaves p = 6 and only the Gram branch can reach
+        # position 4. A coupling at the floor would be picked up by `hits`
+        # first (p = q = 4, so `q < p` is False) and this branch would
+        # never run.
+        anorm, shift, work, _, beta_host = self._call(1e-10)
+        assert numpy.isfinite(anorm) and anorm > 0
+        assert shift == 0.0
+        assert work > 0
+        assert beta_host[4] == 0.0      # only the Gram branch zeroes this
+
+
+@pytest.mark.thread_unsafe(reason='monkeypatches _lanczos_checked')
+class TestEigshRestartVectorOrtho:
+    # gh-10257: after a thick restart V[k+1] is projected against V[:k] with
+    # beta_k, the coupling row the Ritz arrowhead predicts, which makes it
+    # the only vector in the sweep built without measured overlaps. On a
+    # clustered spectrum the cancellation there leaves it short of
+    # orthogonality to the basis it extends, and the next sweep starts from
+    # it. _lanczos_checked is called with i_start = k + 1 immediately after
+    # that row is formed, so wrapping it reads the restart state at the one
+    # point where it exists.
+    #
+    # float64 only, and the margin is four orders wide on both sides: a
+    # float32 bar this close to sqrt(eps) would be a platform test
+    # (gh-10543).
+
+    @staticmethod
+    def _clustered(n, dtype, seed):
+        # Four clusters of n/4, paired at a separation of 1e-8, so k = 6
+        # with which='LM' asks for 6 vectors out of a near-degenerate block
+        # of n/2 and the solve has to restart to find them.
+        rs = numpy.random.RandomState(seed)
+        q, _ = numpy.linalg.qr(rs.standard_normal((n, n)))
+        d = numpy.repeat([1.0, 1.0 + 1e-8, 5.0, 5.0 + 1e-8], n // 4)
+        a = numpy.asarray((q * d) @ q.T, dtype=dtype)
+        return sparse.csr_matrix(cupy.asarray((a + a.T) / 2))
+
+    @staticmethod
+    def _restart_overlaps(monkeypatch, a, k, ncv, v0):
+        from cupyx.scipy.sparse.linalg import _eigen
+        inner = _eigen._lanczos_checked
+        seen = []
+
+        def spy(a_, lanczos, V, u, alpha, beta, i_start, *args, **kwargs):
+            if i_start > 0:
+                q = i_start - 1
+                c = V[:q + 1].conj() @ V[q + 1]
+                seen.append(float(cupy.abs(c).max()))
+            return inner(a_, lanczos, V, u, alpha, beta, i_start,
+                         *args, **kwargs)
+
+        monkeypatch.setattr(_eigen, '_lanczos_checked', spy)
+        sparse.linalg.eigsh(a, k=k, ncv=ncv, which='LM', v0=v0,
+                            return_eigenvectors=False)
+        return seen
+
+    def test_restart_vector_stays_orthogonal(self, monkeypatch):
+        n, k, ncv, dtype = 128, 6, 14, numpy.float64
+        a = self._clustered(n, dtype, 0)
+        v0 = cupy.asarray(
+            numpy.random.RandomState(7).standard_normal(n).astype(dtype))
+        seen = self._restart_overlaps(monkeypatch, a, k, ncv, v0)
+        # A problem that never restarts would pass vacuously.
+        assert len(seen) > 0
+        # Measured on this matrix: 5.6e-17 with the pass, and 7e-09 to
+        # 2.4e-08 over three seeds without it.
+        bar = 1e4 * float(numpy.finfo(dtype).eps)
+        assert max(seen) < bar, (max(seen), bar)
+
+
 @testing.with_requires('scipy')
 class TestEigshTinyN:
     # n = 2 forces ncv = n - 1 = 1, so the sweep yields a single row and the
@@ -816,11 +1126,17 @@ class TestEigshDegenerateHermitian:
             expected = cupy.full((self.k,), self.shift,
                                  dtype=nonzero.dtype)
 
-        w = sparse.linalg.eigsh(sparse.csr_matrix(a), k=self.k,
-                                which=self.which,
-                                return_eigenvectors=False)
+        w, x = sparse.linalg.eigsh(sparse.csr_matrix(a), k=self.k,
+                                   which=self.which,
+                                   return_eigenvectors=True)
         assert not bool(cupy.isnan(w).any())
         assert bool(cupy.isfinite(w).all())
+        # True residual of every pair, scaled by ||A|| rather than |w|
+        # because the degenerate block sits at the shift (possibly 0).
+        r = cupy.linalg.norm(sparse.csr_matrix(a) @ x - x * w[None, :],
+                             axis=0)
+        rtol = {'f': 1e-4, 'd': 1e-9}[numpy.dtype(dtype).char.lower()]
+        assert bool((r <= rtol * float(cupy.abs(nonzero).max())).all())
         # Absolute tolerance must scale with ||A||: the degenerate block
         # sits at the roundoff floor of the largest eigenvalue, not at an
         # absolute one. Same 64*eps*||A|| scale the solver itself uses.
@@ -1041,11 +1357,7 @@ class TestSvds:
     def test_rank_deficient(self, dtype):
         # A rank-deficient matrix gives A^H A a large null space, exhausting
         # the Krylov space; without a breakdown guard svds collapsed to all
-        # zeros (gh-8009). Check it recovers the true top-k values: to
-        # machine precision in d/D, and to ~1% in f/F GIVEN AN ACHIEVABLE
-        # tol -- the default tol = eps is an absolute residual that single
-        # precision cannot reach for a matrix of this norm, so the solve
-        # would run to maxiter and return a partially converged tail.
+        # zeros (gh-8009). Check it recovers the top-k singular values.
         if self.use_linear_operator:
             pytest.skip()
         m, n = self.shape
@@ -1055,7 +1367,7 @@ class TestSvds:
         if numpy.dtype(dtype).char.lower() == 'd':
             svds_tol, cmp_tol = 0, 1e-4
         else:
-            svds_tol, cmp_tol = 1e-6 * float(cupy.linalg.norm(a)) ** 2, 5e-2
+            svds_tol, cmp_tol = 1e-6, 5e-2
         s = sparse.linalg.svds(sparse.csr_matrix(a), k=self.k, tol=svds_tol,
                                return_singular_vectors=False)
         assert not bool(cupy.isnan(s).any())
@@ -2170,6 +2482,10 @@ class TestLOBPCG:
         lobpcg_w, lobpcg_V = sp.linalg.lobpcg(A, X, largest=False)
         return lobpcg_w, _eigen_vec_transform(lobpcg_V, xp)
 
+    # Older SciPy calls numpy.isfortran in the verbose LOBPCG norm checks.
+    @pytest.mark.filterwarnings(
+        r"ignore:numpy\.isfortran is deprecated:DeprecationWarning:"
+        r"scipy\.linalg\._misc")
     @testing.numpy_cupy_allclose(
         rtol=1e-5, atol=5e-3 if runtime.is_hip else 1e-3, sp_name='sp',
         contiguous_check=False)
@@ -2302,7 +2618,8 @@ class TestLOBPCGForDiagInput:
     'order': ['C', 'F']
 }))
 @testing.with_requires('scipy')
-@pytest.mark.skipif(not cusparse.check_availability('csrsm2'),
+@pytest.mark.skipif(not (cusparse.check_availability('spsm')
+                         or cusparse.check_availability('csrsm2')),
                     reason='no working implementation')
 class TestSplu:
 

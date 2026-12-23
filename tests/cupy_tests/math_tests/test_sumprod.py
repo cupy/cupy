@@ -9,10 +9,15 @@ import pytest
 
 import cupy
 import cupy._core._accelerator as _acc
-import cupy.cuda.cutensor
 from cupy._core import _cub_reduction
 from cupy import testing
 from cupy.exceptions import AxisError
+
+try:
+    from cupy_backends.cuda.libs import _cutensor  # noqa: F401
+    _cutensor_available = True
+except ImportError:
+    _cutensor_available = False
 
 
 class TestSumprod:
@@ -511,7 +516,7 @@ class TestReductionSizeOverInt32Max:
     "order", ['C', 'F'],
 )
 @pytest.mark.skipif(
-    not cupy.cuda.cutensor.available,
+    not _cutensor_available,
     reason='The cuTENSOR routine is not enabled')
 class TestCuTensorReduction:
 

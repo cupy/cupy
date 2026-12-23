@@ -6,7 +6,7 @@ subset in SciPy (:mod:`cupyx.scipy.fft`). In addition to those high-level APIs t
 as is, CuPy provides additional features to
 
 1. access advanced routines that `cuFFT`_ offers for NVIDIA GPUs,
-2. control better the performance and behavior of the FFT routines.
+2. better control the performance and behavior of the FFT routines.
 
 Some of these features are *experimental* (subject to change, deprecation, or removal, see :doc:`./compatibility`)
 or may be absent in `hipFFT`_/`rocFFT`_ targeting AMD GPUs.
@@ -88,6 +88,8 @@ or as a context manager for the :mod:`cupy.fft` APIs:
         # the arguments must match those used when generating the plan
         out = cp.fft.fft2(a, axes=(1, 2))
 
+These are cuFFT plans, so :mod:`cupy.fft` calls in the ``with`` block skip the ``nvmath`` backend.
+
 
 .. _fft_plan_cache:
 
@@ -95,6 +97,10 @@ FFT plan cache
 --------------
 
 However, there are occasions when users may *not* want to manage the FFT plans by themselves. Moreover, plans could also be reused internally in CuPy's routines, to which user-managed plans would not be applicable. Therefore, starting CuPy v8 we provide a built-in plan cache, enabled by default. The plan cache is done on a *per device, per thread* basis, and can be retrieved by the :func:`~cupy.fft.config.get_plan_cache` API.
+
+Plans are also cached per CUDA stream, so transforms on different streams don't share a working area. When possible, reuse the same streams so their plans are reused too. If you use many streams, check that the cache limits are large enough to hold all their plans.
+
+With the ``nvmath`` backend (on by default on CUDA-Python builds, see :envvar:`CUPY_ACCELERATORS`), the cache holds `nvmath-python <https://docs.nvidia.com/cuda/nvmath-python/>`_ plans, as in the example below, plus cuFFT plans for calls that use CuPy's native path.
 
 .. code-block:: python
 
@@ -117,11 +123,11 @@ However, there are occasions when users may *not* want to manage the FFT plans b
     ------------------- cuFFT plan cache (device 0) -------------------
     cache enabled? True
     current / max size   : 1 / 16 (counts)
-    current / max memsize: 262144 / (unlimited) (bytes)
+    current / max memsize: 0 / (unlimited) (bytes)
     hits / misses: 0 / 1 (counts)
     
     cached plans (most recently used first):
-    key: ((64, 64), (64, 64), 1, 4096, (64, 64), 1, 4096, 105, 4), plan type: PlanNd, memory usage: 262144
+    key: ('nvmath', <stream>, <nvmath metadata>), plan type: nvmath FFT, memory usage: 0
     
     >>> # perform the same transform again, the plan is looked up from cache and reused
     >>> out = cp.fft.fftn(a, axes=(1, 2))
@@ -129,11 +135,11 @@ However, there are occasions when users may *not* want to manage the FFT plans b
     ------------------- cuFFT plan cache (device 0) -------------------
     cache enabled? True
     current / max size   : 1 / 16 (counts)
-    current / max memsize: 262144 / (unlimited) (bytes)
+    current / max memsize: 0 / (unlimited) (bytes)
     hits / misses: 1 / 1 (counts)
     
     cached plans (most recently used first):
-    key: ((64, 64), (64, 64), 1, 4096, (64, 64), 1, 4096, 105, 4), plan type: PlanNd, memory usage: 262144
+    key: ('nvmath', <stream>, <nvmath metadata>), plan type: nvmath FFT, memory usage: 0
     
     >>> # clear the cache
     >>> cache.clear()
@@ -152,7 +158,7 @@ The returned :class:`~cupy.fft._cache.PlanCache` object has other methods for fi
 
 .. note::
 
-    As shown above each FFT plan has an associated working area allocated. If an out-of-memory error happens, one may want to inspect, clear, or limit the plan cache.
+    cuFFT plans keep a working area while cached. nvmath plans free theirs after each run and show ``0`` bytes, so only the plan-count limit applies to them. If an out-of-memory error happens, one may want to inspect, clear, or limit the plan cache.
 
 .. note::
 
@@ -164,7 +170,7 @@ FFT callbacks
 
 `cuFFT`_ provides FFT callbacks for merging pre- and/or post- processing kernels with the FFT routines so as to reduce the access to global memory.
 This capability is supported *experimentally* by CuPy. Users need to supply custom load and/or store kernels as strings, and set up a context manager
-via :func:`~cupy.fft::config.set_cufft_callbacks`. Note that the load (store) kernel pointer has to be named as ``d_loadCallbackPtr`` (``d_storeCallbackPtr``).
+via :class:`~cupy.fft.config.set_cufft_callbacks`. Note that the load (store) kernel pointer has to be named as ``d_loadCallbackPtr`` (``d_storeCallbackPtr``).
 
 .. code-block:: python
 
@@ -212,6 +218,11 @@ Multi-GPU FFT
 
 CuPy currently provides two kinds of *experimental* support for multi-GPU FFT.
 
+.. deprecated:: 14.3
+
+    Multi-GPU FFT support is deprecated.
+    Use :class:`nvmath.distributed.fft.FFT` instead.
+
 .. warning::
 
     Using multiple GPUs to perform FFT is not guaranteed to be more performant. The rule of thumb is if the transform fits in 1 GPU, you should avoid using multiple.
@@ -257,11 +268,11 @@ The second kind of usage is to use the low-level, *private* CuPy APIs. You need 
     cufft_type = cp.cuda.cufft.CUFFT_C2C  # single-precision c2c
     plan = cp.cuda.cufft.Plan1d(nx, cufft_type, batch, devices=[0,1])
     out_cp = np.empty_like(a)  # output on CPU
-    plan.fft(a, out_cp, cufft.CUFFT_FORWARD)
+    plan.fft(a, out_cp, cp.cuda.cufft.CUFFT_FORWARD)
 
-    out_np = numpy.fft.fft(a)  # use NumPy's fft
+    out_np = np.fft.fft(a)  # use NumPy's fft
     # np.fft.fft always returns np.complex128
-    if dtype is numpy.complex64:
+    if dtype is np.complex64:
         out_np = out_np.astype(dtype)
 
     # check result
@@ -277,7 +288,7 @@ For this use case, please consult the `cuFFT`_ documentation on multi-GPU transf
 Half-precision FFT
 ------------------
 
-`cuFFT`_ provides ``cufftXtMakePlanMany`` and ``cufftXtExec`` routines to support a wide range of FFT needs, including 64-bit indexing and half-precision FFT. CuPy provides an *experimental* support for this capability via the new (though *private*) :class:`~cupy.cuda.cufft.XtPlanNd` API. For half-precision FFT, on supported hardware it can be twice as fast than its single-precision counterpart. NumPy does not yet provide the necessary infrastructure for half-precision complex numbers (i.e., ``numpy.complex32``), though, so the steps for this feature is currently a bit more involved than common cases.
+`cuFFT`_ provides ``cufftXtMakePlanMany`` and ``cufftXtExec`` routines to support a wide range of FFT needs, including 64-bit indexing and half-precision FFT. CuPy provides *experimental* support for this capability via the new (though *private*) :class:`~cupy.cuda.cufft.XtPlanNd` API. For half-precision FFT, on supported hardware it can be twice as fast as its single-precision counterpart. NumPy does not yet provide the necessary infrastructure for half-precision complex numbers (i.e., ``numpy.complex32``), though, so the steps for this feature are currently a bit more involved than common cases.
 
 .. code-block:: python
 

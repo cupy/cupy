@@ -226,6 +226,11 @@ IF CUPY_USE_CUDA_PYTHON:
         cusparseDenseToSparse_bufferSize,
         cusparseDenseToSparse_analysis,
         cusparseDenseToSparse_convert,
+        cusparseSpGEAM_createDescr,
+        cusparseSpGEAM_destroyDescr,
+        cusparseSpGEAM_bufferSize,
+        cusparseSpGEAM_nnz,
+        cusparseSpGEAM as cusparseSpGEAM_fn,
     )
 ELSE:
     cdef extern from '../../cupy_complex.h':
@@ -1039,24 +1044,26 @@ ELSE:
         # Build-time version
         int CUSPARSE_VERSION
 
-ctypedef Status (*f_type)(...) noexcept nogil  # NOQA
-
-# TODO(leofang): Since we already require CUDA 12.0+, these code can probably
-# be removed entirely.
-cdef object _libname = None
-cdef object _handle = 0
-IF 12000 <= CUPY_CUDA_VERSION:
-    # We let libname be None here to avoid loading the library twice,
-    # which could potentially be loading different versions of the library.
-    from cuda import pathfinder
-    loaded_dl = pathfinder.load_nvidia_dynamic_lib('cusparse')
-    _handle = loaded_dl._handle_uint
-ELIF 0 < CUPY_HIP_VERSION:
-    _libname = __file__
-
-cdef SoftLink _lib = SoftLink(_libname, 'cusparse', handle=_handle)
 IF not CUPY_USE_CUDA_PYTHON:
     # In the CUDA Python build these symbols come from nvmath bindings.
+    ctypedef Status (*f_type)(...) noexcept nogil  # NOQA
+
+    # TODO(leofang): Since we already require CUDA 12.0+, these code can
+    # probably be removed entirely.
+    cdef object _libname = None
+    cdef object _handle = 0
+    IF 12000 <= CUPY_CUDA_VERSION:
+        # We let libname be None here to avoid loading the library twice,
+        # which could potentially be loading different versions of the
+        # library.
+        from cuda import pathfinder
+        loaded_dl = pathfinder.load_nvidia_dynamic_lib('cusparse')
+        _handle = loaded_dl._handle_uint
+    ELIF 0 < CUPY_HIP_VERSION:
+        _libname = __file__
+
+    cdef SoftLink _lib = SoftLink(_libname, 'cusparse', handle=_handle)
+
     # cuSPARSE 11.6+ (CUDA 11.3.1+)
     cdef f_type cusparseSpSM_createDescr = <f_type>_lib.get('SpSM_createDescr')
     cdef f_type cusparseSpSM_destroyDescr = <f_type>_lib.get('SpSM_destroyDescr')  # NOQA
@@ -1075,28 +1082,27 @@ IF not CUPY_USE_CUDA_PYTHON:
     cdef f_type cusparseDenseToSparse_analysis = <f_type>_lib.get('DenseToSparse_analysis')  # NOQA
     cdef f_type cusparseDenseToSparse_convert = <f_type>_lib.get('DenseToSparse_convert')  # NOQA
 
-# cuSPARSE 12.8.1+ (CUDA 13.3+).
-# Loaded via SoftLink so older builds can still import and fall back.
+    # cuSPARSE 12.8.1+ (CUDA 13.3+).
+    # Loaded via SoftLink so older builds can still import and fall back.
+    cdef extern from *:
+        # Stub SpGEAM when absent: HIP || old cuSPARSE
+        """
+        #if (defined(CUPY_USE_HIP) \
+             || !defined(CUSPARSE_VERSION) || CUSPARSE_VERSION < 12801)
+        struct cusparseSpGEAMDescr;
+        typedef struct cusparseSpGEAMDescr* cusparseSpGEAMDescr_t;
+        typedef int cusparseSpGEAMAlg_t;
+        #endif
+        """
+        ctypedef void* SpGEAMDescr 'cusparseSpGEAMDescr_t'
+        ctypedef int SpGEAMAlg 'cusparseSpGEAMAlg_t'
 
-cdef extern from *:
-    # Stub SpGEAM when absent: HIP || CUDA-Python (no header) || old cuSPARSE
-    """
-    #if (defined(CUPY_USE_HIP) \
-         || !defined(CUSPARSE_VERSION) || CUSPARSE_VERSION < 12801)
-    struct cusparseSpGEAMDescr;
-    typedef struct cusparseSpGEAMDescr* cusparseSpGEAMDescr_t;
-    typedef int cusparseSpGEAMAlg_t;
-    #endif
-    """
-    ctypedef void* SpGEAMDescr 'cusparseSpGEAMDescr_t'
-    ctypedef int SpGEAMAlg 'cusparseSpGEAMAlg_t'
-
-cdef f_type cusparseSpGEAM_createDescr = <f_type>_lib.get('SpGEAM_createDescr')
-cdef f_type cusparseSpGEAM_destroyDescr = (
-    <f_type>_lib.get('SpGEAM_destroyDescr'))
-cdef f_type cusparseSpGEAM_bufferSize = <f_type>_lib.get('SpGEAM_bufferSize')
-cdef f_type cusparseSpGEAM_nnz = <f_type>_lib.get('SpGEAM_nnz')
-cdef f_type cusparseSpGEAM_fn = <f_type>_lib.get('SpGEAM')
+    cdef f_type cusparseSpGEAM_createDescr = <f_type>_lib.get('SpGEAM_createDescr')  # NOQA
+    cdef f_type cusparseSpGEAM_destroyDescr = (
+        <f_type>_lib.get('SpGEAM_destroyDescr'))
+    cdef f_type cusparseSpGEAM_bufferSize = <f_type>_lib.get('SpGEAM_bufferSize')  # NOQA
+    cdef f_type cusparseSpGEAM_nnz = <f_type>_lib.get('SpGEAM_nnz')
+    cdef f_type cusparseSpGEAM_fn = <f_type>_lib.get('SpGEAM')
 
 cdef dict HIP_STATUS = {
     0: b'HIPSPARSE_STATUS_SUCCESS',
@@ -1231,8 +1237,8 @@ cpdef inline check_status(int status):
 @cython.profile(False)
 cdef inline cuComplex complex_to_cuda(complex value) noexcept:
     cdef cuComplex value_cuda
-    value_cuda.x = value.real
-    value_cuda.y = value.imag
+    value_cuda.x = <float>(value.real)
+    value_cuda.y = <float>(value.imag)
     return value_cuda
 
 

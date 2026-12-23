@@ -386,13 +386,20 @@ def compile_in_memory(in_memory):
 
 
 def find_nvcc_ver():
+    nvcc_path = cupy.cuda.get_nvcc_path()
+    if nvcc_path is None:
+        return None
     nvcc_ver_pattern = r'release (\d+\.\d+)'
-    cmd = cupy.cuda.get_nvcc_path().split()
+    cmd = nvcc_path.split()
     cmd += ['--version']
 
-    output = compiler._run_cc(cmd, None, 'nvcc')
+    try:
+        output = compiler._run_cc(cmd, None, 'nvcc')
+    except compiler.NVCCException:
+        return None
     match = re.search(nvcc_ver_pattern, output)
-    assert match
+    if match is None:
+        return None
 
     # convert to driver ver format
     major, minor = match.group(1).split('.')
@@ -460,7 +467,9 @@ class TestRaw:
     _nvrtc_ver = None
 
     @pytest.fixture(autouse=True)
-    def configure(self, backend, in_memory, clean_up, jitify):
+    def configure(self, backend, in_memory, clean_up, jitify, request):
+        if backend == 'nvcc':
+            request.getfixturevalue('require_nvcc')
         if clean_up:
             if cupy.cuda.runtime.is_hip:
                 # Clearing memo triggers recompiling kernels using name
@@ -646,7 +655,7 @@ class TestRaw:
     @pytest.mark.skipif(
         cupy.cuda.runtime.is_hip,
         reason="HIP uses hsaco, not cubin")
-    def test_load_cubin(self, configure, backend):
+    def test_load_cubin(self, configure, backend, require_nvcc):
         _, _, _, cache_dir = configure
         # generate cubin in the temp dir
         file_path = self._generate_file(cache_dir, 'cubin')
@@ -660,7 +669,7 @@ class TestRaw:
     @pytest.mark.skipif(
         cupy.cuda.runtime.is_hip,
         reason="HIP uses hsaco, not ptx")
-    def test_load_ptx(self, configure, backend):
+    def test_load_ptx(self, configure, backend, require_nvcc):
         _, _, _, cache_dir = configure
         # use nvcc to generate ptx in the temp dir
         self._check_ptx_loadable('nvcc')
@@ -721,7 +730,9 @@ class TestRaw:
     @pytest.mark.skipif(
         cupy.cuda.runtime.is_hip,
         reason="ROCm/HIP does not support dynamic parallelism")
-    def test_dynamical_parallelism(self, backend, jitify):
+    @pytest.mark.thread_unsafe(reason='Changes header-cache policy')
+    def test_dynamical_parallelism(
+            self, backend, jitify, allow_full_header_cache):
         self._check_ptx_loadable('nvrtc')
         ker = cupy.RawKernel(_test_source4, 'test_kernel', options=('-dc',),
                              backend=backend, jitify=jitify)
@@ -1360,7 +1371,7 @@ class TestRawNameExpressionCache:
 @pytest.mark.parametrize("n", [10, 100, 1000])
 @pytest.mark.parametrize("block", [64, 256])
 @pytest.mark.skipif(
-    cupy.cuda.runtime.is_hip or find_nvcc_ver() >= 12020,
+    cupy.cuda.runtime.is_hip or (find_nvcc_ver() or 0) >= 12020,
     reason="fp16 header compatibility issue, see cupy#8412 (Skip on HIP)")
 @pytest.mark.skipif(
     9000 > cupy.cuda.runtime.runtimeGetVersion(),
@@ -1368,6 +1379,7 @@ class TestRawNameExpressionCache:
 @pytest.mark.skipif(
     60 > int(cupy.cuda.device.get_compute_capability()),
     reason="Requires compute capability 6.0 or later")
+@pytest.mark.usefixtures("require_nvcc")
 class TestRawGridSync:
 
     @pytest.mark.thread_unsafe(reason="mutates global cache directory")
@@ -1435,6 +1447,7 @@ assert ker.enable_cooperative_groups
 @pytest.mark.skipif(
     cupy.cuda.runtime.is_hip,
     reason="HIP does not support enable_cooperative_groups")
+@pytest.mark.usefixtures("require_nvcc")
 class TestRawPicklable:
     @pytest.fixture(autouse=True)
     def configure(self, compile, raw):
@@ -1604,7 +1617,8 @@ class TestRawJitify:
         # if Jitify could redirect its output, we would be able to check
         # the error log here as well (NVIDIA/jitify#79)
 
-    def test_jitify5(self, configure, jitify):
+    @pytest.mark.thread_unsafe(reason='Changes strict header-cache checking')
+    def test_jitify5(self, configure, jitify, allow_full_header_cache):
         temp_dir = configure
         # If including a header that does not exist, Jitify would attempt to
         # comment it out and proceed. If this header is actually unused, then
