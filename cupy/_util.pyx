@@ -13,9 +13,13 @@ from cupy_backends.cuda.api cimport runtime
 
 
 cython_build_ver = CUPY_CYTHON_VERSION
-# Empty when not built with CUDA Python.
+numpy_build_ver = CUPY_NUMPY_VERSION
+# Empty / 0 when the corresponding feature was not built.
 cuda_bindings_build_ver = CUPY_CUDA_BINDINGS_VERSION or None
 nvmath_build_ver = CUPY_NVMATH_VERSION or None
+nccl_build_ver = CUPY_NCCL_BUILD_VERSION or None
+cutensor_build_ver = CUPY_CUTENSOR_BUILD_VERSION or None
+cusparselt_build_ver = CUPY_CUSPARSELT_BUILD_VERSION or None
 
 
 ENABLE_SLICE_COPY = bool(

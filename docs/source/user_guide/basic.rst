@@ -13,7 +13,7 @@ In this section, you will learn about the following things:
 Basics of cupy.ndarray
 ----------------------
 
-CuPy is a GPU array backend that implements a subset of NumPy interface.
+CuPy is a GPU array backend that implements a subset of the NumPy interface.
 In the following code, ``cp`` is an abbreviation of ``cupy``, following the standard convention of abbreviating ``numpy`` as ``np``:
 
 .. doctest::
@@ -32,7 +32,7 @@ As one can see, CuPy's syntax here is identical to that of NumPy.
 The main difference between :class:`cupy.ndarray` and :class:`numpy.ndarray` is that
 the CuPy arrays are allocated on the *current device*, which we will talk about later.
 
-Most of the array manipulations are also done in the way similar to NumPy.
+Most array operations work similarly in CuPy and NumPy.
 Take the Euclidean norm (a.k.a L2 norm), for example.
 NumPy has :func:`numpy.linalg.norm` function that calculates it on CPU.
 
@@ -59,7 +59,7 @@ Current Device
 
 CuPy has a concept of a *current device*, which is the default GPU device on which
 the allocation, manipulation, calculation, etc., of arrays take place.
-Suppose ID of the current device is 0.
+Suppose the ID of the current device is 0.
 In such a case, the following code would create an array ``x_on_gpu0`` on GPU 0.
 
 .. doctest::
@@ -138,17 +138,17 @@ transfer the array between devices with this function.
 .. doctest::
 
    >>> with cp.cuda.Device(0):
-   ...     x_gpu_0 = cp.ndarray([1, 2, 3])  # create an array in GPU 0
+   ...     x_gpu_0 = cp.array([1, 2, 3])  # create an array in GPU 0
    >>> with cp.cuda.Device(1):
    ...     x_gpu_1 = cp.asarray(x_gpu_0)  # move the array to GPU 1
 
 .. note::
 
    :func:`cupy.asarray` does not copy the input array if possible.
-   So, if you put an array of the current device, it returns the input object itself.
+   If ``arr`` is a CuPy array on the current device, ``cupy.asarray(arr)`` returns ``arr`` itself.
 
-   If we do copy the array in this situation, you can use :func:`cupy.array` with `copy=True`.
-   Actually :func:`cupy.asarray` is equivalent to `cupy.array(arr, dtype, copy=False)`.
+   To explicitly copy the array, use :func:`cupy.array` with ``copy=True``.
+   By default, ``cupy.asarray(arr, dtype)`` is equivalent to ``cupy.array(arr, dtype, copy=None)``.
 
 Move array from a device to the host
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -181,7 +181,7 @@ CuPy's compatibility with NumPy makes it possible to write CPU/GPU agnostic code
 For this purpose, CuPy implements the :func:`cupy.get_array_module` function that
 returns a reference to :mod:`cupy` if any of its arguments resides on a GPU
 and :mod:`numpy` otherwise.
-Here is an example of a CPU/GPU agnostic function that computes ``log1p``:
+Here is an example of a CPU/GPU agnostic function that computes ``softplus``:
 
 .. doctest::
 
@@ -193,7 +193,7 @@ Here is an example of a CPU/GPU agnostic function that computes ``log1p``:
 
 When you need to manipulate CPU and GPU arrays, an explicit data
 transfer may be required to move them to the same location -- either CPU or GPU.
-For this purpose, CuPy implements two sister methods called :func:`cupy.asnumpy`  and
+For this purpose, CuPy implements two sister methods called :func:`cupy.asnumpy` and
 :func:`cupy.asarray`. Here is an example that demonstrates the use of both methods:
 
 .. doctest::

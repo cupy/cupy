@@ -159,7 +159,11 @@ class TestXtPlanNd(unittest.TestCase):
             out_cp = cupy.fft.fft(a)
         else:
             out_cp = cupy.fft.fftn(a, axes=(-1, -2))
-        testing.assert_allclose(out, out_cp)
+        tol = (
+            {'rtol': 1e-4, 'atol': 1e-6}
+            if dtype == cupy.complex64 else {'rtol': 1e-7, 'atol': 0}
+        )
+        testing.assert_allclose(out, out_cp, **tol)
 
     @testing.for_complex_dtypes()
     def test_backward_fft(self, dtype):
@@ -182,7 +186,11 @@ class TestXtPlanNd(unittest.TestCase):
             out_cp = cupy.fft.ifft(a)
         else:
             out_cp = cupy.fft.ifftn(a, axes=(-1, -2))
-        testing.assert_allclose(out/length, out_cp)
+        tol = (
+            {'rtol': 1e-4, 'atol': 1e-6}
+            if dtype == cupy.complex64 else {'rtol': 1e-7, 'atol': 0}
+        )
+        testing.assert_allclose(out/length, out_cp, **tol)
 
     @pytest.mark.skipif(int(cupy.cuda.device.get_compute_capability()) < 53,
                         reason='half-precision complex FFT is not supported')

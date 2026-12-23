@@ -19,4 +19,7 @@ RUN curl -fsSLo /tmp/pip-26.2.2-py3-none-any.whl https://files.pythonhosted.org/
     rm /tmp/pip-26.2.2-py3-none-any.whl && \
     python3 -m pip install --no-cache-dir --break-system-packages --disable-pip-version-check --upgrade pip
 
-RUN pip3 install --no-cache-dir --break-system-packages -f https://pip.cupy.dev/pre/ "cupy-cuda13x[all]==14.0.0rc1"
+# docker.yml sets this to the release being published; the latest release
+# is installed when it is unset.
+ARG CUPY_VERSION
+RUN pip3 install --no-cache-dir --break-system-packages -f https://pip.cupy.dev/pre/ "cupy-cuda13x[all]${CUPY_VERSION:+==${CUPY_VERSION}}"

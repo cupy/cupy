@@ -6,12 +6,25 @@ set -euo pipefail
 
 if [[ ${#} -ne 1 ]]; then
   echo "Error: This script requires exactly 1 argument (the build mode). You provided ${#}"
-  echo "Usage: ${0} build_mode[build]"
+  echo "Usage: ${0} build_mode[build or test]"
   exit 1
 fi
 
 PYTHON_VERSION_FORMATTED=$(echo "${PY_VER}" | tr -d '.')
 
+if [[ "${HOST_PLATFORM}" == linux* ]]; then
+  REPO_DIR=$(pwd)
+  TOOLS_PATH="${REPO_DIR}/ci/tools"
+elif [[ "${HOST_PLATFORM}" == win* ]]; then
+  PWD=$(pwd)
+  REPO_DIR=$(cygpath -w "${PWD}")
+  TOOLS_PATH=$(cygpath -w "${PWD}/ci/tools")
+else
+  echo "Error: unsupported HOST_PLATFORM=${HOST_PLATFORM}" >&2
+  exit 1
+fi
+
+echo "${TOOLS_PATH}" >> "$GITHUB_PATH"
 {
   echo "PYTHON_VERSION_FORMATTED=${PYTHON_VERSION_FORMATTED}"
   echo "CUPY_NUM_BUILD_JOBS=$(getconf _NPROCESSORS_ONLN || echo 4)"
@@ -31,17 +44,24 @@ if [[ "${1}" == "build" ]]; then
     exit 1
   fi
   echo "CIBW_BUILD=cp${PYTHON_VERSION_FORMATTED}-${CIBW_PLATFORM_TAG}" >> "$GITHUB_ENV"
-  BUILD_CUDA_MAJOR="$(cut -d '.' -f 1 <<< ${CUDA_VER})"
+  BUILD_CUDA_MAJOR="$(cut -d '.' -f 1 <<< "${CUDA_VER}")"
   echo "BUILD_CUDA_MAJOR=${BUILD_CUDA_MAJOR}" >> "$GITHUB_ENV"
-  # Enforce an explicit cache dir so that we can reuse this path later.
-  # On Windows, convert Git Bash's POSIX form to a native Windows path.
-  SCCACHE_DIR_PATH="${HOME}/.cache/sccache"
-  if [[ "${HOST_PLATFORM}" == win-* ]]; then
-    SCCACHE_DIR_PATH="$(cygpath -w "${SCCACHE_DIR_PATH}")"
+elif [[ "${1}" == "test" ]]; then
+  TEST_CUDA_MAJOR="$(cut -d '.' -f 1 <<< "${CUDA_VER}")"
+  TEST_CUDA_MINOR="$(cut -d '.' -f 2 <<< "${CUDA_VER}")"
+  ARTIFACT_SUFFIX="${ARTIFACT_SUFFIX:-${SHA}}"
+  CUPY_WHEEL_ARTIFACT_NAME="cupy-cuda${TEST_CUDA_MAJOR}x-py${PY_VER}-${HOST_PLATFORM}-${ARTIFACT_SUFFIX}"
+  CUPY_WHEEL_ARTIFACTS_DIR="${REPO_DIR}/dist"
+  if [[ "${HOST_PLATFORM}" == win* ]]; then
+    CUPY_WHEEL_ARTIFACTS_DIR="$(cygpath -m "${CUPY_WHEEL_ARTIFACTS_DIR}")"
   fi
-  echo "SCCACHE_DIR=${SCCACHE_DIR_PATH}" >> "$GITHUB_ENV"
-  echo "SCCACHE_CACHE_SIZE=1G" >> "$GITHUB_ENV"
+  {
+    echo "TEST_CUDA_MAJOR=${TEST_CUDA_MAJOR}"
+    echo "TEST_CUDA_MINOR=${TEST_CUDA_MINOR}"
+    echo "CUPY_WHEEL_ARTIFACT_NAME=${CUPY_WHEEL_ARTIFACT_NAME}"
+    echo "CUPY_WHEEL_ARTIFACTS_DIR=${CUPY_WHEEL_ARTIFACTS_DIR}"
+  } >> "$GITHUB_ENV"
 else
-  echo "Error: unknown build mode '${1}' (expected: build)" >&2
+  echo "Error: unknown build mode '${1}' (expected: build or test)" >&2
   exit 1
 fi

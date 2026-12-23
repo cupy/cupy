@@ -6,12 +6,46 @@ import math
 import numpy as np
 
 import cupy
+from cupy._core import _accelerator
+from cupy.cuda import driver
+from cupy.cuda import stream
 from cupy.fft import config
 from cupy.fft._cache import get_plan_cache
 
 
 _reduce = functools.reduce
 _prod = cupy._core.internal.prod
+_is_cuda_python_build = driver._is_cuda_python()
+_try_use_nvmath = None
+
+
+def _use_nvmath():
+    return (_is_cuda_python_build and _accelerator.ACCELERATOR_NVMATH
+            in _accelerator.get_routine_accelerators())
+
+
+# Public FFT functions dispatch here rather than from _fft/_fftn, since
+# nvmath's chunked execution finishes rejected chunks through _fft.
+# TODO: add plan and overwrite_x and call this from cupyx.scipy.fft to run
+# cupyx.scipy.fft and scipy.fft on nvmath; cupyx calls _fft/_fftn directly
+# and so stays native for now (cupy/cupy#9237).
+def _maybe_nvmath(a, s, axes, norm, fft_type, fft_direction):
+    """Execute with nvmath-python, or return None to use the native path.
+
+    ``s`` and ``axes`` follow :func:`numpy.fft.fftn`; 1-D callers pass
+    ``(n,)`` and ``(axis,)``.
+    """
+    global _try_use_nvmath
+    if not _use_nvmath():
+        return None
+    if _try_use_nvmath is None:
+        # Import lazily on the first eligible call so importing cupy (or
+        # running without nvmath in CUPY_ACCELERATORS) avoids importing
+        # nvmath.
+        from cupy.fft._fft_nvmath import _try_use_nvmath as impl
+        _try_use_nvmath = impl
+    return _try_use_nvmath(
+        a, s, axes, norm, fft_type=fft_type, fft_direction=fft_direction)
 
 
 @cupy._util.memoize()
@@ -150,7 +184,6 @@ def _exec_fft(a, direction, value_type, norm, axis, overwrite_x,
 
     if plan is None:
         devices = config.devices
-        # TODO(leofang): do we need to add the current stream to keys?
         keys = (out_size, fft_type, batch, devices)
         mgr = config.get_current_callback_manager()
         if mgr is not None:
@@ -162,14 +195,18 @@ def _exec_fft(a, direction, value_type, norm, axis, overwrite_x,
             keys += (mgr.cb_load, mgr.cb_store,
                      0 if load_data is None else load_data.ptr,
                      0 if store_data is None else store_data.ptr)
+        # Give each stream its own plan (cupy/cupy#8079). The stream matches
+        # by its ptr, and keeping it in the key stops a new stream from
+        # reusing its address while the plan is cached.
+        cache_key = keys + (stream.get_current_stream(),)
         cache = get_plan_cache()
-        cached_plan = cache.get(keys)
+        cached_plan = cache.get(cache_key)
         if cached_plan is not None:
             plan = cached_plan
         elif mgr is None:
             plan = cufft.Plan1d._create(
                 out_size, fft_type, batch, devices=devices)
-            cache[keys] = plan
+            cache[cache_key] = plan
         else:  # has callback
             # TODO(leofang): support multi-GPU callback (devices is ignored)
             if devices:
@@ -181,7 +218,7 @@ def _exec_fft(a, direction, value_type, norm, axis, overwrite_x,
             else:  # identity = "jit"
                 plan = mgr.set_callbacks(fft_type)
                 plan = mgr.create_plan(plan, ('Plan1d', keys[:-5]))
-            cache[keys] = plan
+            cache[cache_key] = plan
     else:
         # check plan validity
         if not isinstance(plan, cufft.Plan1d):
@@ -474,7 +511,6 @@ def _get_cufft_plan_nd(
         shape, fft_type, axes=axes, order=order, out_size=out_size)
 
     # The cache identifies the backend plan plus any state bound to its handle.
-    # Without callbacks, the backend constructor arguments are the full key.
     cache_key = plan_args
     mgr = config.get_current_callback_manager()
     if mgr is not None:
@@ -486,6 +522,10 @@ def _get_cufft_plan_nd(
         cache_key += (mgr.cb_load, mgr.cb_store,
                       0 if load_data is None else load_data.ptr,
                       0 if store_data is None else store_data.ptr)
+    # Give each stream its own plan (cupy/cupy#8079). The stream matches by
+    # its ptr, and keeping it in the key stops a new stream from reusing
+    # its address while the plan is cached.
+    cache_key += (stream.get_current_stream(),)
     cache = get_plan_cache()
     cached_plan = cache.get(cache_key)
     if cached_plan is not None:
@@ -709,6 +749,9 @@ def fft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.fft`
     """
+    out = _maybe_nvmath(a, (n,), (axis,), norm, 'C2C', 'forward')
+    if out is not None:
+        return out
     cufft = cupy.cuda.cufft  # lazy import
     return _fft(a, (n,), (axis,), norm, cufft.CUFFT_FORWARD)
 
@@ -733,6 +776,9 @@ def ifft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.ifft`
     """
+    out = _maybe_nvmath(a, (n,), (axis,), norm, 'C2C', 'inverse')
+    if out is not None:
+        return out
     cufft = cupy.cuda.cufft  # lazy import
     return _fft(a, (n,), (axis,), norm, cufft.CUFFT_INVERSE)
 
@@ -757,6 +803,9 @@ def fft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.fft2`
     """
+    out = _maybe_nvmath(a, s, axes, norm, 'C2C', 'forward')
+    if out is not None:
+        return out
     cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes)
@@ -783,6 +832,9 @@ def ifft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.ifft2`
     """
+    out = _maybe_nvmath(a, s, axes, norm, 'C2C', 'inverse')
+    if out is not None:
+        return out
     cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes)
@@ -809,6 +861,9 @@ def fftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.fftn`
     """
+    out = _maybe_nvmath(a, s, axes, norm, 'C2C', 'forward')
+    if out is not None:
+        return out
     cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes)
@@ -835,6 +890,9 @@ def ifftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.ifftn`
     """
+    out = _maybe_nvmath(a, s, axes, norm, 'C2C', 'inverse')
+    if out is not None:
+        return out
     cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes)
@@ -862,6 +920,9 @@ def rfft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.rfft`
     """
+    out = _maybe_nvmath(a, (n,), (axis,), norm, 'R2C', 'forward')
+    if out is not None:
+        return out
     cufft = cupy.cuda.cufft  # lazy import
 
     return _fft(a, (n,), (axis,), norm, cufft.CUFFT_FORWARD, 'R2C')
@@ -890,10 +951,11 @@ def irfft(a, n=None, axis=-1, norm=None):
 
     .. seealso:: :func:`numpy.fft.irfft`
     """
-    cufft = cupy.cuda.cufft  # lazy import
-
-    caster = _compat_caster(a, (axis,))
-    return caster(_fft(a, (n,), (axis,), norm, cufft.CUFFT_INVERSE, 'C2R'))
+    out = _maybe_nvmath(a, (n,), (axis,), norm, 'C2R', 'inverse')
+    if out is None:
+        cufft = cupy.cuda.cufft  # lazy import
+        out = _fft(a, (n,), (axis,), norm, cufft.CUFFT_INVERSE, 'C2R')
+    return _compat_caster(a, (axis,))(out)
 
 
 def rfft2(a, s=None, axes=(-2, -1), norm=None):
@@ -917,6 +979,9 @@ def rfft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.rfft2`
     """
+    out = _maybe_nvmath(a, s, axes, norm, 'R2C', 'forward')
+    if out is not None:
+        return out
     cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes, value_type='R2C')
@@ -946,11 +1011,12 @@ def irfft2(a, s=None, axes=(-2, -1), norm=None):
 
     .. seealso:: :func:`numpy.fft.irfft2`
     """
-    cufft = cupy.cuda.cufft  # lazy import
-
-    caster = _compat_caster(a, axes)
-    func = _default_fft_func(a, s, axes, value_type='C2R')
-    return caster(func(a, s, axes, norm, cufft.CUFFT_INVERSE, 'C2R'))
+    out = _maybe_nvmath(a, s, axes, norm, 'C2R', 'inverse')
+    if out is None:
+        cufft = cupy.cuda.cufft  # lazy import
+        func = _default_fft_func(a, s, axes, value_type='C2R')
+        out = func(a, s, axes, norm, cufft.CUFFT_INVERSE, 'C2R')
+    return _compat_caster(a, axes)(out)
 
 
 def rfftn(a, s=None, axes=None, norm=None):
@@ -974,6 +1040,9 @@ def rfftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.rfftn`
     """
+    out = _maybe_nvmath(a, s, axes, norm, 'R2C', 'forward')
+    if out is not None:
+        return out
     cufft = cupy.cuda.cufft  # lazy import
 
     func = _default_fft_func(a, s, axes, value_type='R2C')
@@ -1012,11 +1081,12 @@ def irfftn(a, s=None, axes=None, norm=None):
 
     .. seealso:: :func:`numpy.fft.irfftn`
     """
-    cufft = cupy.cuda.cufft  # lazy import
-
-    caster = _compat_caster(a, axes)
-    func = _default_fft_func(a, s, axes, value_type='C2R')
-    return caster(func(a, s, axes, norm, cufft.CUFFT_INVERSE, 'C2R'))
+    out = _maybe_nvmath(a, s, axes, norm, 'C2R', 'inverse')
+    if out is None:
+        cufft = cupy.cuda.cufft  # lazy import
+        func = _default_fft_func(a, s, axes, value_type='C2R')
+        out = func(a, s, axes, norm, cufft.CUFFT_INVERSE, 'C2R')
+    return _compat_caster(a, axes)(out)
 
 
 def _swap_direction(norm):

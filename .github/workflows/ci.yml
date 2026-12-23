@@ -30,13 +30,16 @@ on:
   push:
     branches:
       - main
+      - develop
+      - "pull-request/[0-9]+"
       - "v*"
       - "hotfix-*"
-    # Tag push produces the release-version RTD docs; the full build
-    # matrix also runs (guard falls through to mode=test) so release
-    # artifacts are re-verified at the tagged SHA.
+    # Tag push produces the release-version RTD docs only (guard maps it
+    # to mode=doc-only); publish.yml takes the release artifacts from the
+    # branch-push run of the tagged commit.
     tags:
       - "v*"
+  workflow_dispatch: {}
 
 concurrency:
   # Only the ci:triggered build shares ci-build-<PR> (with ci-trigger.yml's
@@ -52,10 +55,10 @@ concurrency:
   # successful ci.yml push run, so cancelled intermediates are naturally
   # skipped there too.
   group: >-
-    ${{ github.event_name == 'push' && format('ci-push-{0}', github.ref)
+    ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && format('ci-push-{0}', github.ref)
         || github.event.label.name == 'ci:triggered' && format('ci-build-{0}', github.event.pull_request.number)
         || format('ci-noop-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'push' || github.event.label.name == 'ci:triggered' }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci:triggered' }}
 
 # Least privilege: read-only by default; jobs that need more grant it
 # per-job below. All dispatcher writes happen in flexci.yml -- ci.yml
@@ -73,7 +76,12 @@ jobs:
   guard:
     name: Guard (build decision)
     runs-on: ubuntu-latest
-    if: github.repository_owner == 'cupy'
+    if: >-
+      (github.repository_owner == 'cupy' && !startsWith(github.ref_name, 'pull-request/')) ||
+      (github.repository_owner == 'NVIDIA-dev' &&
+       (github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' &&
+         (startsWith(github.ref_name, 'pull-request/') || github.ref_name == 'develop'))))
     permissions:
       actions: read        # ci-guard.sh reads the vouched artifact
       contents: read       # actions/checkout (sparse ci/)
@@ -273,6 +281,69 @@ jobs:
       ref: ${{ needs.guard.outputs.ref }}
       artifact-suffix: ${{ needs.guard.outputs.artifact_suffix }}
 
+  test-linux-64:
+    needs:
+      - guard
+      - build-linux-64
+    if: github.repository_owner == 'NVIDIA-dev' && needs.guard.outputs.mode == 'test'
+    permissions:
+      contents: read
+    name: Test linux-64
+    uses: ./.github/workflows/test-wheel-linux.yml
+    with:
+      build-type: pull-request
+      host-platform: linux-64
+      ref: ${{ needs.guard.outputs.ref }}
+      artifact-suffix: ${{ needs.guard.outputs.artifact_suffix }}
+
+  test-linux-aarch64:
+    needs:
+      - guard
+      - build-linux-aarch64
+    if: github.repository_owner == 'NVIDIA-dev' && needs.guard.outputs.mode == 'test'
+    permissions:
+      contents: read
+    name: Test linux-aarch64
+    uses: ./.github/workflows/test-wheel-linux.yml
+    with:
+      build-type: pull-request
+      host-platform: linux-aarch64
+      ref: ${{ needs.guard.outputs.ref }}
+      artifact-suffix: ${{ needs.guard.outputs.artifact_suffix }}
+
+  test-win-64:
+    needs:
+      - guard
+      - build-windows
+    if: github.repository_owner == 'NVIDIA-dev' && needs.guard.outputs.mode == 'test'
+    permissions:
+      contents: read
+    name: Test win-64
+    uses: ./.github/workflows/test-wheel-windows.yml
+    with:
+      build-type: pull-request
+      host-platform: win-64
+      ref: ${{ needs.guard.outputs.ref }}
+      artifact-suffix: ${{ needs.guard.outputs.artifact_suffix }}
+
+  test-win-arm64:
+    needs:
+      - guard
+      - build-win-arm64
+    if: |
+      github.repository_owner == 'NVIDIA-dev' &&
+      needs.guard.outputs.mode == 'test' &&
+      startsWith(fromJSON(needs.guard.outputs.cuda_versions)[0], '13.')
+    permissions:
+      contents: read
+    name: Test win-arm64
+    uses: ./.github/workflows/test-wheel-windows.yml
+    with:
+      build-type: pull-request
+      host-platform: win-arm64
+      ref: ${{ needs.guard.outputs.ref }}
+      artifact-suffix: ${{ needs.guard.outputs.artifact_suffix }}
+
   # Dispatch marker + payload for flexci.yml. Uploaded whenever this ci.yml
   # run should end in a flexci.yml dispatch call: mode=skip on PR (post
   # Skipped statuses via the dispatcher), or mode=test with all builds
@@ -296,7 +367,7 @@ jobs:
       - build-windows
       - build-win-arm64
     if: |
-      always() && (
+      always() && github.repository_owner == 'cupy' && (
         (github.event_name == 'pull_request' && needs.guard.outputs.mode == 'skip') ||
         (needs.guard.outputs.mode == 'doc-only' &&
          needs.build-linux-64.result == 'success') ||
@@ -370,7 +441,7 @@ jobs:
       ${{ needs.guard.outputs.mode == 'no-op'
           && 'CI no-op'
           || 'Check job status' }}
-    if: always()
+    if: always() && (github.repository_owner == 'cupy' || needs.guard.result != 'skipped')
     runs-on: ubuntu-latest
     needs:
       - guard
@@ -378,6 +449,10 @@ jobs:
       - build-linux-aarch64
       - build-windows
       - build-win-arm64
+      - test-linux-64
+      - test-linux-aarch64
+      - test-win-64
+      - test-win-arm64
       - build-sentinel
     steps:
       - name: Exit
@@ -406,7 +481,23 @@ jobs:
             else
               check_result "build-win-arm64" "skipped" "${{ needs.build-win-arm64.result }}"
             fi
-            check_result "build-sentinel"      "success" "${{ needs.build-sentinel.result }}"
+            if [[ "${{ github.repository_owner }}" == "NVIDIA-dev" ]]; then
+              check_result "test-linux-64"      "success" "${{ needs.test-linux-64.result }}"
+              check_result "test-linux-aarch64" "success" "${{ needs.test-linux-aarch64.result }}"
+              check_result "test-win-64"        "success" "${{ needs.test-win-64.result }}"
+              if [[ "${{ fromJSON(needs.guard.outputs.cuda_versions)[0] }}" == 13.* ]]; then
+                check_result "test-win-arm64"   "success" "${{ needs.test-win-arm64.result }}"
+              else
+                check_result "test-win-arm64"   "skipped" "${{ needs.test-win-arm64.result }}"
+              fi
+              check_result "build-sentinel"     "skipped" "${{ needs.build-sentinel.result }}"
+            else
+              check_result "test-linux-64"      "skipped" "${{ needs.test-linux-64.result }}"
+              check_result "test-linux-aarch64" "skipped" "${{ needs.test-linux-aarch64.result }}"
+              check_result "test-win-64"        "skipped" "${{ needs.test-win-64.result }}"
+              check_result "test-win-arm64"     "skipped" "${{ needs.test-win-arm64.result }}"
+              check_result "build-sentinel"     "success" "${{ needs.build-sentinel.result }}"
+            fi
             ;;
           doc-only)
             # Only the single build-linux-64 cell (collapsed matrix) runs
@@ -415,6 +506,10 @@ jobs:
             check_result "build-linux-aarch64" "skipped" "${{ needs.build-linux-aarch64.result }}"
             check_result "build-windows"       "skipped" "${{ needs.build-windows.result }}"
             check_result "build-win-arm64"     "skipped" "${{ needs.build-win-arm64.result }}"
+            check_result "test-linux-64"       "skipped" "${{ needs.test-linux-64.result }}"
+            check_result "test-linux-aarch64"  "skipped" "${{ needs.test-linux-aarch64.result }}"
+            check_result "test-win-64"         "skipped" "${{ needs.test-win-64.result }}"
+            check_result "test-win-arm64"      "skipped" "${{ needs.test-win-arm64.result }}"
             check_result "build-sentinel"      "success" "${{ needs.build-sentinel.result }}"
             ;;
           skip)
@@ -422,6 +517,10 @@ jobs:
             check_result "build-linux-aarch64" "skipped" "${{ needs.build-linux-aarch64.result }}"
             check_result "build-windows"       "skipped" "${{ needs.build-windows.result }}"
             check_result "build-win-arm64"     "skipped" "${{ needs.build-win-arm64.result }}"
+            check_result "test-linux-64"       "skipped" "${{ needs.test-linux-64.result }}"
+            check_result "test-linux-aarch64"  "skipped" "${{ needs.test-linux-aarch64.result }}"
+            check_result "test-win-64"         "skipped" "${{ needs.test-win-64.result }}"
+            check_result "test-win-arm64"      "skipped" "${{ needs.test-win-arm64.result }}"
             check_result "build-sentinel"      "success" "${{ needs.build-sentinel.result }}"
             ;;
           no-op)

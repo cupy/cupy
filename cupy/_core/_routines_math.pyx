@@ -26,7 +26,7 @@ from cupy.cuda cimport memory
 from cupy.cuda import cub
 
 try:
-    from cupy_backends.cuda.libs import cutensor as cuda_cutensor
+    from cupy_backends.cuda.libs import _cutensor as cuda_cutensor
 except ImportError:
     cuda_cutensor = None
 

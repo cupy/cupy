@@ -166,6 +166,7 @@ def get_unique_id():
     with nogil:
         status = ncclGetUniqueId(&uniqueId)
     check_status(status)
+    # An explicit slice bound preserves embedded NUL bytes.
     return uniqueId.internal[:NCCL_UNIQUE_ID_BYTES]
 
 

@@ -152,8 +152,17 @@ class custom_build_ext(setuptools.command.build_ext.build_ext):
                 cuda.bindings.__version__)
             compile_time_env['CUPY_NVMATH_VERSION'] = nvmath.__version__
 
+        import numpy
+
         compile_time_env['CUPY_CUFFT_STATIC'] = False
         compile_time_env['CUPY_CYTHON_VERSION'] = Cython.__version__
+        compile_time_env['CUPY_NUMPY_VERSION'] = numpy.version.full_version
+        compile_time_env['CUPY_NCCL_BUILD_VERSION'] = (
+            build._nccl_version or 0)
+        compile_time_env['CUPY_CUTENSOR_BUILD_VERSION'] = (
+            build._cutensor_version or 0)
+        compile_time_env['CUPY_CUSPARSELT_BUILD_VERSION'] = (
+            build._cusparselt_version or 0)
         if ctx.use_hip:  # on ROCm/HIP
             compile_time_env['CUPY_CUDA_VERSION'] = 0
             compile_time_env['CUPY_HIP_VERSION'] = build.get_hip_version()

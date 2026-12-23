@@ -808,7 +808,7 @@ betainc = _core.create_ufunc(
     ("fff->f", "ddd->d"),
     "out0 = out0_type(incbet(in0, in1, in2));",
     preamble=incbet_preamble,
-    doc="""Incomplete beta function.
+    doc="""Regularized incomplete beta function.
 
     Parameters
     ----------
@@ -822,7 +822,7 @@ betainc = _core.create_ufunc(
     Returns
     -------
     scalar or ndarray
-        Value of the incomplete beta function
+        Value of the regularized incomplete beta function
 
     See Also
     --------
@@ -1085,7 +1085,7 @@ betaincinv = _core.create_ufunc(
     ("fff->f", "ddd->d"),
     "out0 = out0_type(incbi(in0, in1, in2));",
     preamble=incbi_preamble,
-    doc="""Inverse of the incomplete beta function.
+    doc="""Inverse of the regularized incomplete beta function.
 
     Parameters
     ----------
@@ -1099,7 +1099,7 @@ betaincinv = _core.create_ufunc(
     Returns
     -------
     scalar or ndarray
-        Value of the inverse of the incomplete beta function
+        Value of the inverse of the regularized incomplete beta function
 
     See Also
     --------

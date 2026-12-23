@@ -306,8 +306,9 @@ cpdef getDeviceProperties(int device):
         properties['directManagedMemAccessFromHost'] = (
             props.directManagedMemAccessFromHost)
     if CUPY_USE_CUDA_PYTHON or CUPY_CUDA_VERSION >=10000:
-        properties['uuid'] = props.uuid.bytes
-        properties['luid'] = props.luid
+        # An explicit slice bound preserves embedded NUL bytes.
+        properties['uuid'] = props.uuid.bytes[:sizeof(props.uuid.bytes)]
+        properties['luid'] = props.luid[:sizeof(props.luid)]
         properties['luidDeviceNodeMask'] = props.luidDeviceNodeMask
     if CUPY_USE_CUDA_PYTHON or CUPY_CUDA_VERSION >= 11000:
         properties['persistingL2CacheMaxSize'] = props.persistingL2CacheMaxSize
@@ -469,26 +470,15 @@ cpdef ipcGetEventHandle(intptr_t event):
     cdef IpcEventHandle handle
     status = cudaIpcGetEventHandle(&handle, <driver.Event>event)
     check_status(status)
-    # We need to do this due to a bug in Cython that
-    # cuts out the 0 bytes in an array of chars when
-    # constructing the python object
-    # resulting in different sizes assignment errors
-    # when recreating the struct from the python
-    # array of bytes
-    reserved = [<unsigned char>handle.reserved[i] for i in range(64)]
-    return bytes(reserved)
+    # An explicit slice bound preserves embedded NUL bytes.
+    return handle.reserved[:sizeof(handle.reserved)]
 
 cpdef ipcGetMemHandle(intptr_t devPtr):
     cdef IpcMemHandle handle
     status = cudaIpcGetMemHandle(&handle, <void*>devPtr)
     check_status(status)
-    # We need to do this due to a bug in Cython that
-    # when converting an array of chars in C to a python object
-    # it discards the data after the first 0 value
-    # resulting in a loss of data, as this is not a string
-    # but a buffer of bytes
-    reserved = [<unsigned char>handle.reserved[i] for i in range(64)]
-    return bytes(reserved)
+    # An explicit slice bound preserves embedded NUL bytes.
+    return handle.reserved[:sizeof(handle.reserved)]
 
 cpdef ipcOpenEventHandle(bytes handle):
     cdef driver.Event event

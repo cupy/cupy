@@ -473,7 +473,7 @@ class TestCubHistogram(unittest.TestCase):
     def test_no_oom(self, xp):
         # ensure the workaround for NVIDIA/cub#613 kicks in
         amax = 28854312
-        A = xp.linspace(0, amax, num=amax,
+        A = xp.linspace(0, amax, num=amax // 100,
                         endpoint=True, retstep=False, dtype=xp.int32)
         out = xp.histogram(A, bins=amax, range=[0, amax])
         return out

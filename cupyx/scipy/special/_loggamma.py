@@ -217,7 +217,7 @@ loggamma = _core.create_ufunc(
     Parameters
     ----------
     z : cupy.ndarray
-        Values in the complex plain at which to compute loggamma
+        Values in the complex plane at which to compute loggamma
     out : cupy.ndarray, optional
         Output array for computed values of loggamma
 

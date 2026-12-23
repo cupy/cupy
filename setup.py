@@ -31,6 +31,7 @@ cupy_package_data = [
     'cupy/cuda/cupy_thrust.cu',
     'cupy/cuda/cupy_cub.cu',
     'cupy/cuda/cupy_cufftXt.cu',  # for cuFFT callback
+    'cupy/fft/_nvmath_scaling.cu',  # for nvmath normalization callbacks
     'cupy/cuda/cupy_cufftXt.h',  # for cuFFT callback
     'cupy/cuda/cupy_cufft.h',  # for cuFFT callback
     'cupy/cuda/cufft.pxd',  # for cuFFT callback
@@ -92,6 +93,7 @@ optional_dependencies = {
         "pytest>=7.2",
         "hypothesis>=6.37.2,<6.55.0",
         "mpmath",
+        "setuptools>=77",
     ],
 }
 setup_requires = []

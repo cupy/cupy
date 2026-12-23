@@ -116,9 +116,9 @@ class TestGetCudaPythonVersions:
 
     def test_local_version_dropped(self, monkeypatch):
         self._install(monkeypatch, f'{self.bindings_floor_12}+g1234abc',
-                      nvmath_version='1.1.0.dev3+gabcdef0')
+                      nvmath_version='1.2.0.dev3+gabcdef0')
         assert build.get_cuda_python_versions(12, self.floors) == (
-            '1.1.0.dev3', self.bindings_floor_12)
+            '1.2.0.dev3', self.bindings_floor_12)
 
     @pytest.mark.parametrize('cuda_bindings_version', ['12.0.0', '13.4.4'])
     def test_cuda_bindings_unsupported(
@@ -128,7 +128,7 @@ class TestGetCudaPythonVersions:
                 f'cuda-bindings>={self.bindings_floor_12}')):
             build.get_cuda_python_versions(12, self.floors)
 
-    @pytest.mark.parametrize('nvmath_version', ['0.9.0', '2.0.0'])
+    @pytest.mark.parametrize('nvmath_version', ['1.0.0', '2.0.0'])
     def test_nvmath_unsupported(self, monkeypatch, nvmath_version):
         self._install(monkeypatch, self.bindings_floor_12,
                       nvmath_version=nvmath_version)

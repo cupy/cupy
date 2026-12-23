@@ -519,6 +519,79 @@ class TestMatmulOverflow(unittest.TestCase):
         return xp.matmul(a, b)
 
 
+class TestMatmulDtype:
+
+    @pytest.mark.parametrize('batch_shape', [(), (2,)])
+    @testing.numpy_cupy_array_equal()
+    def test_matmul_dtype_prevents_int8_overflow(self, xp, batch_shape):
+        a = xp.broadcast_to(
+            xp.array([[30, 0], [0, 4]], dtype=xp.int8), batch_shape + (2, 2))
+        b = xp.broadcast_to(
+            xp.array([[5, 0], [0, 4]], dtype=xp.int8), batch_shape + (2, 2))
+        return xp.matmul(a, b, dtype=xp.int16)
+
+    @pytest.mark.parametrize('batch_shape', [(), (2,)])
+    @testing.numpy_cupy_array_equal()
+    def test_matmul_out_does_not_change_compute_dtype(self, xp, batch_shape):
+        a = xp.broadcast_to(
+            xp.array([[30, 0], [0, 4]], dtype=xp.int8), batch_shape + (2, 2))
+        b = xp.broadcast_to(
+            xp.array([[5, 0], [0, 4]], dtype=xp.int8), batch_shape + (2, 2))
+        out = xp.empty(batch_shape + (2, 2), dtype=xp.int16)
+        res = xp.matmul(a, b, out=out)
+        assert res is out
+        return res
+
+    @pytest.mark.parametrize('batch_shape', [(), (2,)])
+    @testing.numpy_cupy_array_equal()
+    def test_matmul_dtype_and_out(self, xp, batch_shape):
+        a = xp.broadcast_to(
+            xp.array([[30, 0], [0, 4]], dtype=xp.int8), batch_shape + (2, 2))
+        b = xp.broadcast_to(
+            xp.array([[5, 0], [0, 4]], dtype=xp.int8), batch_shape + (2, 2))
+        out = xp.empty(batch_shape + (2, 2), dtype=xp.float64)
+        res = xp.matmul(a, b, out=out, dtype=xp.int16)
+        assert res is out
+        return res
+
+    @pytest.mark.parametrize('batch_shape', [(), (2,)])
+    @testing.numpy_cupy_allclose()
+    def test_matmul_dtype_float16_to_float32(self, xp, batch_shape):
+        a = xp.broadcast_to(
+            xp.array([[60000.0, 0.0], [0.0, 4.0]], dtype=xp.float16),
+            batch_shape + (2, 2))
+        b = xp.broadcast_to(
+            xp.array([[2.0, 0.0], [0.0, 4.0]], dtype=xp.float16),
+            batch_shape + (2, 2))
+        return xp.matmul(a, b, dtype=xp.float32)
+
+    @pytest.mark.parametrize('in_dtype,dtype,casting', [
+        (numpy.float32, numpy.int16, 'same_kind'),
+        (numpy.int8, numpy.uint8, 'same_kind'),
+        (numpy.int8, numpy.int16, 'no'),
+        (numpy.int16, numpy.int8, 'safe'),
+    ])
+    def test_matmul_dtype_invalid_cast(self, in_dtype, dtype, casting):
+        for xp in (numpy, cupy):
+            a = xp.ones((2, 2), dtype=in_dtype)
+            b = xp.ones((2, 2), dtype=in_dtype)
+            with pytest.raises(TypeError):
+                xp.matmul(a, b, dtype=dtype, casting=casting)
+
+    def test_matmul_mixed_inputs_casting_no(self):
+        for xp in (numpy, cupy):
+            a = xp.ones((2, 2), dtype=xp.int8)
+            b = xp.ones((2, 2), dtype=xp.int16)
+            with pytest.raises(TypeError):
+                xp.matmul(a, b, casting='no')
+
+    @testing.numpy_cupy_array_equal()
+    def test_matmul_dtype_unsafe_cast(self, xp):
+        a = xp.array([[1.9, 0.0], [0.0, 2.5]], dtype=xp.float32)
+        b = xp.array([[2.9, 0.0], [0.0, 2.5]], dtype=xp.float32)
+        return xp.matmul(a, b, dtype=xp.int16, casting='unsafe')
+
+
 class _TestMatmulComputeTypes(unittest.TestCase):
 
     def setUp(self):

@@ -321,7 +321,8 @@ class TestFirls:
 
     @pytest.mark.xfail(
         platform.machine() == "aarch64",
-        reason="aarch64 scipy does not match cupy/x86 see Scipy #20160")
+        reason="aarch64 scipy does not match cupy/x86 see Scipy #20160",
+        strict=False)
     @testing.numpy_cupy_allclose(scipy_name='scp', atol=1e-12)
     def test_firls(self, xp, scp):
         N = 11  # number of taps in the filter

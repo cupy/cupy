@@ -6,9 +6,13 @@ $PSDefaultParameterValues['*:ErrorAction']='Stop'
 
 function RunOrDie {
     $cmd, $params = $args
-    $params = @($params)
     $global:LastExitCode = 0
-    & $cmd @params
+    if ($null -eq $params) {
+        & $cmd
+    } else {
+        $params = @($params)
+        & $cmd @params
+    }
     if (-not $?) {
         throw "Command failed (exit code = $LastExitCode): $args"
     }

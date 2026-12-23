@@ -26,6 +26,38 @@ namespace cupy_thrust_cmp = ::cuda::std;
 using thrust_bfloat16 = __nv_bfloat16;
 #endif
 
+#if !defined(CUPY_USE_HIP)
+#include <cub/block/radix_rank_sort_operations.cuh>
+
+// CUB's radix sort ranks NaNs by their bits, so NaNs with the sign bit set would sort first;
+// NumPy puts every NaN last. CUB already folds -0.0 onto +0.0 when extracting digits; this also
+// folds every NaN onto the largest key (rank only, bits kept). Ascending only: descending sorts
+// pad partial tiles with the smallest key, which this would fold onto the largest.
+#if CCCL_VERSION != 3005000
+#error "Revalidate the NaN-last radix-sort digit extractor for this CCCL version"
+#endif
+CUB_NAMESPACE_BEGIN
+#define CUPY_NAN_LAST_DIGIT_EXTRACTOR(T, INF_BITS)                                         \
+template <>                                                                                \
+struct BaseDigitExtractor<T, true> {                                                       \
+    using TraitsT = Traits<T>;                                                             \
+    using UnsignedBits = typename TraitsT::UnsignedBits;                                   \
+    static _CCCL_HOST_DEVICE _CCCL_FORCEINLINE UnsignedBits ProcessFloatMinusZero(UnsignedBits key) { \
+        constexpr UnsignedBits sign = UnsignedBits(1) << (8 * sizeof(UnsignedBits) - 1);  \
+        const UnsignedBits pos_inf = TraitsT::TwiddleIn(UnsignedBits(INF_BITS));           \
+        const UnsignedBits neg_inf = TraitsT::TwiddleIn(UnsignedBits(INF_BITS) | sign);    \
+        if (key > pos_inf || key < neg_inf) {                                              \
+            return ~UnsignedBits(0);                                                       \
+        }                                                                                  \
+        return key == TraitsT::TwiddleIn(sign) ? TraitsT::TwiddleIn(0) : key;              \
+    }                                                                                      \
+};
+CUPY_NAN_LAST_DIGIT_EXTRACTOR(float, 0x7f800000u)
+CUPY_NAN_LAST_DIGIT_EXTRACTOR(double, 0x7ff0000000000000ull)
+#undef CUPY_NAN_LAST_DIGIT_EXTRACTOR
+CUB_NAMESPACE_END
+#endif  // !defined(CUPY_USE_HIP)
+
 // Keep bfloat16 instantiations local to Thrust: dtype_dispatcher is also
 // used by CUB operations that do not yet support this dtype.
 template <class functor_t, typename... Ts>
@@ -381,8 +413,8 @@ struct select_cmp<thrust::tuple<size_t, thrust_bfloat16>, Descending> {
 
 
 // Comparator for a 1-D sort. Ascending floats use the backend's less to allow radix sort, which
-// already puts NaN last (radix with greater would put it first). This only holds when
-// thrust sorts the values themselves; a comparison sort needs the NaN aware select_cmp.
+// puts every NaN last through the digit extractor above. This only holds when thrust sorts the
+// values themselves; a comparison sort needs the NaN aware select_cmp.
 template <typename T, bool Descending>
 using direct_cmp_t = std::conditional_t<
     !Descending && std::is_floating_point<T>::value,

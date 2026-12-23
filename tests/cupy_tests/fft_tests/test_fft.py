@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import warnings
@@ -8,6 +9,8 @@ import numpy as np
 import pytest
 
 import cupy
+from cupy._core import _accelerator
+from cupy.cuda import driver
 from cupy.fft import config
 from cupy.fft._fft import (_default_fft_func, _fft, _fftn,
                            _size_last_transform_axis)
@@ -20,6 +23,20 @@ def skip_forward_backward(request):
     if request.instance.norm in ('backward', 'forward'):
         if not (np.lib.NumpyVersion(np.__version__) >= '1.20.0'):
             pytest.skip('forward/backward is supported by NumPy 1.20+')
+
+
+@contextlib.contextmanager
+def use_nvmath_accelerator(enabled):
+    old_accelerators = _accelerator.get_routine_accelerators()
+    accelerators = [a for a in old_accelerators
+                    if a != _accelerator.ACCELERATOR_NVMATH]
+    if enabled:
+        accelerators.append(_accelerator.ACCELERATOR_NVMATH)
+    _accelerator.set_routine_accelerators(accelerators)
+    try:
+        yield
+    finally:
+        _accelerator.set_routine_accelerators(old_accelerators)
 
 
 def nd_planning_states(states=[True, False], name='enable_nd'):
@@ -878,6 +895,12 @@ class TestMultiGpuPlanCtxManagerFft:
 @pytest.mark.thread_unsafe(reason="`nd_planning_states` is not thread-safe")
 class TestFftnContiguity:
 
+    @pytest.fixture(autouse=True)
+    def disable_nvmath(self):
+        # Contiguity guarantees tested here are specific to native _fftn.
+        with use_nvmath_accelerator(False):
+            yield
+
     @nd_planning_states([True])
     @testing.for_all_dtypes()
     def test_fftn_orders(self, dtype, enable_nd):
@@ -1267,6 +1290,14 @@ class TestPlanCtxManagerRfftn:
 @pytest.mark.thread_unsafe(reason="`nd_planning_states` is not thread-safe")
 class TestRfftnContiguity:
 
+    @pytest.fixture(autouse=True)
+    def use_native_path(self):
+        # These assertions describe CuPy's own N-D plans. nvmath picks an
+        # optimized output layout instead, which CuPy does not guarantee
+        # either way, so pin the path rather than the layout.
+        with use_nvmath_accelerator(False):
+            yield
+
     @nd_planning_states([True])
     @testing.for_float_dtypes()
     def test_rfftn_orders(self, dtype, enable_nd):
@@ -1423,3 +1454,35 @@ class TestThreading:
 
         new_thread = threading.Thread(target=thread_do_fft)
         new_thread.start()
+
+
+@pytest.mark.skipif(
+    not driver._is_cuda_python(), reason='requires a CUDA-Python build')
+@pytest.mark.thread_unsafe(reason='mutates the global accelerators')
+class TestNvmathAccelerator:
+
+    @pytest.fixture(autouse=True)
+    def clear_cache(self):
+        cache = config.get_plan_cache()
+        try:
+            yield
+        finally:
+            cache.clear()
+
+    def test_nvmath_accelerator_selects_the_path(self):
+        from cupy.fft import _fft_nvmath
+
+        cache = config.get_plan_cache()
+        a = testing.shaped_random((16,), cupy, cupy.complex64)
+
+        cache.clear()
+        with use_nvmath_accelerator(True):
+            cupy.fft.fft(a)
+        assert cache.get_curr_size() == 1
+        assert isinstance(next(iter(cache))[1].plan, _fft_nvmath.CachedFFT)
+
+        cache.clear()
+        with use_nvmath_accelerator(False):
+            cupy.fft.fft(a)
+        assert cache.get_curr_size() == 1
+        assert isinstance(next(iter(cache))[1].plan, cupy.cuda.cufft.Plan1d)

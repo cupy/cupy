@@ -251,7 +251,11 @@ def _get_cudadevrt_path():
 
     if _win32:
         # rely on os.altsep
-        cudadevrt += '/lib/x64/cudadevrt.lib'
+        arch = (
+            'arm64' if platform.machine().lower() in ('arm64', 'aarch64')
+            else 'x64'
+        )
+        cudadevrt += f'/lib/{arch}/cudadevrt.lib'
     else:  # linux & osx: search twice as in cupy/install/build.py
         cudadevrt64 = cudadevrt + '/lib64/libcudadevrt.a'
         if not os.path.isfile(cudadevrt64):

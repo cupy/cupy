@@ -55,6 +55,9 @@ NumPy handles them by raising an error, but CuPy wraps around them.
   >>> x
   array([10, 10,  2])
 
+A non-empty selection from an empty array raises :class:`IndexError` instead
+of wrapping. Empty selections remain valid.
+
 
 Duplicate values in indices
 ---------------------------
@@ -141,13 +144,13 @@ They do not accept other objects (e.g., lists or :class:`numpy.ndarray`).
 Random seed arrays are hashed to scalars
 ----------------------------------------
 
-Like Numpy, CuPy's RandomState objects accept seeds either as numbers or as
+Like NumPy, CuPy's RandomState objects accept seeds either as numbers or as
 full numpy arrays.
 
   >>> seed = np.array([1, 2, 3, 4, 5])
   >>> rs = cupy.random.RandomState(seed=seed)
 
-However, unlike Numpy, array seeds will be hashed down to a single number and
+However, unlike NumPy, array seeds will be hashed down to a single number and
 so may not communicate as much entropy to the underlying random number
 generator.
 
