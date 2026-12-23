@@ -45,17 +45,18 @@ __device__ double spherical_yn_d_real(int n, double x) {
     if (isnan(x))
         return x;
     if (x < 0) {
+        // y_n'(-x) = (-1)^n y_n'(x)
         if (n % 2 == 0)
-            return -spherical_yn_d_real(n, -x);
-        else
             return spherical_yn_d_real(n, -x);
+        else
+            return -spherical_yn_d_real(n, -x);
     }
     if (isinf(x))
         return 0;
     if (x == 0)
         return CUDART_INF;
 
-    if (n == 1) {
+    if (n == 0) {
         return (sin(x) + cos(x) / x) / x;
     }
     s0 = -cos(x) / x;
@@ -63,7 +64,8 @@ __device__ double spherical_yn_d_real(int n, double x) {
     for (int k = 2; k <= n; ++k) {
         s = (2.0 * k - 1.0) * s1 / x - s0;
         if (isinf(s)) {
-            return s;
+            // y_n -> -inf, so y_n' ~ -(n + 1) y_n / x -> +inf
+            return -s;
         }
         s0 = s1;
         s1 = s;
