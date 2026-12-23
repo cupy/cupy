@@ -83,7 +83,7 @@ class TestSpecial(unittest.TestCase, _TestBase):
         return getattr(scp.special, name)(a)
 
     @testing.for_dtypes(['f', 'd'])
-    @testing.numpy_cupy_allclose(atol=1e-13, rtol=1e-6, scipy_name='scp')
+    @testing.numpy_cupy_allclose(atol=1e-13, rtol=1e-10, scipy_name='scp')
     def check_unary_complex(self, name, xp, scp, dtype):
         import scipy.special  # NOQA
 
@@ -94,23 +94,23 @@ class TestSpecial(unittest.TestCase, _TestBase):
         return getattr(scp.special, name)(z)
 
     @testing.for_dtypes(['F', 'D'])
-    @testing.numpy_cupy_allclose(atol=1e-13, rtol=1e-6, scipy_name='scp')
+    @testing.numpy_cupy_allclose(atol=1e-13, rtol=1e-10, scipy_name='scp')
     def test_erfcx_complex_special_values(self, xp, scp, dtype):
         import scipy.special  # NOQA
 
         vals = [
-            0.0 + 0.0j,
-            -0.0 + 0.0j,
+            complex(0.0, 0.0),
+            complex(-0.0, 0.0),
             1.0 + 2.0j,
             -0.5 + 0.25j,
             3.0 - 1.0j,
             100.0 + 100.0j,
-            numpy.inf + 0.0j,
-            -numpy.inf + 0.0j,
-            0.0 + 1j * numpy.inf,
-            0.0 - 1j * numpy.inf,
-            numpy.nan + 0.0j,
-            1.0 + 1j * numpy.nan,
+            complex(numpy.inf, 0.0),
+            complex(-numpy.inf, 0.0),
+            complex(0.0, numpy.inf),
+            complex(0.0, -numpy.inf),
+            complex(numpy.nan, 0.0),
+            complex(1.0, numpy.nan),
         ]
         z = xp.array(vals, dtype=dtype)
         return scp.special.erfcx(z)
@@ -199,7 +199,7 @@ class TestFusionSpecial(unittest.TestCase, _TestBase):
         return f(a)
 
     @testing.for_dtypes(['f', 'd'])
-    @testing.numpy_cupy_allclose(atol=1e-13, rtol=1e-6, scipy_name='scp')
+    @testing.numpy_cupy_allclose(atol=1e-13, rtol=1e-10, scipy_name='scp')
     def check_unary_complex(self, name, xp, scp, dtype):
         import scipy.special  # NOQA
 
