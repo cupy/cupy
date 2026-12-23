@@ -9,6 +9,7 @@ import cupy
 from cupy import _core
 from cupy import _util
 from cupy._core import internal
+from cupy._core import _memory_range
 from cupy._core import _routines_statistics as _statistics
 from cupy._core import _fusion_thread_local
 from cupy._logic import content
@@ -126,6 +127,47 @@ def amax(a, axis=None, out=None, keepdims=False):
 
     # TODO(okuta): check type
     return a.max(axis=axis, out=out, keepdims=keepdims)
+
+
+def minmax(a, axis=None, out=None, keepdims=False):
+    """Returns the minimum and maximum of an array or along an axis.
+
+    .. note::
+
+       When at least one element is NaN, the corresponding min and max values
+       will be NaN.
+
+    Args:
+        a (cupy.ndarray): Array to take the minimum and maximum.
+        axis (int or tuple of ints): Along which axis to take the minimum and
+            maximum. The flattened array is used by default.
+        out (tuple of cupy.ndarray): A tuple ``(min, max)`` of output arrays.
+        keepdims (bool): If ``True``, the axis is remained as an axis of
+            size one.
+
+    Returns:
+        tuple of cupy.ndarray: ``(min, max)`` of ``a``, along the axis if
+        specified.
+
+    .. seealso:: :func:`numpy.minmax`
+
+    """
+    if out is None:
+        out = (None, None)
+    elif type(out) is not tuple:
+        raise TypeError('out must be a tuple of two arrays')
+    elif len(out) != 2:
+        raise ValueError(
+            "The 'out' tuple must have exactly one entry per ufunc output")
+    out_min, out_max = out
+    if out_min is not None and out_min is out_max:
+        raise ValueError('out[0] and out[1] must not be the same array')
+    if any(o is not None and _memory_range.may_share_bounds(a, o)
+           for o in out):
+        a = a.copy()
+    # max first: where the outs overlap, NumPy leaves the min
+    out_max = amax(a, axis=axis, out=out_max, keepdims=keepdims)
+    return amin(a, axis=axis, out=out_min, keepdims=keepdims), out_max
 
 
 def nanmin(a, axis=None, out=None, keepdims=False):
