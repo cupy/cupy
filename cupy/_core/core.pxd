@@ -129,12 +129,12 @@ cdef _ndarray_base _create_ndarray_from_shape_strides(
     subtype, const shape_t& shape, const strides_t& strides, dtype, obj)
 
 
-cdef inline bint _is_builtin_scalar(obj):
+cdef inline bint _is_builtin_scalar(obj) noexcept:
     tp = type(obj)
     return tp is float or tp is int or tp is bool or tp is complex
 
 
-cdef bint _is_plain_value(obj) noexcept
+cdef bint _is_plain_value(obj) except -1
 
 
 cdef inline _ndarray_base _convert_from_cupy_like(

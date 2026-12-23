@@ -74,13 +74,13 @@ cdef object _NO_SHAPE = object()
 cdef cached_object _MDSPAN_SUPPORTED_INDEX_TYPES
 
 
-cdef bint _is_plain_value(obj) noexcept:
+cdef bint _is_plain_value(obj) except -1:
     return (type(obj) is ndarray
             or _is_builtin_scalar(obj)
             or isinstance(obj, cnp.generic)
             or type(obj) is list
             or type(obj) is tuple
-            or type(obj) is numpy.ndarray)
+            or type(obj) is cnp.ndarray)
 
 
 # If rop of cupy.ndarray is called, cupy's op is the last chance.
