@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 import inspect
 
+import cupy
 from cupy import testing
 from cupy_backends.cuda.api import driver
 from cupy_backends.cuda.api import runtime
@@ -489,3 +490,55 @@ class TestBSpline:
                         x, t, k, self.extrapolate).todense())
 
         return ret
+
+
+class TestBasisElementClamped:
+
+    def test_basis_element_invalid_too_short(self):
+        # There should be at least 2 knots
+        BSpline = cupyx.scipy.interpolate.BSpline
+        with pytest.raises(ValueError):
+            BSpline.basis_element(cupy.asarray([0.]))
+        with pytest.raises(ValueError):
+            BSpline.basis_element(cupy.asarray([]))
+
+    @pytest.mark.parametrize('k', [1, 2, 3, 5])
+    def test_basis_element_clamped(self, k):
+        # scipy/scipy#20888: the last element of a clamped basis is 1 at its
+        # last knot
+        BSpline = cupyx.scipy.interpolate.BSpline
+        b = BSpline.basis_element(cupy.asarray([4.] + [5.] * (k + 1)))
+        testing.assert_allclose(b(cupy.asarray(5.)), 1.)
+
+        # Each element of a clamped basis equals the basis element on its
+        # knots, with the same derivative and integral
+        t = np.r_[[0.] * k, np.arange(6.), [5.] * k]
+        n = t.size - k - 1
+        for j in range(n):
+            c = cupy.zeros(n)
+            c[j] = 1.
+            bj = BSpline(cupy.asarray(t), c, k)
+            tj = t[j:j + k + 2]
+            b = BSpline.basis_element(cupy.asarray(tj))
+            xx = cupy.linspace(tj[0], tj[-1], 21)
+            testing.assert_allclose(b(xx), bj(xx), atol=1e-14)
+            # the derivative may jump at t[j+k+1]
+            testing.assert_allclose(b.derivative()(xx[:-1]),
+                                    bj.derivative()(xx[:-1]), atol=1e-13)
+            testing.assert_allclose(b.integrate(tj[0], tj[-1]),
+                                    (tj[-1] - tj[0]) / (k + 1), rtol=1e-13)
+
+    def test_basis_element_clamped_extrapolate(self):
+        # The first and last elements of a clamped basis extrapolate like the
+        # basis elements on their knots
+        BSpline = cupyx.scipy.interpolate.BSpline
+        k = 3
+        t = np.r_[[0.] * k, np.arange(6.), [5.] * k]
+        n = t.size - k - 1
+        for j, xx in [(0, [-1., -0.5]), (n - 1, [5.5, 6.])]:
+            c = cupy.zeros(n)
+            c[j] = 1.
+            b = BSpline.basis_element(cupy.asarray(t[j:j + k + 2]))
+            xx = cupy.asarray(xx)
+            testing.assert_allclose(
+                b(xx), BSpline(cupy.asarray(t), c, k)(xx))
