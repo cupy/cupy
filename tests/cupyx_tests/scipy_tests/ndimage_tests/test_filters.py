@@ -1111,3 +1111,93 @@ class TestSequenceModeRegression:
     def test_prewitt_sequence_mode(self, xp, scp):
         arr = xp.asarray([[1., 0., 0], [1, 1, 0], [0, 0, 0]])
         return scp.ndimage.prewitt(arr, mode=['reflect', 'reflect'])
+
+
+@testing.with_requires('scipy')
+class TestGaussianFilterFloat32Precision:
+    # Regression tests for cupy/cupy#8403.
+
+    @pytest.mark.parametrize('sigma', [0.5, 1.0, 2.0, 5.0, 10.0])
+    def test_float32_sum_conservation(self, sigma):
+        arr_cp = cupy.arange(100 * 100, dtype=cupy.float32).reshape(100, 100)
+        out_cp = cupyx.scipy.ndimage.gaussian_filter(arr_cp, [sigma, sigma])
+        assert out_cp.dtype == arr_cp.dtype
+        assert out_cp.shape == arr_cp.shape
+        o_sum = float(out_cp.sum(dtype=cupy.float64))
+        i_sum = float(arr_cp.sum(dtype=cupy.float64))
+        numpy.testing.assert_almost_equal(o_sum, i_sum, decimal=0)
+
+        arr_np = numpy.arange(100 * 100, dtype=numpy.float32).reshape(100, 100)
+        out_np = scipy.ndimage.gaussian_filter(arr_np, [sigma, sigma])
+        testing.assert_allclose(out_cp, out_np, rtol=1e-6, atol=1e-4)
+
+    @pytest.mark.parametrize('sigma', [1.0, 2.0, 5.0, 10.0, 20.0])
+    def test_float32_constant_conservation(self, sigma):
+        arr = cupy.full((100, 100), 5000.0, dtype=cupy.float32)
+        out = cupyx.scipy.ndimage.gaussian_filter(arr, [sigma, sigma])
+        testing.assert_array_equal(out, arr)
+
+    @pytest.mark.parametrize('sigma', [1.0, 2.0])
+    def test_float32_random_sum_conservation(self, sigma):
+        rng = numpy.random.default_rng(42)
+        arr_np = rng.uniform(0.0, 10000.0, size=(100, 100)).astype(
+            numpy.float32)
+        arr_cp = cupy.asarray(arr_np)
+        out_cp = cupyx.scipy.ndimage.gaussian_filter(arr_cp, [sigma, sigma])
+        o_sum = float(out_cp.sum(dtype=cupy.float64))
+        i_sum = float(arr_cp.sum(dtype=cupy.float64))
+        numpy.testing.assert_almost_equal(o_sum, i_sum, decimal=0)
+
+        out_np = scipy.ndimage.gaussian_filter(arr_np, [sigma, sigma])
+        testing.assert_allclose(out_cp, out_np, rtol=1e-6, atol=1e-3)
+
+    def test_complex64_sum_conservation(self):
+        real = numpy.arange(100 * 100, dtype=numpy.float32).reshape(100, 100)
+        imag = numpy.arange(
+            100 * 100, 0, -1, dtype=numpy.float32).reshape(100, 100)
+        arr_np = (real + 1j * imag).astype(numpy.complex64)
+        arr_cp = cupy.asarray(arr_np)
+        out_cp = cupyx.scipy.ndimage.gaussian_filter(arr_cp, [1.0, 1.0])
+        o_sum = out_cp.sum(dtype=cupy.complex128).get()
+        i_sum = arr_cp.sum(dtype=cupy.complex128).get()
+        numpy.testing.assert_almost_equal(o_sum.real, i_sum.real, decimal=0)
+        numpy.testing.assert_almost_equal(o_sum.imag, i_sum.imag, decimal=0)
+
+        out_np = scipy.ndimage.gaussian_filter(arr_np, [1.0, 1.0])
+        testing.assert_allclose(out_cp, out_np, rtol=1e-6, atol=1e-4)
+
+    @pytest.mark.parametrize('order', [0, 1, 2, 3])
+    @testing.numpy_cupy_allclose(rtol=1e-6, atol=1e-5, scipy_name='scp')
+    def test_float32_gaussian_orders(self, xp, scp, order):
+        arr = testing.shaped_random((64, 64), xp, numpy.float32, scale=100.0)
+        return scp.ndimage.gaussian_filter(arr, 2.0, order=order)
+
+    @pytest.mark.parametrize('cval', [numpy.inf, -numpy.inf, numpy.nan])
+    @testing.numpy_cupy_allclose(rtol=1e-6, atol=1e-5, scipy_name='scp')
+    def test_float32_nonfinite_cval(self, xp, scp, cval):
+        arr = xp.arange(25, dtype=xp.float32).reshape(5, 5)
+        return scp.ndimage.gaussian_filter(
+            arr, 1.0, mode='constant', cval=cval)
+
+    @pytest.mark.parametrize('sigma', [0.5, 1.0, 1.5, 2.0, 5.0, 10.0])
+    def test_gaussian_kernel1d_float32_unit_sum(self, sigma):
+        radius = int(4.0 * sigma + 0.5)
+        w = cupyx.scipy.ndimage._filters._gaussian_kernel1d(
+            sigma, 0, radius, dtype=cupy.float32)
+        assert w.dtype == cupy.float32
+        testing.assert_array_equal(w, w[::-1])
+        assert bool((w >= 0).all())
+        numpy.testing.assert_allclose(
+            float(w.sum(dtype=cupy.float64)), 1.0, rtol=0, atol=1e-12)
+
+    def test_gaussian_kernel1d_float32_radius_zero(self):
+        w = cupyx.scipy.ndimage._filters._gaussian_kernel1d(
+            1.0, 0, 0, dtype=cupy.float32)
+        assert w.dtype == cupy.float32
+        testing.assert_array_equal(w, cupy.array([1.0], dtype=cupy.float32))
+
+    @pytest.mark.parametrize('order', [0, 1, 2, 3])
+    @testing.numpy_cupy_allclose(rtol=1e-6, atol=1e-5, scipy_name='scp')
+    def test_float32_gaussian_filter1d(self, xp, scp, order):
+        arr = xp.arange(1000, dtype=xp.float32)
+        return scp.ndimage.gaussian_filter1d(arr, 2.0, order=order)
