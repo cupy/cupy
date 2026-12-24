@@ -51,6 +51,7 @@ class Context:
     win32_cl_exe_path: str | None
     dev_configure_cache: bool
     werror: bool
+    limited_api: bool
     dev_configure_cache_key: str
 
     # Deprecated
@@ -94,6 +95,8 @@ class Context:
             "CUPY_INSTALL_CYTHON_COVERAGE", _env)
         # treat Cython and compiler warnings as errors (set in CI)
         self.werror = _get_env_bool("CUPY_BUILD_WERROR", _env)
+        # build against the Python limited API for an abi3 wheel
+        self.limited_api = _get_env_bool("CUPY_INSTALL_LIMITED_API", _env)
 
         self.features = cupy_builder.get_features(self)
         self.header_cache_key = None

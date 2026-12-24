@@ -88,6 +88,7 @@ class TestContext:
         assert not ctx.linetrace
         assert not ctx.annotate
         assert not ctx.no_rpath
+        assert not ctx.limited_api
         assert ctx.win32_cl_exe_path is None
 
         # Deprecated
@@ -104,6 +105,7 @@ class TestContext:
             'CUPY_INSTALL_NO_RPATH': '1',
             'CUPY_INSTALL_CYTHON_PROFILE': '1',
             'CUPY_INSTALL_CYTHON_COVERAGE': '1',
+            'CUPY_INSTALL_LIMITED_API': '1',
             'CUPY_INSTALL_NO_MEANING': '1',  # dummy
         }, _argv=[])
 
@@ -117,6 +119,7 @@ class TestContext:
         assert ctx.profile
         assert ctx.annotate
         assert ctx.linetrace
+        assert ctx.limited_api
 
     def test_cuda_python_opt_out(self, capsys) -> None:
         ctx = Context('.', _env={'CUPY_USE_CUDA_PYTHON': '0'}, _argv=[])
