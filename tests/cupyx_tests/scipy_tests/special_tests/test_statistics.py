@@ -256,6 +256,19 @@ class TestThreeArgumentDistributions(_TestDistributionsBase):
         x = x[xp.newaxis, xp.newaxis, :]
         return func(a, b, x)
 
+    @pytest.mark.parametrize('function', ['fdtr', 'fdtrc', 'fdtri'])
+    @testing.for_int_dtypes()
+    @testing.numpy_cupy_allclose(atol=tol, rtol=tol, scipy_name='scp')
+    def test_fdist_integer(self, xp, scp, dtype, function):
+        import scipy.special  # NOQA
+
+        # Compiling fdtri for these dtypes used to crash NVRTC.
+        func = getattr(scp.special, function)
+        a = xp.array([0, 1, 2, 5], dtype=dtype)[:, xp.newaxis, xp.newaxis]
+        b = xp.array([0, 1, 2, 5], dtype=dtype)[xp.newaxis, :, xp.newaxis]
+        x = xp.array([1, 2], dtype=dtype)[xp.newaxis, xp.newaxis, :]
+        return func(a, b, x)
+
     @pytest.mark.parametrize('function', ['bdtr', 'bdtrc', 'bdtri'])
     @testing.for_float_dtypes()
     @testing.for_signed_dtypes(name='int_dtype')

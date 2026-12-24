@@ -597,8 +597,9 @@ __device__ double fdtr(double a, double b, double x)
 """
 
 
+# ``__noinline__`` avoids an NVRTC segfault with bool or integer inputs.
 fdtri_definition = """
-__device__ double fdtri(double a, double b, double y)
+__noinline__ __device__ double fdtri(double a, double b, double y)
 {
     double w, x;
 
