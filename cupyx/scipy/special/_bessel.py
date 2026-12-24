@@ -462,3 +462,18 @@ k1e = _core.create_ufunc(
     .. seealso:: :func:`scipy.special.k1e`
 
     ''')
+
+
+besselpoly = _core.create_ufunc(
+    'cupyx_scipy_special_besselpoly', ('fff->f', 'ddd->d'),
+    'out0 = xsf::cephes::besselpoly(in0, in1, in2)',
+    preamble='#include <cupy/xsf/cephes/besselpoly.h>',
+    doc=r'''Weighted integral of the Bessel function of the first kind.
+
+    Computes :math:`\int_0^1 x^\lambda J_\nu(2 a x)\,dx` for inputs
+    ``a``, ``lmb``, and ``nu``, where :math:`J_\nu` is the Bessel function
+    of the first kind of order :math:`\nu` (see :func:`scipy.special.jv`).
+
+    .. seealso:: :func:`scipy.special.besselpoly`
+
+    ''')
