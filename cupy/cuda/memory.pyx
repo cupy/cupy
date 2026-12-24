@@ -874,21 +874,6 @@ def _set_thread_local_allocator(allocator):
     _thread_local.allocator = allocator
 
 
-cdef inline intptr_t _get_stream_identifier(intptr_t stream_ptr) except? -1:
-    # When PTDS is enabled, return an ID to uniquely identify the default
-    # stream for each thread. (#5069)
-    if stream_ptr != runtime.streamPerThread:
-        return stream_ptr
-
-    cdef intptr_t tid
-    try:
-        tid = _thread_local._tid
-    except AttributeError:
-        _thread_local._tid_obj = tid_obj = object()
-        _thread_local._tid = tid = id(tid_obj)
-    return -tid
-
-
 cpdef MemoryPointer alloc(size):
     """Calls the current allocator.
 
@@ -1276,7 +1261,7 @@ cdef class SingleDeviceMemoryPool:
 
         self.set_limit(**(_parse_limit_string()))
 
-    cpdef _Arena _arena(self, intptr_t stream_ident):
+    cpdef _Arena _arena(self, unsigned long long stream_ident):
         """Returns appropriate arena of a given stream, you should hold the
         arena mutex when getting this (to ensure nobody else changes things)
 
@@ -1302,7 +1287,7 @@ cdef class SingleDeviceMemoryPool:
         self._arenas[stream_ident] = ref
         return arena
 
-    def _debug_arena_get_index(self, intptr_t stream_ident):
+    def _debug_arena_get_index(self, unsigned long long stream_ident):
         # Sets returned are not copies, mutating them will break things
         with nogil:
             self._arena_mutex.lock()
@@ -1369,7 +1354,7 @@ cdef class SingleDeviceMemoryPool:
         if size == 0:
             return MemoryPointer(Memory(0), 0)
 
-        stream_ident = _get_stream_identifier(
+        stream_ident = runtime.streamGetId(
             stream_module.get_current_stream_ptr())
 
         if not self._arena_mutex.try_lock():
@@ -1411,7 +1396,7 @@ cdef class SingleDeviceMemoryPool:
     cpdef free_all_blocks(self, stream=None):
         """Free all **non-split** blocks for one or all arenas.
         """
-        cdef intptr_t stream_ident
+        cdef unsigned long long stream_ident
         cdef _Arena arena
         cdef tuple idents
         cdef size_t bytes_freed = 0
@@ -1423,7 +1408,7 @@ cdef class SingleDeviceMemoryPool:
             if stream is None:
                 idents = tuple(self._arenas.keys())
             else:
-                stream_ident = _get_stream_identifier(stream.ptr)
+                stream_ident = runtime.streamGetId(stream.ptr)
                 if stream_ident not in self._arenas:
                     return  # stream doesn't exist, just return
                 idents = (stream_ident,)
