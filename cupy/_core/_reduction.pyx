@@ -319,6 +319,8 @@ cdef class _AbstractReductionKernel:
         cdef shape_t out_shape
         cdef _ndarray_base ret
         cdef bint cub_success, cuda_compute_success
+        cdef bint out_from_user = (
+            kargs.nout == 1 and kargs.get_out(0) is not None)
 
         if dtype is not None:
             dtype = get_dtype(dtype).type
@@ -387,7 +389,7 @@ cdef class _AbstractReductionKernel:
                     self, in_args, out_args, in_shape, stream,
                     optimize_context, key, map_expr, reduce_expr,
                     post_map_expr, reduce_type, type_map, reduce_axis,
-                    out_axis, out_shape, ret)
+                    out_axis, out_shape, ret, out_from_user)
                 if cub_success:
                     return ret
 
