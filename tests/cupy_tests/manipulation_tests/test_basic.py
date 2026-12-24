@@ -14,9 +14,15 @@ from cupy.exceptions import ComplexWarning
 
 class TestBasic:
 
+    @pytest.mark.parametrize('shift', [0, -1, 1])
     @testing.for_all_dtypes()
     @testing.numpy_cupy_array_equal()
-    def test_copyto(self, xp, dtype):
+    def test_copyto(self, xp, dtype, shift):
+        if shift:
+            a = testing.shaped_random((131073,), xp, dtype)
+            src, dst = (a[1:], a[:-1]) if shift < 0 else (a[:-1], a[1:])
+            xp.copyto(dst, src)
+            return a
         a = testing.shaped_arange((2, 3, 4), xp, dtype)
         b = xp.empty((2, 3, 4), dtype=dtype)
         xp.copyto(b, a)
