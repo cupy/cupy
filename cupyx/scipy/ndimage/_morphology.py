@@ -885,6 +885,24 @@ def grey_dilation(input, size=None, footprint=None, structure=None,
                                        axes=axes)
 
 
+def _grey_opening_or_closing(
+        input, size, footprint, structure, output, *, closing, **kwargs):
+    if closing:
+        first_filter, second_filter = grey_dilation, grey_erosion
+    else:
+        first_filter, second_filter = grey_erosion, grey_dilation
+
+    preserve_bytes = structure is not None and input.dtype == numpy.bool_
+    intermediate_dtype = numpy.uint8 if preserve_bytes else None
+    tmp = first_filter(input, size, footprint, structure, intermediate_dtype,
+                       **kwargs)
+    if preserve_bytes:
+        # Preserve the byte values. The bool view selects the same arithmetic
+        # in the second filter.
+        tmp = tmp.view(numpy.bool_)
+    return second_filter(tmp, size, footprint, structure, output, **kwargs)
+
+
 def grey_closing(input, size=None, footprint=None, structure=None,
                  output=None, mode='reflect', cval=0.0, origin=0, *,
                  axes=None):
@@ -925,8 +943,8 @@ def grey_closing(input, size=None, footprint=None, structure=None,
         warnings.warn('ignoring size because footprint is set', UserWarning,
                       stacklevel=2)
     kwargs = dict(mode=mode, cval=cval, origin=origin, axes=axes)
-    tmp = grey_dilation(input, size, footprint, structure, None, **kwargs)
-    return grey_erosion(tmp, size, footprint, structure, output, **kwargs)
+    return _grey_opening_or_closing(
+        input, size, footprint, structure, output, closing=True, **kwargs)
 
 
 def grey_opening(input, size=None, footprint=None, structure=None,
@@ -969,8 +987,8 @@ def grey_opening(input, size=None, footprint=None, structure=None,
         warnings.warn('ignoring size because footprint is set', UserWarning,
                       stacklevel=2)
     kwargs = dict(mode=mode, cval=cval, origin=origin, axes=axes)
-    tmp = grey_erosion(input, size, footprint, structure, None, **kwargs)
-    return grey_dilation(tmp, size, footprint, structure, output, **kwargs)
+    return _grey_opening_or_closing(
+        input, size, footprint, structure, output, closing=False, **kwargs)
 
 
 def morphological_gradient(
@@ -1147,10 +1165,12 @@ def white_tophat(
             'ignoring size because footprint is set', UserWarning, stacklevel=2
         )
     kwargs = dict(mode=mode, cval=cval, origin=origin, axes=axes)
-    tmp = grey_erosion(input, size, footprint, structure, None, **kwargs)
-    tmp = grey_dilation(tmp, size, footprint, structure, output, **kwargs)
+    tmp = _grey_opening_or_closing(
+        input, size, footprint, structure, output, closing=False, **kwargs)
     if input.dtype == numpy.bool_ and tmp.dtype == numpy.bool_:
-        cupy.bitwise_xor(input, tmp, out=tmp)
+        # Boolean inputs imported from NumPy can contain any nonzero byte.
+        cupy.logical_xor(input.view(numpy.uint8), tmp.view(numpy.uint8),
+                         out=tmp)
     else:
         cupy.subtract(input, tmp, out=tmp)
     return tmp
@@ -1207,10 +1227,11 @@ def black_tophat(
             'ignoring size because footprint is set', UserWarning, stacklevel=2
         )
     kwargs = dict(mode=mode, cval=cval, origin=origin, axes=axes)
-    tmp = grey_dilation(input, size, footprint, structure, None, **kwargs)
-    tmp = grey_erosion(tmp, size, footprint, structure, output, **kwargs)
+    tmp = _grey_opening_or_closing(
+        input, size, footprint, structure, output, closing=True, **kwargs)
     if input.dtype == numpy.bool_ and tmp.dtype == numpy.bool_:
-        cupy.bitwise_xor(tmp, input, out=tmp)
+        cupy.logical_xor(tmp.view(numpy.uint8), input.view(numpy.uint8),
+                         out=tmp)
     else:
         cupy.subtract(tmp, input, out=tmp)
     return tmp
