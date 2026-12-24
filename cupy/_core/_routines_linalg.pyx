@@ -1028,11 +1028,14 @@ cdef atomic[int] _cublas_version
 
 cdef int _cublas_workarounds(_MatmulLayout *layout) except -1:
     """Select pointer batching for affected cuBLAS strided GEMM kernels."""
-    if runtime._is_hip_environment or layout.batch_count <= 1:
+    if layout.batch_count <= 1:
         return 0
     cdef bint negative_stride = (
         layout.a.outer_stride < 0 or layout.b.outer_stride < 0
         or layout.c.outer_stride < 0)
+    if runtime._is_hip_environment:
+        layout.use_batched_pointers = negative_stride
+        return 0
     cdef bint broadcast = (
         layout.a.outer_stride == 0 or layout.b.outer_stride == 0)
     if not negative_stride and not broadcast:
