@@ -399,7 +399,7 @@ _chirp_phase_lin_kernels = _chirp_phase_kernels(
     "T t, T f0, T t1, T f1, T phi",
     """
     const T beta { (f1 - f0) / t1 };
-    const T temp { 2 * M_PI * (f0 * t + 0.5 * beta * t * t) };
+    const T temp = 2 * M_PI * (f0 * t + 0.5 * beta * t * t);
     """,
     "_chirp_phase_lin_kernel",
 )
