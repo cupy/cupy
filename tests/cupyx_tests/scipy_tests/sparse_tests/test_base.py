@@ -238,3 +238,49 @@ class TestSetShape:
         m = sparse.csr_matrix(cupy.eye(3, dtype=cupy.float64))
         with pytest.raises(ValueError):
             m.set_shape((4, 4))
+
+
+@testing.parameterize(*testing.product({
+    'format': ['csr_matrix', 'csc_matrix', 'coo_array'],
+    'axis': [0, 1, None],
+}))
+class TestSparseSumDtype(unittest.TestCase):
+
+    def test_sum_accumulator(self):
+        # The exact sum cannot be represented in float32.
+        x = cupy.array([[2**24, 1, 1, 1]], dtype=cupy.float32)
+        if self.axis == 0:
+            x = x.T
+        a = getattr(sparse, self.format)(x)
+        result = a.sum(axis=self.axis, dtype=cupy.float64)
+        assert result.dtype == cupy.float64
+        assert result.item() == 2**24 + 3
+
+    def test_integer_accumulator(self):
+        # Integer accumulation truncates each term before summing.
+        x = cupy.array([[1.75, 1.75]], dtype=cupy.float32)
+        if self.axis == 0:
+            x = x.T
+        a = getattr(sparse, self.format)(x)
+        result = a.sum(axis=self.axis, dtype=cupy.int64)
+        assert result.dtype == cupy.int64
+        assert result.item() == 2
+
+
+def test_sparse_sum_integer_out():
+    a = sparse.csr_array(cupy.array([[100., 100.]]))
+    out = cupy.empty(1, dtype=cupy.float64)
+    assert a.sum(axis=1, dtype=cupy.int8, out=out) is out
+    assert out.item() == -56
+
+
+def test_sparse_sum_dia_padding():
+    data = cupy.array([[99., 2., 3.]], dtype=cupy.float32)
+    a = sparse.dia_matrix((data, cupy.array([1])), shape=(3, 3))
+    assert a.sum(dtype=cupy.float64).item() == 5
+
+
+def test_sparse_sum_independent_rows():
+    # A shared floating-point prefix sum loses the second row.
+    a = sparse.csr_array(cupy.array([[2**60], [1]], dtype=cupy.float32))
+    assert a.sum(axis=1, dtype=cupy.float64)[1].item() == 1
