@@ -83,7 +83,7 @@ loggamma_definition = (
 #include <cupy/math_constants.h>
 
 #define TWOPI 6.2831853071795864769252842  // 2*pi
-#define LOGPI 1.1447298858494001741434262  // log(pi)
+#define CUPY_LOGPI 1.1447298858494001741434262  // log(pi)
 #define HLOG2PI 0.918938533204672742  // log(2*pi)/2
 #define SMALLX 7.0
 #define SMALLY 7.0
@@ -113,7 +113,7 @@ __noinline__ __device__ complex<double> loggamma(complex<double> z)
     } else if (z.real() < 0.1) {
         // Reflection formula; see Proposition 3.1 in [1]
         tmp = copysign(TWOPI, z.imag())*floor(0.5*z.real() + 0.25);
-        complex<double> ctemp(LOGPI, tmp);
+        complex<double> ctemp(CUPY_LOGPI, tmp);
         return ctemp - log(csinpi(z)) - loggamma(1.0 - z);
     } else if (signbit(z.imag()) == 0.0) {
         // z.imag() >= 0 but is not -0.0
