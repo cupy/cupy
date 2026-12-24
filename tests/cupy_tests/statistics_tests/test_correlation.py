@@ -56,16 +56,15 @@ class TestCov(unittest.TestCase):
         return a, y
 
     @testing.for_all_dtypes()
-    @testing.numpy_cupy_allclose(accept_error=True)
+    @testing.numpy_cupy_allclose(accept_error=(TypeError, ValueError))
     def check(self, a_shape, y_shape=None, rowvar=True, bias=False,
               ddof=None, xp=None, dtype=None,
-              fweights=None, aweights=None, name=None):
+              fweights=None, aweights=None):
         a, y = self.generate_input(a_shape, y_shape, xp, dtype)
         if fweights is not None:
-            fweights = name.asarray(fweights)
+            fweights = xp.asarray(fweights)
         if aweights is not None:
-            aweights = name.asarray(aweights)
-        # print(type(fweights))
+            aweights = xp.asarray(aweights)
         return xp.cov(a, y, rowvar, bias, ddof,
                       fweights, aweights, dtype=dtype)
 
@@ -98,11 +97,12 @@ class TestCov(unittest.TestCase):
         self.check((2, 3), bias=True)
         self.check((2, 3), ddof=2)
         self.check((2, 3))
-        self.check((1, 3), fweights=(1, 4, 1))
-        self.check((1, 3), aweights=(1.0, 4.0, 1.0))
-        self.check((1, 3), bias=True, aweights=(1.0, 4.0, 1.0))
-        self.check((1, 3), fweights=(1, 4, 1),
-                   aweights=(1.0, 4.0, 1.0))
+
+    def test_cov_weighted(self):
+        self.check((1, 3), fweights=(1, 1, 2))
+        self.check((1, 3), ddof=0, aweights=(0.5, 1.0, 2.5))
+        self.check((3, 2), (3, 1), rowvar=False, ddof=1,
+                   fweights=(1, 2, 3), aweights=(1.0, 0.5, 2.0))
 
     def test_cov_warns(self):
         self.check_warns((2, 3), ddof=3)
