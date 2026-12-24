@@ -666,6 +666,29 @@ class TestCubicSpline:
         S = scp.interpolate.CubicSpline(x, y, bc_type='periodic')
         return S(1), S(1 + 2 * xp.pi)
 
+    @pytest.mark.parametrize('extrapolate', [None, 'periodic'])
+    @testing.numpy_cupy_allclose(scipy_name='scp')
+    def test_periodic_extrapolation(self, xp, scp, extrapolate):
+        # A periodic spline repeats with period x[-1] - x[0] outside the data
+        x = xp.arange(25.)
+        y = 10 + 5 * xp.sin(2 * xp.pi * x / 24) + xp.cos(x)
+        y[-1] = y[0]
+        S = scp.interpolate.CubicSpline(
+            x, y, bc_type='periodic', extrapolate=extrapolate)
+        q = xp.array([-30.5, -3., 12.5, 25.5, 30., 36., 47.5])
+        return S(q), S.integrate(0, 48)
+
+    @pytest.mark.parametrize('bc_type',
+                             ['not-a-knot', 'clamped', 'natural', 'periodic'])
+    @testing.numpy_cupy_allclose(scipy_name='scp', atol=1e-14)
+    def test_breakpoints(self, xp, scp, bc_type):
+        # The breakpoints are the data points
+        x = xp.array([0., 1., 2.5, 3., 4.5, 6., 7.])
+        y = xp.sin(x)
+        y[-1] = y[0]
+        S = scp.interpolate.CubicSpline(x, y, bc_type=bc_type)
+        return S.x, S.c
+
     @testing.numpy_cupy_allclose(scipy_name='scp')
     def test_second_derivative_continuity_gh_11758(self, xp, scp):
         # gh-11758: C2 continuity fail
