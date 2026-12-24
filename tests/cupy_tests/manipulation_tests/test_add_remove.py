@@ -294,6 +294,13 @@ class TestUnique:
             a, return_index=True, return_inverse=True, return_counts=True,
             axis=2)
 
+    @pytest.mark.parametrize('dtype', 'efd')
+    @testing.numpy_cupy_array_equal()
+    def test_unique_return_index_signed_nans(self, xp, dtype):
+        # NaNs of both signs; the NaN group's index is its first occurrence.
+        a = xp.array([-xp.nan, 2, xp.nan, 1, -xp.nan], dtype=dtype)
+        return xp.unique(a, return_index=True)
+
     @pytest.mark.parametrize('equal_nan', [True, False])
     @pytest.mark.parametrize('dtype', 'efdFD')
     @testing.numpy_cupy_array_equal()
