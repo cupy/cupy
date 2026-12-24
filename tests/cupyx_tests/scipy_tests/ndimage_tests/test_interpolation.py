@@ -276,22 +276,10 @@ class TestAffineTransform:
         matrix = xp.asfortranarray(matrix)
         return self._affine_transform(xp, scp, a, matrix)
 
-    def _hip_skip_invalid_condition(self):
-        # HIP int affine_transform: high-order spline + int cast diverges
-        # from scipy (especially uint8 wrap vs clamp at boundary).
-        if (runtime.is_hip
-                and self.matrix_shape in [(2,), (2, 2), (2, 3), (3, 3)]
-                and self.order in [2, 3, 4, 5]
-                and self.output in [None, 'empty']
-                and self.prefilter):
-            pytest.xfail('ROCm/HIP may have a bug')
-
     @testing.for_int_dtypes(no_bool=True)
     @testing.numpy_cupy_allclose(rtol={"default": 1e-7, numpy.float32: 1e-4},
                                  atol=1e-4, scipy_name='scp')
     def test_affine_transform_int(self, xp, scp, dtype):
-        self._hip_skip_invalid_condition()
-
         a = testing.shaped_random((100, 100), xp, dtype)
         matrix = _random_affine_matrix(self.matrix_shape, xp)
         out = self._affine_transform(xp, scp, a, matrix)
@@ -561,25 +549,10 @@ class TestRotate:
         a = xp.asfortranarray(a)
         return self._rotate(xp, scp, a)
 
-    def _hip_skip_invalid_condition(self):
-        if runtime.is_hip:
-            if (self.angle in [-10, 1000]
-                    and self.mode in ['constant', 'nearest', 'mirror']
-                    and self.output == numpy.float64
-                    and self.reshape):
-                pytest.xfail('ROCm/HIP may have a bug')
-            if (self.angle == -15
-                    and self.mode in [
-                        'nearest', 'grid-wrap', 'reflect', 'grid-mirror']
-                    and self.order == 3):
-                pytest.xfail('ROCm/HIP may have a bug')
-
     @testing.for_int_dtypes(no_bool=True)
     @testing.numpy_cupy_allclose(
         rtol={"default": 1e-7, numpy.float32: 1.25e-4}, scipy_name='scp')
     def test_rotate_int(self, xp, scp, dtype):
-        self._hip_skip_invalid_condition()
-
         a = testing.shaped_random((10, 10), xp, dtype)
         out = self._rotate(xp, scp, a)
         float_out = self._rotate(xp, scp, a.astype(xp.float64)) % 1
@@ -698,20 +671,10 @@ class TestShift:
         a = xp.asfortranarray(a)
         return self._shift(xp, scp, a)
 
-    def _hip_skip_invalid_condition(self):
-        if (runtime.is_hip
-                and self.cval == 1.0
-                and self.order == 3
-                and self.output in [None, 'empty']
-                and self.shift == 0.1):
-            pytest.xfail('ROCm/HIP may have a bug')
-
     @testing.for_int_dtypes(no_bool=True)
     @testing.numpy_cupy_allclose(rtol={"default": 1e-7, numpy.float32: 1e-4},
                                  atol=1e-4, scipy_name='scp')
     def test_shift_int(self, xp, scp, dtype):
-        self._hip_skip_invalid_condition()
-
         if self.mode == 'constant' and not xp.isfinite(self.cval):
             if self.output is None or self.output == 'empty':
                 # Non-finite cval with integer output array is not supported
@@ -808,6 +771,38 @@ class TestInterpolationInvalidCval:
         else:
             map_coordinates(a, coords, output=output, order=self.order,
                             mode=self.mode, cval=self.cval)
+
+
+@testing.parameterize(*testing.product({
+    'func': ['map_coordinates', 'affine_transform', 'rotate', 'shift',
+             'zoom'],
+}))
+@testing.with_requires('scipy')
+class TestIntegerOutputClamp:
+
+    _kwargs = {
+        'affine_transform': {'matrix': [[1.0, 0.1], [0.0, 0.8]],
+                             'offset': 0.3},
+        'rotate': {'angle': 17, 'reshape': False},
+        'shift': {'shift': (0, 0.4)},
+        'zoom': {'zoom': 2.3},
+    }
+
+    @testing.for_dtypes([numpy.int8, numpy.uint8, numpy.int16, numpy.uint16])
+    @testing.numpy_cupy_allclose(atol=1, scipy_name='scp')
+    def test_spline_overshoot_is_clamped(self, xp, scp, dtype):
+        info = numpy.iinfo(dtype)
+        edge = xp.full((8, 32), info.min, dtype=dtype)
+        edge[:, 16:] = info.max
+        func = getattr(scp.ndimage, self.func)
+        if self.func == 'map_coordinates':
+            coords = xp.indices((8, 40), dtype=xp.float64)
+            coords[1] *= 0.77
+            return func(edge, coords, order=3)
+        kwargs = dict(self._kwargs[self.func])
+        if self.func == 'affine_transform':
+            kwargs['matrix'] = xp.asarray(kwargs['matrix'])
+        return func(edge, order=3, **kwargs)
 
 
 @testing.with_requires('opencv-python')
