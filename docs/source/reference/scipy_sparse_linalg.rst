@@ -73,6 +73,7 @@ Eigenvalue problems:
 .. autosummary::
    :toctree: generated/
 
+   eigs
    eigsh
    lobpcg
 

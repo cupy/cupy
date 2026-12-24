@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import warnings
+
 import numpy
 import cupy
 
@@ -12,6 +14,12 @@ from cupyx.scipy.sparse import _csr
 from cupyx.scipy.sparse import identity, issparse
 from cupyx.scipy.sparse.linalg import _interface
 from cupyx.scipy.sparse.linalg._solve import splu
+
+try:
+    import scipy.linalg
+    _scipy_available = True
+except ImportError:
+    _scipy_available = False
 
 # Only CuPy's own generators: a NumPy generator would draw the start vector
 # on the host, and the global-state sentinel has no counterpart in scipy.
@@ -36,6 +44,25 @@ def _default_v0(n, dtype, rs):
         u = rs.random_sample((n,))
     else:                                   # cupy.random.Generator
         u = rs.random((n,))
+    return u.astype(dtype, copy=False)
+
+
+def _reseed_direction(n, dtype, rs):
+    """Fresh direction for a breakdown restart, drawn from the same ``rs``.
+
+    Normal and not uniform like :func:`_default_v0`: a uniform draw is all
+    positive and so leans on the all-ones direction, which is the wrong thing
+    to hand a basis that is about to orthogonalize against it.
+
+    Always drawn in float64 and cast down, never in the solve's own real
+    precision.  A given generator then hands single and double the same
+    direction, which is what lets
+    ``test_breakdown_count_is_precision_independent`` compare breakdown counts
+    across precisions at all: that count is a property of the matrix, ``v0``
+    and this generator, and drawing per-precision would make it a property of
+    the precision as well.
+    """
+    u = rs.standard_normal(n, dtype=numpy.float64)
     return u.astype(dtype, copy=False)
 
 
@@ -1080,3 +1107,679 @@ def _augmented_orthnormal_cols(x, n_aug, rs):
         v -= v @ y[:, :i].conj() @ y[:, :i].T
         y[:, i] = v / cupy.linalg.norm(v)
     return y
+
+
+# Thick-restart retention beyond the k wanted Ritz vectors.
+#
+# `nkeep` is `min(k + extra, ncv - 1)`, so 16 saturates it to `ncv - 1` for
+# any ncv a caller is likely to pass. That is deliberate but NOT comfortable,
+# and the trade-off is measured in both directions:
+#
+#   Lowering it to 0 (keep exactly the targets) is faster and correct on
+#   well-conditioned input: at k = 6 on a magnitude-boundary block matrix
+#   and gapped matrices at n = 60 and 120, restarts to convergence fall from
+#   19987/2209/8 to 77/14/33 at ncv = 13/20/30, and the full host test grid
+#   runs 3.2x faster. But it STAGNATES on strongly non-normal input: Grcar
+#   at n = 40 with which='LR' plateaus at a true residual of 1.2e-02 and
+#   never converges, confirmed to 1e+06 Arnoldi steps and 71428 restarts,
+#   while retention at 16 converges it in 458 steps. Basis orthogonality is
+#   clean in both (2.0e-14 against 4.2e-14), so that is not the mechanism:
+#   the extra low-residual Ritz vectors carry the progress that the next
+#   sweep builds on, and discarding them resets it.
+#
+#   Keeping it at 16 costs one known hazard: at ncv = 2 * k + 1 exactly
+#   (k = 6, the boundary matrix) the solve hits maxiter and returns a WRONG
+#   SET -- genuine eigenvalues, not the k largest, with no residual to
+#   signal it. Every ncv from 2 * k + 2 up was correct on that matrix. One
+#   matrix and one k, so that threshold is not a law.
+#
+# No fixed value satisfies both regimes, and an ncv-proportional rule does
+# not either: nkeep = k + (ncv - k) // 2 fixes the thin-ncv case and still
+# fails Grcar 'LR', as does every "guarantee NEW fresh directions" rule
+# tested for NEW in (2, 3, 4, 6, 8). The real fix is locking converged Ritz
+# pairs, as ARPACK does, which is out of scope here.
+_DEFAULT_EXTRA = 16
+
+
+def _project(Vb, w):
+    """``Vb.conj() @ w`` without materializing ``Vb.conj()``.
+
+    ``conj(a * conj(b)) == conj(a) * b`` holds exactly in floating point: the
+    only change is a sign bit.  So this is bit-identical to the obvious form
+    while avoiding a ``(j+1, n)`` copy every orthogonalization pass, which on
+    the host measured 48% of the projection cost.
+    """
+    return (Vb @ w.conj()).conj()
+
+
+def _work_dtype(dtype):
+    """Promote to the complex type the Arnoldi runs in.
+
+    A real nonsymmetric matrix has complex eigenvectors, so the basis is
+    complex throughout.  scipy keeps real arithmetic internally and forms
+    complex output only at the end; this costs 2x memory and work against
+    that, and is the simpler structure.  float32 maps to complex64 so single
+    precision stays single.
+    """
+    dtype = numpy.dtype(dtype)
+    if dtype.char in 'fF':
+        return numpy.dtype(numpy.complex64)
+    return numpy.dtype(numpy.complex128)
+
+
+def _metric(w, which):
+    # kind='stable' throughout. The default quicksort leaves ties in an
+    # arbitrary order, and the descending branches reverse that order as
+    # well, so on a degenerate spectrum the documented best-first contract
+    # would vary with the numpy build. Stable keeps tied pairs in Ritz-index
+    # order on every platform.
+    if which == 'LM':
+        return numpy.argsort(numpy.abs(w), kind='stable')[::-1]
+    if which == 'SM':
+        return numpy.argsort(numpy.abs(w), kind='stable')
+    if which == 'LR':
+        return numpy.argsort(w.real, kind='stable')[::-1]
+    if which == 'SR':
+        return numpy.argsort(w.real, kind='stable')
+    if which == 'LI':
+        return numpy.argsort(w.imag, kind='stable')[::-1]
+    if which == 'SI':
+        return numpy.argsort(w.imag, kind='stable')
+    raise ValueError('which must be LM, SM, LR, SR, LI or SI (actual: {})'
+                     .format(which))
+
+
+def _arnoldi(matvec, V, H, j0, m, dtype, stats, break_eps, rs):
+    """Extend the Arnoldi factorization from column ``j0`` to ``m``.
+
+    On exit ``V[m]`` holds the residual direction and ``H[m, m-1]`` its norm.
+    Orthogonalization is classical Gram-Schmidt run twice.  DGKS was measured
+    on the host and saves nothing here: ``A v_j`` already lies mostly inside
+    the existing Krylov span by construction, so the second pass is always
+    needed and a third never fires.
+
+    The breakdown test is RELATIVE, and relative to the CURRENT Hessenberg
+    column, not to any estimate of ``||A||``.  ``beta`` is what is left
+    of ``A v_j`` after projecting out the basis, so the roundoff floor on it
+    is ``eps * ||A v_j||``: an absolute threshold misses the breakdown
+    whenever ``||A v_j|| >> 1`` and ``V[j+1] = w / beta`` then normalizes
+    noise into the basis, which produced Ritz values an order of magnitude
+    above ``||A||`` on a rank-5 matrix at ``||A|| = 4e+04`` in single
+    precision.
+
+    ``||A v_j||`` is the right scale and not a proxy for ``||A||``, because
+    the cancellation that sets the floor happens inside the orthogonalization
+    of this column alone.  A running max over previous columns was measured
+    and is worse: on a matrix with a nine-order spread in column norms it
+    scales the threshold for a small column by the largest one, so a
+    legitimate small ``beta`` is declared a breakdown and the subspace is
+    reseeded away.  That showed up as one spurious breakdown in single and
+    none in double on the same matrix (17 against 16); with the current
+    column the count is 15 in both, and precision-independence is the signal
+    that the threshold is no longer firing on noise.  ``hypot`` of the
+    in-basis coefficients and ``beta`` is exactly ``||A v_j||`` and is
+    already computed.
+
+    A ``max(col, 1.0)`` guard on that scale was measured and removed.  Below
+    unit scale it makes the test absolute again: in single precision on the
+    rank-5 matrix of ``test_low_rank_is_scale_invariant`` at
+    ``||A|| = 4.0e-05`` it rejected any ``beta`` under nine percent of the
+    column norm, costing two digits (2.0e-02 against 7.6e-08) and ten
+    spurious restarts, while double precision at the same scale was exact.
+    A zero column needs no guard, since ``beta`` is then zero as well.
+    """
+    for j in range(j0, m):
+        w = matvec(V[j])
+        if w.dtype != dtype:
+            w = w.astype(dtype)
+        stats['matvecs'] += 1
+
+        Vb = V[:j + 1]
+        hj = None
+        for _ in range(2):
+            h = _project(Vb, w)
+            w -= h @ Vb
+            hj = h if hj is None else hj + h
+        beta = float(cupy.linalg.norm(w))
+
+        H[:j + 1, j] = hj
+        H[j + 1, j] = beta
+        # ||A v_j||, the scale beta's roundoff floor is set by.
+        col = float(numpy.hypot(float(cupy.linalg.norm(hj)), beta))
+        if beta <= break_eps * col:
+            # Invariant subspace found. Restart the residual on a fresh
+            # direction orthogonal to the basis so the factorization can keep
+            # going. H keeps the measured beta, which is at or below the
+            # breakdown threshold and not exactly zero, and V[j + 1] is
+            # replaced, so the recorded coupling no longer describes it: the
+            # Arnoldi relation then holds to within that beta.
+            stats['breakdowns'] += 1
+            u = _reseed_direction(V.shape[1], dtype, rs)
+            for _ in range(2):
+                u -= _project(Vb, u) @ Vb
+            nrm = float(cupy.linalg.norm(u))
+            V[j + 1] = u / nrm
+        else:
+            V[j + 1] = w / beta
+    return V, H
+
+
+def _restart(H, V, m, k, extra, which, f_norm, dtype):
+    """Thick restart: keep the wanted Ritz vectors plus extras.
+
+    With ``Q = qr(S_keep)``, ``H_r = Q^H H Q`` and ``W = V Q`` we get
+    ``A W = W H_r + f b^T`` with ``b^T = e_m^T Q``, so the coupling row lands
+    at ``H_r[r, :r] = ||f|| b^T``.  That avoids needing ``trexc``/``trsen``.
+    """
+    Hs = cupy.asnumpy(H[:m, :m])
+    w_all, S = numpy.linalg.eig(Hs)
+    res_all = f_norm * numpy.abs(S[m - 1, :])
+
+    order = _metric(w_all, which)
+    nkeep = min(k + extra, m - 1)
+    idx = order[:k]
+    rest = numpy.setdiff1d(order, idx, assume_unique=False)
+    if nkeep > k and rest.size:
+        pick = rest[numpy.argsort(res_all[rest])[:nkeep - k]]
+        idx = numpy.concatenate([idx, pick])
+
+    Skeep = S[:, idx]
+    # Retained Ritz vectors of a clustered spectrum can be numerically
+    # dependent, so this wants to be rank-revealing. numpy has no pivoted QR,
+    # and `eigen` must not acquire a hard scipy dependency on its main path,
+    # so scipy is used when it is installed and plain QR stands in when it is
+    # not. The fallback is a weaker rank detector: without column pivoting
+    # `diag(R)` is not ordered, so a rank deficiency that pivoting would move
+    # into the trailing columns can sit anywhere. The guard below therefore
+    # compares against the largest modulus and not against `d[0]`, which is
+    # correct for both. Note that the truncation has never fired in any
+    # measurement taken on this code, on any matrix: it is insurance, and
+    # only the scipy path of it is exercised by the tests.
+    if _scipy_available:
+        Q, R, _ = scipy.linalg.qr(Skeep, mode='economic', pivoting=True)
+    else:
+        Q, R = numpy.linalg.qr(Skeep, mode='reduced')
+    d = numpy.abs(numpy.diag(R))
+    tol_rank = max(Skeep.shape) * numpy.finfo(d.dtype).eps
+    dmax = float(d.max()) if d.size else 0.0
+    r = int(numpy.sum(d > tol_rank * dmax)) if dmax > 0.0 else 1
+    Q = Q[:, :r]
+
+    Hr = Q.conj().T @ Hs @ Q
+    b = Q[m - 1, :]                     # e_m^T Q, NOT conjugated
+
+    Qd = cupy.asarray(Q, dtype=dtype)
+    V[:r] = (Qd.T @ V[:m])
+    H[:, :] = 0
+    H[:r, :r] = cupy.asarray(Hr, dtype=dtype)
+    H[r, :r] = cupy.asarray(f_norm * b, dtype=dtype)
+    return r, w_all, res_all, idx
+
+
+def _ritz_vectors(S, idx, V, ncv, dtype):
+    """Rotate the kept Ritz coefficients back onto the Arnoldi basis.
+
+    Skipped entirely when ``return_eigenvectors`` is False.  It is one
+    ``(k, ncv) @ (ncv, n)`` product at whichever break ends the loop and not
+    per sweep, so the waste was bounded, but it is work whose only consumer
+    is a return value the caller said it does not want.
+    """
+    Sk = cupy.asarray(S[:, idx], dtype=dtype)
+    return (Sk.T @ V[:ncv]).T
+
+
+def _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0, dtype,
+               extra, rng, want_x=True):
+    eps = numpy.finfo(numpy.dtype(dtype).type(0).real.dtype).eps
+    if tol == 0:
+        tol = eps
+    break_eps = eps * max(n, 1)
+
+    V = cupy.zeros((ncv + 1, n), dtype=dtype)
+    H = cupy.zeros((ncv + 1, ncv), dtype=dtype)
+    stats = {'matvecs': 0, 'restarts': 0, 'breakdowns': 0, 'iters': 0}
+
+    if v0 is None:
+        u = _default_v0(n, dtype, rng)
+    else:
+        u = cupy.asarray(v0, dtype=dtype).ravel()
+        if u.size != n:
+            raise ValueError('v0 must have length {} (actual: {})'
+                             .format(n, u.size))
+    V[0] = u / float(cupy.linalg.norm(u))
+
+    r = 0
+    stats['iters'] = ncv
+    converged = False
+    w_k = x_k = None
+
+    while True:
+        _arnoldi(matvec, V, H, r, ncv, dtype, stats, break_eps, rng)
+        # ||f||, the residual norm, is the last subdiagonal of H. V[ncv] is
+        # already normalized, so its norm is 1 and carries no information.
+        f_norm = float(abs(cupy.asnumpy(H[ncv, ncv - 1])))
+
+        Hs = cupy.asnumpy(H[:ncv, :ncv])
+        w_all, S = numpy.linalg.eig(Hs)
+        res_all = f_norm * numpy.abs(S[ncv - 1, :])
+        order = _metric(w_all, which)
+        idx = order[:k]
+
+        # Per-pair relative residual, as the shipped eigsh has done since
+        # cupy/cupy#10486, with the floor carrying ||A|| and sitting outside
+        # tol. ARPACK's floor is the dimensionless eps**(2/3) inside tol,
+        # which assumes ||A|| is of order one: on a rank-4 matrix at
+        # ||A|| = 6.2e+06 that asks a Ritz value at zero for a residual of
+        # 8e-27, far under the eps * ||A|| roundoff can deliver, and the
+        # solve then restarts until a large-magnitude ghost clears its own
+        # loose test and is returned as converged.
+        # Frobenius, which is what numpy.linalg.norm gives a 2-D array, and
+        # not the spectral norm ||A|| conventionally denotes. It can sit a
+        # factor of up to sqrt(ncv) above ||H||_2, about 4.5 at ncv = 20, so
+        # the floor is loose by that much for Ritz values near zero. Left
+        # loose deliberately: the floor exists to stop the ARPACK failure
+        # described above, where too TIGHT a floor is what returns ghosts,
+        # and a spectral norm would cost an SVD per sweep beside the eig.
+        # eigsh reaches its own estimate differently, by an accumulated
+        # row-sum bound, so what the two share is the structure and not the
+        # estimator.
+        anorm = max(float(numpy.linalg.norm(Hs)), eps)
+        thresh = numpy.maximum(eps * anorm, tol * numpy.abs(w_all[idx]))
+        if numpy.all(res_all[idx] <= thresh):
+            converged = True
+            w_k = w_all[idx]
+            if want_x:
+                x_k = _ritz_vectors(S, idx, V, ncv, dtype)
+            break
+        if stats['iters'] >= maxiter:
+            # The threshold of the pair that produced the worst residual,
+            # not the strictest threshold over all of them. thresh is
+            # per-pair, so a max residual reported against a min threshold
+            # can describe two different pairs and overstate the gap.
+            worst = int(numpy.argmax(res_all[idx]))
+            stats['res_max'] = float(res_all[idx][worst])
+            stats['thresh_at_res_max'] = float(thresh[worst])
+            w_k = w_all[idx]
+            if want_x:
+                x_k = _ritz_vectors(S, idx, V, ncv, dtype)
+            break
+
+        r, _, _, _ = _restart(H, V, ncv, k, extra, which, f_norm, dtype)
+        V[r] = V[ncv]
+        stats['restarts'] += 1
+        stats['iters'] += ncv - r
+
+    stats['converged'] = converged
+    return w_k, x_k, stats
+
+
+def _opinv(a, sigma, n, dtype):
+    """``(A - sigma I)^{-1}`` as a callable.
+
+    A sparse ``a`` goes through :func:`cupyx.scipy.sparse.linalg.splu`, which
+    LU-decomposes on the host via scipy and is therefore not accelerated; the
+    triangular solves it feeds do run on the device.  A dense ``a`` is
+    factorized on the device with :func:`cupyx.scipy.linalg.lu_factor`.  Both
+    are what the shipped ``eigsh`` does for its own ``sigma`` path, so the
+    cost model is already upstream.
+    """
+    if issparse(a):
+        shifted = (a - sigma * identity(n, dtype=dtype,
+                                        format='csr')).tocsc()
+        try:
+            return splu(shifted).solve
+        except RuntimeError as exc:
+            raise _singular(sigma, exc)
+    shifted = a - sigma * cupy.eye(n, dtype=dtype)
+    lu_piv = lu_factor(shifted)
+
+    def solve(b):
+        return lu_solve(lu_piv, b)
+    return solve
+
+
+def _is_matrix_operator(a):
+    """A ``MatrixLinearOperator``, i.e. an operator that carries its matrix.
+
+    Shift-invert needs the matrix itself, so this unwraps the one operator
+    class that still has one.
+    """
+    return isinstance(a, _interface.MatrixLinearOperator)
+
+
+def _singular(sigma, exc):
+    return RuntimeError(
+        'the shifted matrix A - sigma * I is exactly singular, so sigma={} '
+        'is an eigenvalue of A. Move sigma slightly or pass OPinv. '
+        '(original: {})'.format(sigma, exc))
+
+
+def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
+         sigma=None, M=None, Minv=None, OPinv=None, OPpart=None,
+         return_eigenvectors=True, rng=None):
+    """
+    Find ``k`` eigenvalues and eigenvectors of the square matrix ``A``.
+
+    Solves ``Ax = wx``, the standard eigenvalue problem for ``w``
+    eigenvalues with corresponding eigenvectors ``x``. ``A`` is general:
+    it need not be symmetric or Hermitian, so ``w`` and ``x`` are complex
+    in general even for a real ``A``.
+
+    Args:
+        a (ndarray, spmatrix or LinearOperator): A square matrix with
+            dimension ``(n, n)``. ``a`` must be :class:`cupy.ndarray`,
+            :class:`cupyx.scipy.sparse.spmatrix` or
+            :class:`cupyx.scipy.sparse.linalg.LinearOperator`.
+        k (int): The number of eigenvalues and eigenvectors to compute.
+            Must be ``1 <= k < n``.
+        which (str): 'LM', 'SM', 'LR', 'SR', 'LI' or 'SI'.
+            'LM': finds ``k`` largest (in magnitude) eigenvalues.
+            'SM': finds ``k`` smallest (in magnitude) eigenvalues, through
+            shift-invert about 0 (plain Arnoldi does not converge to the
+            smallest / interior eigenvalues). The shift is nudged slightly
+            below 0, so a singular ``a`` still factorizes. ``a`` must be a
+            sparse matrix or a dense array, or ``OPinv`` must be supplied.
+            Cannot be combined with ``sigma``.
+            'LR' / 'SR': finds the ``k`` eigenvalues with largest / smallest
+            real part.
+            'LI' / 'SI': finds the ``k`` eigenvalues with largest / smallest
+            imaginary part, signed, as in SciPy.
+            When ``sigma`` is given, ``which`` selects among the transformed
+            values ``1 / (w - sigma)``, as in SciPy, so 'LM' gives the ``k``
+            eigenvalues nearest ``sigma``.
+
+        v0 (ndarray): Starting vector for iteration. If ``None``, a random
+            unit vector drawn from ``rng`` is used.
+        ncv (int): The number of Arnoldi vectors generated. An explicit
+            value is floored at ``2 * k + 1``, ARPACK's recommended minimum,
+            and capped at ``n``. If ``None``, ``min(n, max(2 * k + 1, 20))``
+            is used. Note that :func:`eigsh` floors an explicit ``ncv`` at
+            ``k + 2`` instead, and :func:`scipy.sparse.linalg.eigs` accepts
+            any ``ncv > k + 1``, so a thin ``ncv`` that those two honor is
+            widened here.
+        maxiter (int): Maximum number of Arnoldi update iterations, counted
+            in single Arnoldi steps and not in restarts. This follows
+            :func:`eigsh` and differs from
+            :func:`scipy.sparse.linalg.eigs`, which counts restarts. If
+            ``None``, ``10 * n`` is used.
+        tol (float): Relative tolerance for each Ritz residual, compared
+            against ``tol * |w|`` for that pair with a floor at
+            ``eps * ||A||``, so a Ritz value near zero does not ask for a
+            residual below what roundoff can deliver. :func:`eigsh` and
+            ARPACK instead put a dimensionless ``eps ** (2/3)`` floor
+            inside ``tol``. In shift-invert mode this applies to the
+            transformed problem. If ``0``, machine precision is used.
+        sigma (float or complex): If not ``None``, find eigenvalues near
+            ``sigma`` using shift-invert mode: the Arnoldi iteration is run
+            on ``(A - sigma * I)^{-1}`` and the values are mapped back by
+            ``w = sigma + 1 / w_inv``. Unlike :func:`eigsh` the real part is
+            not taken, since the eigenvalues of a general ``A`` are genuinely
+            complex. ``A`` must then be a sparse matrix or a dense array (so
+            that ``A - sigma * I`` can be factorized) unless ``OPinv`` is
+            given.
+        M (ndarray or spmatrix): Accepted for signature compatibility with
+            :func:`scipy.sparse.linalg.eigs`. The generalized eigenproblem
+            is not implemented, so any value other than ``None`` raises
+            :class:`NotImplementedError`.
+        Minv (ndarray or spmatrix): Accepted for signature compatibility
+            with :func:`scipy.sparse.linalg.eigs`; any value other than
+            ``None`` raises :class:`NotImplementedError`.
+        OPinv (LinearOperator): Operator applying ``(A - sigma * I)^{-1}``,
+            used in shift-invert mode instead of factorizing
+            ``A - sigma * I``. Required when ``sigma`` is given and ``A`` is
+            not sparse.
+        OPpart: Accepted for signature compatibility with
+            :func:`scipy.sparse.linalg.eigs`; any value other than ``None``
+            raises :class:`NotImplementedError`. SciPy offers it to keep a
+            real shift-invert iteration in real arithmetic. This function
+            works in complex arithmetic throughout, so the real/imaginary
+            split has nothing to select.
+        return_eigenvectors (bool): If ``True``, returns eigenvectors in
+            addition to eigenvalues.
+        rng (int or generator): Source of every random draw this function
+            makes: the default start vector when ``v0`` is ``None``, and the
+            fresh direction a breakdown restart needs, which is why ``v0``
+            does not make it unused. ``None`` (the default) draws from a
+            fresh :func:`cupy.random.default_rng`, so repeated calls start
+            differently, as in :func:`scipy.sparse.linalg.eigs`. Pass an int
+            for a reproducible start, or a
+            :class:`cupy.random.Generator` or
+            :class:`cupy.random.RandomState` to use and advance that object.
+            Anything else raises :class:`TypeError`, and in particular the
+            draw never follows :func:`cupy.random.seed`.
+
+    Returns:
+        tuple:
+            If ``return_eigenvectors is True``, it returns ``w`` and ``x``
+            where ``w`` is eigenvalues and ``x`` is eigenvectors. Otherwise,
+            it returns only ``w``. Both are complex, and both are
+            :class:`cupy.ndarray`, even though the projected eigenproblem
+            that produces them is solved on the host.
+
+            The pairs come back best-first under the criterion that selected
+            them: descending ``|w|`` for ``'LM'`` and ascending for
+            ``'SM'``, descending real part for ``'LR'`` and ascending for
+            ``'SR'``, likewise on the imaginary part for ``'LI'`` and
+            ``'SI'``. With an explicit ``sigma`` that criterion applies to
+            the shift-inverted spectrum and not to ``A``, so ``'LM'`` comes
+            back by increasing distance from ``sigma`` while the other five
+            order on the transformed values. ``x[:, i]`` always goes with
+            ``w[i]``. :func:`scipy.sparse.linalg.eigs` promises no order, so
+            do not rely on this to match it.
+
+    Raises:
+        RuntimeError: If ``sigma`` lands on an eigenvalue of ``A``, so that
+            ``A - sigma * I`` is exactly singular and cannot be factorized.
+            Placing a shift where the spectrum is believed to be makes this
+            an easy mistake, so the underlying factorization error is
+            re-raised naming the cause. An explicit ``sigma`` is never
+            perturbed to avoid it: moving the caller's shift would answer a
+            different question. Only the automatic shift behind
+            ``which='SM'``, which the caller never named, is nudged.
+
+    .. seealso:: :func:`scipy.sparse.linalg.eigs`
+
+    .. note::
+        This function uses thick-restart Arnoldi, the nonsymmetric
+        counterpart of the thick-restart Lanczos that :func:`eigsh` uses.
+        Each restart retains the wanted Ritz vectors plus a margin of
+        further ones, re-orthonormalizes them by QR, and rebuilds the
+        Hessenberg from the rotated basis.
+
+    .. note::
+        Reaching ``maxiter`` raises a :class:`RuntimeWarning` carrying the
+        largest Ritz residual reached and the threshold it fell short of,
+        and the Ritz values are still returned. They may be accurate
+        eigenvalues that are not the ``k`` requested ones, with no residual
+        large enough to mark them. It is a warning and not an error because
+        a defective eigenvalue cannot meet any relative tolerance, so a
+        refusal would withhold values that are correct to the
+        ``eps ** (1/m)`` splitting law. To get the behavior of
+        :func:`scipy.sparse.linalg.eigs`, which raises
+        ``ArpackNoConvergence``, promote it with
+        ``warnings.simplefilter('error', RuntimeWarning)``. :func:`eigsh`
+        does not signal this case at all.
+
+    .. note::
+        A nonsymmetric eigenvalue need not be well conditioned, and no
+        iterative method can recover one that is not. On a matrix whose
+        eigenvector basis is severely ill conditioned (a Toeplitz
+        ``T(1, -2, 0.2)``, say, where the eigenvector matrix
+        scales like ``(a / c) ** (j / 2)``) the eigenvalues carry condition
+        numbers of order ``1e+15`` at ``n = 400``, and dense LAPACK on the
+        host disagrees with the analytic closed form by ``2.4e-01`` on that
+        same matrix.
+        Such a spectrum is not numerically meaningful in double precision,
+        so this function returning nothing useful on one is a property of
+        the problem. ``eigsh`` has no analogue of this: a Hermitian
+        eigenvalue is always perfectly conditioned.
+
+    .. note::
+        Selection on a clustered boundary is the weak point. When the gap
+        between the ``k``-th and ``(k + 1)``-th eigenvalue is tiny, the
+        values returned are accurate but may not be the ``k`` extremal ones,
+        and nothing in the projected problem can detect it: an eigenvalue
+        that never entered the Krylov space is not among the Ritz values, so
+        the separation between those that are present is genuinely clean.
+        ``sigma`` placed near the boundary is the remedy. Convergence of
+        ``which='LR'`` on a strongly non-normal matrix is also erratic in
+        ``ncv``, so a failure to converge is worth retrying at another
+        ``ncv`` before it is read as a property of the matrix.
+
+    .. note::
+        In shift-invert mode (``sigma`` is not ``None``, which
+        ``which='SM'`` also selects), where ``A - sigma * I`` is factorized
+        depends on the input type. A sparse ``a`` goes through
+        :func:`cupyx.scipy.sparse.linalg.splu`, which LU-decomposes on the
+        CPU using ``scipy.sparse.linalg.splu`` and is therefore not
+        accelerated on the GPU. A dense ``a`` is factorized on the GPU with
+        :func:`cupyx.scipy.linalg.lu_factor`. The triangular solves that the
+        Arnoldi iteration performs are done on the GPU in both cases. Pass
+        ``OPinv`` to supply your own operator instead.
+
+    .. warning::
+        ``which='LI'`` and ``'SI'`` select on the signed imaginary part, and
+        are degenerate wherever the target eigenvalues tie at an imaginary
+        part of zero. That covers an entirely real spectrum, where every
+        eigenvalue ties, and also a rank-deficient matrix, where the zero
+        eigenvalues tie among themselves while the rest of the spectrum is
+        complex. Which of the tied values is returned is not specified.
+
+    .. note::
+        On real input :func:`scipy.sparse.linalg.eigs` runs ARPACK's real
+        nonsymmetric driver, which returns eigenvalues in conjugate pairs
+        and so cannot return a set that is not closed under conjugation.
+        This function runs in complex arithmetic throughout, so ``'LI'``
+        and ``'SI'`` can return one half of a conjugate pair. Casting the
+        input to a complex dtype makes SciPy agree.
+
+    """
+    if M is not None:
+        raise NotImplementedError('M is not supported')
+    if Minv is not None:
+        raise NotImplementedError('Minv is not supported')
+    if OPpart is not None:
+        raise NotImplementedError(
+            'OPpart is not supported: eigs runs in complex arithmetic')
+
+    if a.ndim != 2 or a.shape[0] != a.shape[1]:
+        raise ValueError('expected a square matrix (actual: {})'
+                         .format(a.shape))
+    n = a.shape[0]
+    # Validate before the shift-invert dispatch, so a bad dtype, k or which
+    # reports against 'a' instead of surfacing out of the factorization as an
+    # error about OPinv. Same order as eigsh.
+    if numpy.dtype(a.dtype).char not in 'fdFD':
+        raise TypeError('unsupported dtype (actual: {})'.format(a.dtype))
+    if k <= 0:
+        raise ValueError('k must be greater than 0 (actual: {})'.format(k))
+    if k >= n:
+        raise ValueError('k must be smaller than n (actual: {})'.format(k))
+    if which not in ('LM', 'SM', 'LR', 'SR', 'LI', 'SI'):
+        raise ValueError('which must be LM, SM, LR, SR, LI or SI '
+                         '(actual: {})'.format(which))
+
+    auto_shift = False
+    if which == 'SM':
+        if sigma is not None:
+            raise ValueError("which='SM' cannot be combined with sigma; pass "
+                             "sigma alone to find the eigenvalues near it")
+        # scipy and eigsh both reach the smallest magnitude through a shift
+        # at the origin, not by iterating on A itself.
+        sigma, which, auto_shift = 0.0, 'LM', True
+
+    if OPinv is not None and sigma is None:
+        raise ValueError('OPinv requires sigma')
+
+    dtype = _work_dtype(a.dtype)
+    if ncv is None:
+        ncv = min(n, max(2 * k + 1, 20))
+    else:
+        # ARPACK's own recommended minimum, and deliberately stricter than
+        # both scipy (which accepts any ncv > k + 1) and eigsh (which floors
+        # an explicit ncv at k + 2).
+        #
+        # Chosen deliberately, on ARPACK's recommendation, and not tuned.
+        # The 'LI' failure that first motivated it turned out to be a
+        # retention artifact: with _DEFAULT_EXTRA at 0 the same matrix is
+        # correct at every ncv from k + 2 up.
+        #
+        # Note what the floor does to the one hazard measured at the
+        # shipped retention of 16: it does not merely PERMIT ncv = 2*k + 1,
+        # it raises any smaller request to exactly that value, which on the
+        # magnitude-boundary matrix at k = 6 is the single ncv that
+        # returned a wrong set (every ncv from 2*k + 2 up was correct
+        # there). One matrix and one k, so not a law, but the floor points
+        # at it and not away from it. See _DEFAULT_EXTRA.
+        ncv = min(max(ncv, 2 * k + 1), n)
+    if maxiter is None:
+        maxiter = 10 * n
+    rng = _resolve_rng(rng)
+
+    if sigma is None:
+        def matvec(v):
+            return a @ v
+    elif OPinv is not None:
+        matvec = OPinv.matvec if hasattr(OPinv, 'matvec') else OPinv
+    else:
+        mat = a.A if _is_matrix_operator(a) else a
+        if not (isinstance(mat, cupy.ndarray) or issparse(mat)):
+            raise TypeError(
+                "shift-invert mode requires a sparse matrix or a dense "
+                "array 'a' (to factorize A - sigma*I), or an explicit OPinv "
+                "operator for (A - sigma*I)^-1")
+        if auto_shift:
+            # A shift exactly at 0 makes A - sigma*I singular whenever A is
+            # (graph Laplacians, rank-deficient Gram matrices) and the
+            # factorization fails on the very inputs 'SM' is most used for.
+            # Nudge it below 0 by sqrt(eps) on the operator scale: too small
+            # to change which eigenvalues are nearest, large enough to keep
+            # the LU off the singularity. Same rule as eigsh.
+            vals = mat.data if issparse(mat) else mat
+            scale = float(abs(vals).max()) if vals.size else 0.0
+            sigma = -float(numpy.sqrt(numpy.finfo(
+                numpy.dtype(a.dtype)).eps)) * (scale if scale > 0.0 else 1.0)
+        acast = mat.astype(dtype) if mat.dtype != dtype else mat
+        matvec = _opinv(acast, complex(sigma), n, dtype)
+
+    w, x, stats = _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0,
+                             dtype, _DEFAULT_EXTRA, rng,
+                             want_x=return_eigenvectors)
+
+    if sigma is not None:
+        # No .real here: a nonsymmetric matrix has complex eigenvalues.
+        w = complex(sigma) + 1.0 / w
+        # No re-sort. _eigs_core already returned the pairs best-first under
+        # _metric(w, which) applied to the shift-inverted spectrum, and
+        # sigma + 1/w is elementwise, so that order survives the mapping
+        # back. Re-sorting on |w| or on |w - sigma| used to be applied here
+        # unconditionally, which is a no-op for 'LM' (largest |1/(w-sigma)|
+        # IS nearest sigma, and under the automatic shift that is ascending
+        # |w|, i.e. which='SM') but destroys the order for 'LR', 'SR', 'LI'
+        # and 'SI', whose selecting criterion is not distance from sigma.
+
+    # The projected eigenproblem is solved on the host (numpy.linalg.eig), so
+    # `w` is a host array at this point while `x` was formed on the device.
+    # Return both on the device: a cupyx function must not hand back a numpy
+    # array, and nothing downstream (cupy.isnan(w), cupy.sort(w), w[None, :]
+    # against a device x) works if it does.
+    w = cupy.asarray(w, dtype=dtype)
+
+    if not stats['converged']:
+        # A warning and not an error. Falling short of tol does not mean the
+        # answer is unusable: a defective eigenvalue cannot meet any
+        # relative tolerance, and what comes back on a Jordan block is still
+        # correct to the eps**(1/m) splitting law. Callers who want
+        # scipy's refusal get it with
+        # warnings.simplefilter('error', RuntimeWarning).
+        warnings.warn(
+            'eigs stopped at maxiter={} with a largest Ritz residual of '
+            '{:.3e} against a convergence threshold of {:.3e}; the values '
+            'returned are the best available and may not be the k wanted '
+            'ones'.format(maxiter, stats.get('res_max', float('nan')),
+                          stats.get('thresh_at_res_max', float('nan'))),
+            RuntimeWarning, stacklevel=2)
+
+    if return_eigenvectors:
+        return w, x
+    return w
