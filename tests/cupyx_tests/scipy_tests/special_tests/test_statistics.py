@@ -127,6 +127,21 @@ class TestSpecial(_TestBase):
         assert float(boxcox1p(-1, -5)) == -numpy.inf
         assert numpy.isnan(float(boxcox1p(-1.1, 5)))
 
+    @pytest.mark.parametrize('x, lmbda', [(100.0, 155.0), (0.01, -155.0)])
+    def test_boxcox_premature_overflow(self, x, lmbda):
+        # Cases from XSF where x**lmbda overflows but the result is finite.
+        special = cupyx.scipy.special
+        expected = numpy.copysign(6.451612903225806e307, lmbda)
+
+        y = special.boxcox(x, lmbda)
+        testing.assert_allclose(y, expected, rtol=1e-12)
+        testing.assert_allclose(special.inv_boxcox(y, lmbda), x, rtol=1e-14)
+
+        y = special.boxcox1p(x - 1, lmbda)
+        testing.assert_allclose(y, expected, rtol=1e-12)
+        testing.assert_allclose(
+            special.inv_boxcox1p(y, lmbda), x - 1, rtol=1e-14)
+
 
 @testing.with_requires('scipy')
 class TestFusionSpecial(_TestBase):
