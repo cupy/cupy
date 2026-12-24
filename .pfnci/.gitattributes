@@ -66,6 +66,8 @@
 /linux/tests/cuda13x-py315t.sh linguist-generated
 /linux/tests/rocm-7-14.Dockerfile linguist-generated
 /linux/tests/rocm-7-14.sh linguist-generated
+/linux/tests/rocm-10-2.Dockerfile linguist-generated
+/linux/tests/rocm-10-2.sh linguist-generated
 /linux/tests/cuda-slow.Dockerfile linguist-generated
 /linux/tests/cuda-slow.sh linguist-generated
 /linux/tests/cuda-example.Dockerfile linguist-generated
