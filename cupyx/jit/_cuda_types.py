@@ -227,9 +227,9 @@ class SharedMem(ArrayBase):
             alignment: int | None = None,
     ) -> None:
         if not (isinstance(size, int) or size is None):
-            raise 'size of shared_memory must be integer or `None`'
+            raise TypeError('size of shared_memory must be integer or `None`')
         if not (isinstance(alignment, int) or alignment is None):
-            raise 'alignment must be integer or `None`'
+            raise TypeError('alignment must be integer or `None`')
         self._size = size
         self._alignment = alignment
         super().__init__(child_type, 1)
