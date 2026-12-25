@@ -3962,6 +3962,80 @@ class TestEigsBreakdownScale:
 
 
 @testing.with_requires('scipy')
+class TestEigsAutoShiftScale:
+    """The automatic 'SM' shift is scaled by the largest entry of A.
+
+    So it has to be the largest entry of A, and not the largest number the
+    storage format happens to be holding. DIA keeps a rectangle of
+    diagonals whose corners fall outside the matrix, and a value sitting in
+    one of those corners is not in A at all.
+    """
+
+    @testing.for_dtypes('fd')
+    def test_dia_padding_does_not_move_the_shift(self, dtype):
+        # The entries are diag(0, -1, 2, 3). The 1e+20 occupies the unused
+        # slot of diagonal +1, which addresses row -1, and never appears.
+        data = cupy.asarray([[0.0, -1.0, 2.0, 3.0],
+                             [1e20, 0.0, 0.0, 0.0]], dtype=dtype)
+        a = sparse.dia_matrix((data, cupy.asarray([0, 1])), shape=(4, 4))
+        testing.assert_allclose(
+            a.toarray(),
+            cupy.diag(cupy.asarray([0.0, -1.0, 2.0, 3.0], dtype=dtype)),
+            rtol=0, atol=0)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='SM', return_eigenvectors=False)
+        got = abs(complex(cupy.asnumpy(w)[0]))
+        # A is singular, so the origin is refused and the shift taken is
+        # eps * scale. Scaled by max|.data| that is 1.2e+13 in float32 and
+        # 2.2e+04 in float64, and either puts -1 nearer the shift than the
+        # zero, so k=1 returns -1. Scaled by the real entries it is 3 * eps
+        # and the zero is what comes back.
+        assert got < 1e-6, got
+
+
+@testing.with_requires('scipy')
+class TestEigsDefectiveShift:
+    """The automatic 'SM' shift on a maximally defective matrix.
+
+    The nilpotent Jordan block is singular, so the shift at the origin is
+    refused and the ladder moves on. Its resolvent grows like
+    1 / |sigma| ** n, which is what makes the next rung unusable in float32:
+    eps * scale = 1.19e-07 factorizes on nonzero pivots and applies at
+    3.5e+41, past the complex64 range, so every Arnoldi vector after the
+    first used to come back inf and the eigenvalues nan. float64 reaches
+    8.3e+93 at that rung, inside complex128, and keeps it.
+    """
+
+    n = 6
+
+    @pytest.mark.parametrize('fmt', ['dense', 'sparse'])
+    @testing.for_dtypes('fd')
+    def test_a_defective_shift_is_rejected_before_it_overflows(
+            self, dtype, fmt):
+        a = cupy.diag(cupy.ones((self.n - 1,), dtype=dtype), 1)
+        if fmt == 'sparse':
+            a = sparse.csr_matrix(a)
+        # v0 = ones is Copilot's case: it has a component on every one of
+        # the Jordan chain's vectors, so nothing cancels the growth.
+        v0 = cupy.ones((self.n,), dtype=dtype)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='SM', v0=v0, return_eigenvectors=False)
+        got = cupy.asnumpy(w)
+        assert numpy.isfinite(got).all()
+        # Every eigenvalue of a nilpotent matrix is zero, and what comes
+        # back is the shift: -3.4527e-04 in float32, which is the sqrt(eps)
+        # rung the probe left standing, and -2.2204e-16 in float64, which
+        # is the eps rung. The Ritz value of the inverse lands well above
+        # 1 / |sigma| in both, so the 1 / w term contributes nothing and the
+        # answer is sigma to the last bit. The bound below is set from those
+        # two, not from tol: the transformed problem is conditioned at
+        # 1 / |sigma| ** n, and a defective eigenvalue of multiplicity n
+        # perturbs as the n-th root regardless, which in float32 would
+        # permit 0.069.
+        assert abs(got[0]) < 1e-2
+
+
+@testing.with_requires('scipy')
 class TestEigsShiftInvertInvalid:
     n = 30
 
@@ -4838,24 +4912,22 @@ class TestEigsExtremeScale:
     large = {'f': 1e30, 'd': 1e200}
 
     @pytest.mark.parametrize('end', ['small', 'large'])
-    @testing.for_dtypes('f')
+    @testing.for_dtypes('fd')
     def test_an_extreme_operator_scale(self, end, dtype):
-        # Single precision only, and the reason is the host eigensolve, not
-        # this solver. Scaling the OPERATOR scales the projected matrix with
-        # it, and numpy.linalg.eig has to survive that. It does in
-        # complex64 at 1e+/-30. It does not in complex128 past about
-        # 1e+/-120: with numpy 2.3.5 on OpenBLAS 3.9.0, zgeev returns
-        # 8.2e-139 for every scale below that and 1.8e+138 for every scale
-        # above, saturating at a fixed pair of values no matter how extreme
-        # the input, while the projected matrix handed to it is exactly
-        # right to the last mantissa bit. A double-precision arm would need
-        # a scale beyond 1.5e+/-154 before a sum-of-squares norm even
-        # underflows, which is past the point where the host solve stops
-        # answering, so it could only measure numpy. Single precision has
-        # the window: 1e+/-30 breaks the norm and leaves the eigensolve
-        # intact. test_an_extreme_start_vector_scale below stays on both
-        # dtypes, since there only v0 is extreme and the projected matrix
-        # never leaves range.
+        # Scaling the OPERATOR scales the projected matrix with it, so this
+        # arm needs the host eigensolve to survive the same range. It did
+        # not: with numpy 2.3.5 on OpenBLAS-LAPACK 3.9.0, zgeev handed a
+        # complex128 matrix past about 1e+/-120 returns 8.2e-139 for every
+        # scale below and 1.8e+138 for every scale above, a fixed pair of
+        # saturated values whatever the argument, while the matrix handed to
+        # it is right to the last mantissa bit. That is why this test was
+        # single precision only. _eigs_core now scales the projected matrix
+        # by a power of two before eig and scales the eigenvalues back,
+        # which keeps the host solver inside its range whatever A's scale
+        # is and costs no rounding at all, so the double arm runs: at
+        # 1e+/-200 a sum-of-squares norm overflows outright (double squares
+        # overflow past 1.5e+/-154), which is the failure this class exists
+        # for.
         char = numpy.dtype(dtype).char
         scale = (self.small if end == 'small' else self.large)[char]
         d = cupy.asarray([1.0, 2.0, 3.0, 4.0], dtype=dtype) * scale

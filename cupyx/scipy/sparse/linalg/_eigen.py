@@ -1483,7 +1483,37 @@ def _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0, dtype,
         f_norm = float(abs(cupy.asnumpy(H[ncv, ncv - 1])))
 
         Hs = cupy.asnumpy(H[:ncv, :ncv])
-        w_all, S = numpy.linalg.eig(Hs)
+        # Scaled before the eigensolve and the eigenvalues scaled back,
+        # by a POWER OF TWO, which is exact in binary floating point in both
+        # directions: what comes back is the spectrum of Hs itself and not
+        # the spectrum of a rounded copy of it.
+        #
+        # Scaling at all is what keeps the host eigensolver away from the
+        # ends of the exponent range. numpy 2.3.5 on OpenBLAS-LAPACK 3.9.0
+        # answers a complex128 Hs at 1e+/-200 with eigenvalues SATURATED at
+        # 8.209520e-139 and 1.819088e+138 whatever the scale of the
+        # argument it was handed, which is a wrong spectrum and not a loss
+        # of accuracy, and is what restricted TestEigsExtremeScale to
+        # float32 before this.
+        #
+        # Dividing by hmax itself, which this did first, rounds every entry
+        # instead, and that backward perturbation of about eps * ||Hs|| is
+        # not free on a matrix whose eigenvalues are ill-conditioned: on the
+        # complex64 n = 40 Grcar of TestEigsNonNormal, where cond(V) is
+        # 2.8e+06, it took the worst 'LR' residual from 0.15 to 1.31 times
+        # that test's bound. With a power of two all 16 of that test's
+        # dtype-by-which combinations return what they returned before any
+        # scaling existed.
+        hmax = float(numpy.abs(Hs).max()) if Hs.size else 0.0
+        p2 = (float(numpy.ldexp(1.0, int(numpy.frexp(hmax)[1])))
+              if hmax > 0.0 else 0.0)
+        if p2 > 0.0 and numpy.isfinite(p2):
+            w_all, S = numpy.linalg.eig(Hs / p2)
+            w_all = w_all * p2
+        else:
+            # hmax is zero, or subnormal enough that its power of two is
+            # not representable. A zero Hs has a zero spectrum regardless.
+            w_all, S = numpy.linalg.eig(Hs)
         res_all = f_norm * numpy.abs(S[ncv - 1, :])
         order = _metric(w_all, which)
         idx = order[:k]
@@ -1516,7 +1546,7 @@ def _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0, dtype,
         # Hs whose largest entry is 1e-25 has a Frobenius norm of exactly 0
         # once the squares underflow, and the floor this term carries then
         # disappears instead of merely being loose.
-        hmax = float(numpy.abs(Hs).max()) if Hs.size else 0.0
+        # hmax is the one computed above, for the eigensolve.
         anorm = (float(numpy.linalg.norm(Hs / hmax)) * hmax
                  if hmax > 0.0 else 0.0)
         thresh = numpy.maximum(eps * anorm, tol * numpy.abs(w_all[idx]))
@@ -1640,6 +1670,37 @@ def _opinv(a, sigma, n, dtype):
     def solve(b):
         return lu_solve(lu_piv, b)
     return solve
+
+
+def _opinv_applies(matvec, n, dtype):
+    """Whether ``(A - sigma I)^{-1}`` stays in range when it is applied.
+
+    A nonzero pivot is not enough.  The resolvent of a defective ``A`` grows
+    like ``1 / |sigma| ** m`` in the size ``m`` of the Jordan block, so the
+    smallest shift that factorizes is also the one most likely to overflow.
+    On the float32 6x6 nilpotent Jordan block the ``eps * scale`` shift
+    factorizes with nonzero pivots and then applies at 3.5e+41, past the
+    complex64 range, so Arnoldi gets inf and the projected eigensolve
+    returns nan.
+
+    Two power-iteration steps from a unit probe: the first measures the
+    growth a generic vector sees, the second the direction the Krylov basis
+    turns toward once it has one application behind it.  On that Jordan
+    block the first step already returns inf at the shift this rejects and
+    2.4e+20 at the one it accepts.
+    """
+    u = cupy.full((n,), 1.0 / numpy.sqrt(n), dtype=dtype)
+    for _ in range(2):
+        y = matvec(u)
+        if not bool(cupy.isfinite(y).all()):
+            return False
+        nrm = _nrm2(y)
+        if nrm == 0.0:
+            # Nothing to carry into the next step. A zero start vector is a
+            # breakdown, which the reseed path already handles.
+            break
+        u = y / nrm
+    return True
 
 
 def _is_matrix_operator(a):
@@ -2032,7 +2093,9 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
                 "operator for (A - sigma*I)^-1")
         acast = mat.astype(dtype) if mat.dtype != dtype else mat
         if auto_shift:
-            # The SMALLEST shift that factorizes, tried in order.
+            # The SMALLEST shift that both factorizes and applies in
+            # the work dtype, tried in order. Factorizing is not
+            # sufficient on its own; see _opinv_applies.
             #
             # A shift at 0 makes A - sigma*I singular whenever A is (graph
             # Laplacians, rank-deficient Gram matrices), which is the very
@@ -2064,22 +2127,53 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
             # as the last resort, since a shift this small leaves the
             # shifted matrix conditioned at 1/eps and there are matrices
             # where only the larger one factorizes.
-            vals = mat.data if issparse(mat) else mat
+            # .data is the stored entries for CSR, CSC and COO and not for
+            # every format: DIA stores a rectangle of diagonals, whose
+            # corners fall outside the matrix. With 1e+20 parked in an
+            # unused slot of diagonal +1 of dia_matrix(([[0, -1, 2, 3],
+            # [1e+20, 0, 0, 0]], [0, 1]), shape=(4, 4)), whose entries are
+            # diag(0, -1, 2, 3) and nothing else, max|.data| reads 1e+20
+            # against a largest real entry of 3; the shift below then comes
+            # out at -2.2e+04 instead of -6.7e-16, which puts -1 nearer the
+            # shift than the zero and returns it for k = 1. So the scale has
+            # to come from entries that are actually in A.
+            if not issparse(mat):
+                vals = mat
+            elif mat.format in ('csr', 'csc', 'coo'):
+                vals = mat.data
+            else:
+                vals = mat.tocsr().data
             scale = float(abs(vals).max()) if vals.size else 0.0
             scale = scale if scale > 0.0 else 1.0
             base = float(numpy.finfo(numpy.dtype(a.dtype)).eps)
             matvec = None
             refused = None
+            overflowed = []
             for trial in (0.0, -base * scale,
                           -float(numpy.sqrt(base)) * scale):
                 try:
-                    matvec = _opinv(acast, complex(trial), n, dtype)
+                    cand = _opinv(acast, complex(trial), n, dtype)
                 except _SingularShift as exc:
                     refused = exc
                     continue
-                sigma = trial
+                if not _opinv_applies(cand, n, dtype):
+                    # Factorized on nonzero pivots and still unusable: see
+                    # _opinv_applies. Taking the smallest shift that
+                    # factorizes is what makes this reachable, since that is
+                    # also the shift with the largest resolvent.
+                    overflowed.append(trial)
+                    continue
+                matvec, sigma = cand, trial
                 break
             if matvec is None:
+                if overflowed:
+                    raise RuntimeError(
+                        "no automatic shift for which='SM' both factorizes "
+                        'and applies in {}: (A - sigma * I)^-1 overflows at '
+                        'sigma={}. Pass sigma or OPinv explicitly.'.format(
+                            numpy.dtype(dtype).name,
+                            ', '.join('{:.3e}'.format(t)
+                                      for t in overflowed)))
                 raise refused
         else:
             matvec = _opinv(acast, complex(sigma), n, dtype)
