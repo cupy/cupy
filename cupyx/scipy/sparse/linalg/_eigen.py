@@ -1466,7 +1466,10 @@ def _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0, dtype,
     # _nrm2: a sum-of-squares norm overflows on a perfectly good v0, and
     # float64 1e200 * ones gives inf, V[0] comes out zero and the whole basis
     # with it.
-    V[0] = u / _nrm2(u)
+    u_norm = _nrm2(u)
+    if u_norm == 0.0:
+        raise ValueError('v0 must be nonzero')
+    V[0] = u / u_norm
 
     r = 0
     stats['iters'] = ncv
