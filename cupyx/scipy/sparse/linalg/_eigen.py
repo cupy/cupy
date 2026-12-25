@@ -1251,12 +1251,15 @@ def _arnoldi(matvec, V, H, j0, m, dtype, stats, break_eps, rs):
             h = _project(Vb, w)
             w -= h @ Vb
             hj = h if hj is None else hj + h
-        beta = float(cupy.linalg.norm(w))
+        # _nrm2 and not cupy.linalg.norm: a zero from an underflowed sum of
+        # squares makes a false breakdown out of a real residual direction,
+        # and an inf from an overflowed one poisons H. See _nrm2.
+        beta = _nrm2(w)
 
         H[:j + 1, j] = hj
         H[j + 1, j] = beta
         # ||A v_j||, the scale beta's roundoff floor is set by.
-        col = float(numpy.hypot(float(cupy.linalg.norm(hj)), beta))
+        col = float(numpy.hypot(_nrm2(hj), beta))
         if beta <= break_eps * col:
             # Invariant subspace found. Restart the residual on a fresh
             # direction orthogonal to the basis so the factorization can keep
@@ -1268,7 +1271,7 @@ def _arnoldi(matvec, V, H, j0, m, dtype, stats, break_eps, rs):
             u = _reseed_direction(V.shape[1], dtype, rs)
             for _ in range(2):
                 u -= _project(Vb, u) @ Vb
-            nrm = float(cupy.linalg.norm(u))
+            nrm = _nrm2(u)
             V[j + 1] = u / nrm
         else:
             V[j + 1] = w / beta
@@ -1295,37 +1298,8 @@ def _restart(H, V, m, k, extra, f_norm, dtype, Hs, S, res_all, order):
         pick = rest[numpy.argsort(res_all[rest])[:nkeep - k]]
         idx = numpy.concatenate([idx, pick])
 
-    Skeep = S[:, idx]
-    # Retained Ritz vectors of a clustered spectrum can be numerically
-    # dependent, so this wants to be rank-revealing. numpy has no pivoted QR,
-    # and `eigen` must not acquire a hard scipy dependency on its main path,
-    # so scipy is used when it is installed and plain QR stands in when it is
-    # not. The fallback is a weaker rank detector: without column pivoting
-    # `diag(R)` is not ordered, so a rank deficiency that pivoting would move
-    # into the trailing columns can sit anywhere. The guard below therefore
-    # compares against the largest modulus and not against `d[0]`, which is
-    # correct for both. Note that the truncation has never fired in any
-    # measurement taken on this code, on any matrix: it is insurance, and
-    # only the scipy path of it is exercised by the tests.
-    if _scipy_available:
-        Q, R, _ = scipy.linalg.qr(Skeep, mode='economic', pivoting=True)
-    else:
-        Q, R = numpy.linalg.qr(Skeep, mode='reduced')
-    d = numpy.abs(numpy.diag(R))
-    tol_rank = max(Skeep.shape) * numpy.finfo(d.dtype).eps
-    dmax = float(d.max()) if d.size else 0.0
-    # A MASK and not a prefix. Under pivoting `d` is nonincreasing and the
-    # two agree, but the plain-QR fallback leaves `d` in column order, where
-    # a deficiency can sit anywhere: for coefficients [1, delta, 1] with
-    # delta under the threshold, a prefix keeps the dependent second
-    # direction and drops the independent third one, losing part of the
-    # subspace the restart was asked to retain. The mask keeps exactly the
-    # directions that carry weight in either case.
-    keep = (d > tol_rank * dmax) if dmax > 0.0 else numpy.zeros(d.size, bool)
-    if not keep.any():
-        keep[0] = True
-    r = int(keep.sum())
-    Q = Q[:, keep]
+    Q = _orth_retained(S[:, idx])
+    r = Q.shape[1]
 
     Hr = Q.conj().T @ Hs @ Q
     b = Q[m - 1, :]                     # e_m^T Q, NOT conjugated
@@ -1336,6 +1310,105 @@ def _restart(H, V, m, k, extra, f_norm, dtype, Hs, S, res_all, order):
     H[:r, :r] = cupy.asarray(Hr, dtype=dtype)
     H[r, :r] = cupy.asarray(f_norm * b, dtype=dtype)
     return r
+
+
+def _nrm2(v):
+    """Scaled BLAS 2-norm of a vector.
+
+    ``cupy.linalg.norm`` forms the sum of squares in the working precision
+    and so carries only half the exponent range of its argument: in
+    complex64 it returns 0 for ``1e-30 * e1`` and inf for ``1e30 * e1``,
+    both perfectly ordinary vectors.  ``nrm2`` is the scaled BLAS norm,
+    and the one the shipped ``eigsh`` uses.
+
+    The contiguity guard is not decoration.  ``cupy.cublas.nrm2`` passes
+    ``incx=1`` whatever the argument's stride is, so a strided vector, such
+    as one column of a C-ordered ``(n, k)`` block of Ritz vectors, or
+    whatever a caller's operator chose to return, would be read as if it
+    were contiguous and the norm would be silently wrong.
+    """
+    if not v.flags.c_contiguous:
+        v = cupy.ascontiguousarray(v)
+    return float(cublas.nrm2(v))
+
+
+def _true_residual_check(matvec, w, x, thresh, ncv, stats):
+    """Worst ``||A x_i - w_i x_i||`` against that pair's own threshold.
+
+    Returns ``(ratio, residual, threshold)`` for the worst pair, by ratio,
+    so a pair that passed cannot mask one that did not.  Costs one matvec
+    per returned pair, once.
+
+    The threshold is the pair's own, widened by ``4 * ncv``.  It has to be
+    widened at all because ``thresh`` bounds the Ritz ESTIMATE, which is
+    read off the projected matrix, while this is the residual of a Ritz
+    vector formed explicitly as ``V s`` and then put through the operator,
+    so it carries the rounding of both.
+
+    The factor is measured, not chosen.  Across the test suite the ratio at
+    ``ncv`` alone separates into two populations with nothing in between:
+    1.07 and 1.3 on solves whose residual is at roundoff, then 9.5, 12.5,
+    94 and 727 on solves that deliberately force a breakdown and come back
+    with a relative residual near a percent.  Four sits between them, 3x
+    above the worst roundoff case and 2.4x below the weakest real one.  That
+    second margin is thin, and a matrix that lands between 1.3 and 9.5 would
+    be reported either way; the factor is set where the measurements put it,
+    which is the best that can be said for it.  The case this check exists
+    for sits at 35 with the factor applied, so the detection survives.
+
+    ``ncv == n`` is the common source of the roundoff population: the last
+    step exhausts the Krylov space, so the reseed that follows cannot add to
+    it and the basis column it writes is amplified roundoff.
+    """
+    worst = (-1.0, 0.0, 0.0)
+    for i in range(w.size):
+        xi = x[:, i]
+        axi = matvec(xi)
+        if axi.dtype != x.dtype:
+            axi = axi.astype(x.dtype)
+        stats['matvecs'] += 1
+        res = _nrm2(axi - complex(w[i]) * xi)
+        bar = float(thresh[i]) * 4.0 * max(ncv, 1)
+        if bar > 0.0:
+            ratio = res / bar
+        else:
+            ratio = numpy.inf if res > 0.0 else 0.0
+        if ratio > worst[0]:
+            worst = (ratio, res, bar)
+    return worst
+
+
+def _orth_retained(Skeep):
+    """Orthonormal basis for the span of the retained Ritz coefficients.
+
+    Retained Ritz vectors of a clustered spectrum can be numerically
+    dependent, so this has to be rank-revealing: the restart relation is
+    stated for a basis of their span, and a factorization that is not
+    rank-revealing does not give one.
+
+    SciPy's pivoted QR when it is installed, and ``numpy.linalg.svd`` when it
+    is not, since numpy has no pivoted QR and ``eigen`` must not take a hard
+    SciPy dependency on its main path.  Plain QR was measured here first and
+    is wrong: without pivoting ``diag(R)`` is not ordered, and neither a
+    prefix nor a mask over it recovers the span.  On the columns
+    ``[e1, e1 + delta*e2, (e2 + e3)/sqrt(2)]`` with delta under the cutoff, a
+    mask keeps the first and third Q columns, which are e1 and e3, and drops
+    the e2 direction that the third column genuinely needs.  Both the
+    singular values and the pivoted ``diag(R)`` are nonincreasing, so a
+    prefix is correct for both of the factorizations kept here.
+
+    The truncation has never fired in any measurement taken on this code, on
+    any matrix.  It is insurance.
+    """
+    if _scipy_available:
+        Q, R, _ = scipy.linalg.qr(Skeep, mode='economic', pivoting=True)
+        d = numpy.abs(numpy.diag(R))
+    else:
+        Q, d, _ = numpy.linalg.svd(Skeep, full_matrices=False)
+    tol_rank = max(Skeep.shape) * numpy.finfo(d.dtype).eps
+    dmax = float(d.max()) if d.size else 0.0
+    r = int(numpy.sum(d > tol_rank * dmax)) if dmax > 0.0 else 1
+    return Q[:, :max(r, 1)]
 
 
 def _ritz_vectors(S, idx, V, ncv, dtype):
@@ -1390,7 +1463,10 @@ def _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0, dtype,
         if u.size != n:
             raise ValueError('v0 must have length {} (actual: {})'
                              .format(n, u.size))
-    V[0] = u / float(cupy.linalg.norm(u))
+    # _nrm2: a sum-of-squares norm overflows on a perfectly good v0, and
+    # float64 1e200 * ones gives inf, V[0] comes out zero and the whole basis
+    # with it.
+    V[0] = u / _nrm2(u)
 
     r = 0
     stats['iters'] = ncv
@@ -1433,20 +1509,57 @@ def _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0, dtype,
         # passed its first sweep with a 12.6% error in the eigenvalue. A zero
         # norm needs no guard either, since res_all is then zero as well and
         # the comparison holds at zero on both sides.
-        anorm = float(numpy.linalg.norm(Hs))
+        # Scaled before the norm, for the reason given for beta: a complex64
+        # Hs whose largest entry is 1e-25 has a Frobenius norm of exactly 0
+        # once the squares underflow, and the floor this term carries then
+        # disappears instead of merely being loose.
+        hmax = float(numpy.abs(Hs).max()) if Hs.size else 0.0
+        anorm = (float(numpy.linalg.norm(Hs / hmax)) * hmax
+                 if hmax > 0.0 else 0.0)
         thresh = numpy.maximum(eps * anorm, tol * numpy.abs(w_all[idx]))
         if numpy.all(res_all[idx] <= thresh):
-            converged = True
             w_k = w_all[idx]
-            if want_x:
-                x_k = _ritz_vectors(S, idx, V, ncv, dtype)
+            # The Ritz estimate ||f|| * |S[ncv-1, i]| is only a residual for
+            # the pair if the Arnoldi relation holds, and a breakdown reseed
+            # is exactly where it does not: the reseed replaces the residual
+            # direction and leaves the measured coupling behind in H, so the
+            # estimate can read at roundoff while the true residual sits at
+            # that coupling. On float32 with n = 1024,
+            # A = (e0 + 5e-5 * e1) e0^T and v0 = e0, the first step reseeds
+            # and every later estimate is zero, so the solve used to return
+            # silently at a true residual of 7e-5 against its own threshold
+            # of 1.2e-07.
+            #
+            # So the estimate is checked against the thing it estimates,
+            # but only on a solve that actually reseeded, and once. That
+            # costs k matvecs and, when return_eigenvectors is False, the
+            # one Ritz-vector product that would otherwise be skipped.
+            # Iterating instead of stopping was considered and rejected: the
+            # stale coupling is structural, not transient, so a further
+            # sweep reports convergence again and the only thing spent is
+            # the caller's operator.
+            need_x = want_x or bool(stats['breakdowns'])
+            x_all = (_ritz_vectors(S, idx, V, ncv, dtype) if need_x else None)
+            converged = True
+            if stats['breakdowns']:
+                ratio, res, bar = _true_residual_check(
+                    matvec, w_k, x_all, thresh, ncv, stats)
+                if ratio > 1.0:
+                    converged = False
+                    stats['true_res'] = res
+                    stats['true_thresh'] = bar
+            x_k = x_all if want_x else None
             break
         if stats['iters'] >= maxiter:
-            # The threshold of the pair that produced the worst residual,
-            # not the strictest threshold over all of them. thresh is
-            # per-pair, so a max residual reported against a min threshold
-            # can describe two different pairs and overstate the gap.
-            worst = int(numpy.argmax(res_all[idx]))
+            # The pair with the worst residual-to-threshold RATIO, and its
+            # own threshold. Reporting the largest absolute residual instead
+            # can name a pair that passed: with residuals [0.1, 0.001]
+            # against thresholds [1, 1e-06] the largest residual is the one
+            # that met its test, and the failure is the other one. A zero
+            # threshold cannot be divided by, and a zero residual against it
+            # has already passed, so it maps to a ratio of zero.
+            safe = numpy.where(thresh > 0.0, thresh, numpy.inf)
+            worst = int(numpy.argmax(res_all[idx] / safe))
             stats['res_max'] = float(res_all[idx][worst])
             stats['thresh_at_res_max'] = float(thresh[worst])
             w_k = w_all[idx]
@@ -1499,7 +1612,18 @@ def _opinv(a, sigma, n, dtype):
                 raise
             raise _singular(sigma, exc)
 
-    lu_piv = lu_factor(shifted)
+    with warnings.catch_warnings():
+        # lu_factor warns on a zero pivot and returns the factors anyway, and
+        # the check below is what turns that into the documented error. The
+        # warning has to be suppressed for exactly this call: the docstring
+        # tells callers to set simplefilter('error', RuntimeWarning) to get
+        # scipy's refusal on nonconvergence, and under that setting the
+        # warning would abort here before the automatic 'SM' shift could try
+        # another one, and would surface as the wrong exception type for an
+        # explicit sigma.
+        warnings.filterwarnings('ignore', message='Diagonal number',
+                                category=RuntimeWarning)
+        lu_piv = lu_factor(shifted)
     # cupyx.scipy.linalg.lu_factor only WARNS on an exactly singular matrix
     # and returns the factors anyway, so the documented RuntimeError has to
     # be raised here: otherwise a dense A with sigma at an eigenvalue runs on
@@ -1567,6 +1691,12 @@ def _complex_matvec(op, dtype):
         op = op.A
     if isinstance(op, cupy.ndarray) or issparse(op):
         mat = op.astype(dtype) if op.dtype != dtype else op
+        if issparse(mat) and mat.format not in ('csr', 'csc'):
+            # COO and DIA have no matvec of their own and convert to CSR
+            # inside every multiplication, so leaving the format alone pays
+            # that conversion once per Arnoldi step instead of once per
+            # solve. test_sparse covers COO.
+            mat = mat.tocsr()
         return lambda v: mat @ v
 
     mv = op.matvec if hasattr(op, 'matvec') else op
@@ -1635,7 +1765,13 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
             in single Arnoldi steps and not in restarts. This follows
             :func:`eigsh` and differs from
             :func:`scipy.sparse.linalg.eigs`, which counts restarts. If
-            ``None``, ``10 * n`` is used.
+            ``None``, ``10 * n`` is used. The budget is tested once per
+            sweep and not inside one, so the count can overrun it by up to
+            one sweep: the first sweep is always the full ``ncv`` steps,
+            which is what ``maxiter`` below ``ncv`` buys, and a later sweep
+            adds ``ncv - r`` steps whether or not they all fit. Use ``ncv``
+            to bound the work of a single sweep against an expensive
+            operator.
         tol (float): Relative tolerance for each Ritz residual, compared
             against ``tol * |w|`` for that pair with a floor at
             ``eps * ||A||``, so a Ritz value near zero does not ask for a
@@ -1738,6 +1874,31 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
         ``ArpackNoConvergence``, promote it with
         ``warnings.simplefilter('error', RuntimeWarning)``. :func:`eigsh`
         does not signal this case at all.
+
+        A second :class:`RuntimeWarning` covers a different stop. A
+        breakdown, where the residual direction vanishes into the space
+        already spanned, is restarted on a fresh direction, which leaves the
+        measured coupling in the projected matrix describing a direction
+        that is no longer there. The Ritz residual estimate can then read
+        low for a pair whose true residual does not. On a solve that
+        reseeded, the estimate is therefore checked once against
+        ``||A x - w x||`` itself, and this warning carries both numbers when
+        they disagree. It costs ``k`` extra applications of the operator on
+        those solves and none on any other.
+
+    .. note::
+        ``which='SM'`` on a SINGULAR ``a`` returns the zero eigenvalue to
+        full accuracy and the rest of the ``k`` less accurately than usual.
+        The shift has to sit off the origin for ``a - sigma * I`` to
+        factorize at all, which sends the zero eigenvalue to ``1 / sigma``;
+        the transformed spectrum then spans that range and the
+        ``eps * ||A||`` floor on the transformed problem grows with it, so
+        the pairs that are not nearest the shift are free to move inside the
+        floor. On ``diag(0 .. 29)`` with ``k=2`` the zero is exact and the
+        pair at ``1.0`` comes back as ``1.0119``. Pass ``sigma`` explicitly,
+        further from the origin, to recover those pairs: ``sigma=-1e-08``
+        gives ``1.0`` to ``3e-11`` on that matrix. A nonsingular ``a`` is
+        unaffected, since its shift stays at the origin.
 
     .. note::
         A nonsymmetric eigenvalue need not be well conditioned, and no
@@ -1868,31 +2029,55 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
                 "operator for (A - sigma*I)^-1")
         acast = mat.astype(dtype) if mat.dtype != dtype else mat
         if auto_shift:
-            # Factorize at the exact origin first, and nudge the shift only
-            # if that is refused.
+            # The SMALLEST shift that factorizes, tried in order.
             #
             # A shift at 0 makes A - sigma*I singular whenever A is (graph
             # Laplacians, rank-deficient Gram matrices), which is the very
-            # input 'SM' is most used for, and the nudge below keeps the LU
-            # off that singularity. But the nudge is scaled by the LARGEST
-            # entry of A, so it is only small against the smallest
-            # eigenvalues when the spectrum has a narrow dynamic range. On
-            # float64 diag([-1, 0.25, 1e8, 2e8]) it is -2.98, which puts -1
-            # nearer the shift than 0.25 and returns the wrong value
-            # outright for k=1, and the wrong ORDER for k=2. Trying 0 first
-            # keeps 'SM' exact on every nonsingular A and costs a second
-            # factorization only on a singular one, where 0 is itself an
-            # eigenvalue and so is the first value the shifted problem
-            # returns whatever the nudge.
-            try:
-                matvec = _opinv(acast, 0j, n, dtype)
-            except _SingularShift:
-                vals = mat.data if issparse(mat) else mat
-                scale = float(abs(vals).max()) if vals.size else 0.0
-                sigma = -float(numpy.sqrt(numpy.finfo(
-                    numpy.dtype(a.dtype)).eps)) * (
-                        scale if scale > 0.0 else 1.0)
-                matvec = _opinv(acast, complex(sigma), n, dtype)
+            # input 'SM' is most used for, so a shift off the origin has to
+            # be available. But the nudge is scaled by the largest entry of
+            # A, and 'SM' selects by distance from the shift, so a nudge that
+            # is large against the smallest eigenvalues selects the wrong
+            # ones: on float64 diag([-1, 0.25, 1e8, 2e8]) the sqrt(eps) nudge
+            # is -2.98, nearer -1 than 0.25, and k=1 returns -1.
+            #
+            # Trying the origin first fixes that for a nonsingular A but not
+            # for a singular one, where the origin is refused and the nudge
+            # is used after all: on diag([0, -1, 0.25, 1e8, 2e8]) the zero
+            # eigenvalue maps to 1/2.98 = 0.336 against 1/1.98 = 0.505 for
+            # -1, so k=1 still returns -1 and misses the zero it was asked
+            # for. Hence eps * scale between the two: it is 4.4e-08 on that
+            # matrix, which keeps the zero eigenvalue at 2.3e+07 against 4.0
+            # for 0.25 and 1.0 for -1, so the selection and the order are
+            # both right. What it does not buy is accuracy for the pairs
+            # that are not nearest the shift: a singular A sends its zero
+            # eigenvalue to 1 / sigma, so the transformed spectrum spans
+            # 1 / (eps * scale) and the eps * ||A|| floor on the transformed
+            # problem grows with it. On diag(0 .. 29) with k=2 the zero
+            # comes back exactly and the pair at 1.0 comes back as 1.0119,
+            # which is inside that floor and so inside tol. An explicit
+            # sigma further out recovers it: 3e-11 at -1e-08. Callers who
+            # want the non-nearest pairs to full accuracy on a singular
+            # matrix should pass sigma themselves. sqrt(eps) * scale stays
+            # as the last resort, since a shift this small leaves the
+            # shifted matrix conditioned at 1/eps and there are matrices
+            # where only the larger one factorizes.
+            vals = mat.data if issparse(mat) else mat
+            scale = float(abs(vals).max()) if vals.size else 0.0
+            scale = scale if scale > 0.0 else 1.0
+            base = float(numpy.finfo(numpy.dtype(a.dtype)).eps)
+            matvec = None
+            refused = None
+            for trial in (0.0, -base * scale,
+                          -float(numpy.sqrt(base)) * scale):
+                try:
+                    matvec = _opinv(acast, complex(trial), n, dtype)
+                except _SingularShift as exc:
+                    refused = exc
+                    continue
+                sigma = trial
+                break
+            if matvec is None:
+                raise refused
         else:
             matvec = _opinv(acast, complex(sigma), n, dtype)
 
@@ -1903,14 +2088,28 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
     if sigma is not None:
         # No .real here: a nonsymmetric matrix has complex eigenvalues.
         w = complex(sigma) + 1.0 / w
-        # No re-sort. _eigs_core already returned the pairs best-first under
-        # _metric(w, which) applied to the shift-inverted spectrum, and
-        # sigma + 1/w is elementwise, so that order survives the mapping
-        # back. Re-sorting on |w| or on |w - sigma| used to be applied here
-        # unconditionally, which is a no-op for 'LM' (largest |1/(w-sigma)|
-        # IS nearest sigma, and under the automatic shift that is ascending
-        # |w|, i.e. which='SM') but destroys the order for 'LR', 'SR', 'LI'
-        # and 'SI', whose selecting criterion is not distance from sigma.
+        # Re-sorted for the AUTOMATIC shift only. _eigs_core returned the
+        # pairs best-first under _metric applied to the shift-inverted
+        # spectrum, and sigma + 1/w is elementwise, so that order survives
+        # the mapping back: for an explicit sigma it is the documented one
+        # and must be left alone. Re-sorting it unconditionally, which this
+        # function used to do, destroys it for 'LR', 'SR', 'LI' and 'SI',
+        # whose selecting criterion is not distance from sigma.
+        #
+        # The automatic shift is the one case where the order the caller was
+        # promised is not the order the transformed problem produces. The
+        # caller asked for which='SM' and is owed ascending |w|, while the
+        # solve ordered by distance from a sigma that is near zero but not
+        # at it, and those differ once an eigenvalue is nearer that sigma
+        # than another is to the origin: on diag([0, -1, 0.25, 1e8, 2e8])
+        # with k=3 the mapping back preserves [-1, 0, 0.25]. Sorting cannot
+        # recover a target the selection omitted, which is what the shift
+        # above is for. It only fixes the order of what did come back.
+        if auto_shift:
+            order_back = numpy.argsort(numpy.abs(w), kind='stable')
+            w = w[order_back]
+            if x is not None:
+                x = x[:, cupy.asarray(order_back)]
 
     # The projected eigenproblem is solved on the host (numpy.linalg.eig), so
     # `w` is a host array at this point while `x` was formed on the device.
@@ -1919,7 +2118,21 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
     # against a device x) works if it does.
     w = cupy.asarray(w, dtype=dtype)
 
-    if not stats['converged']:
+    if 'true_res' in stats:
+        # Distinct from the maxiter stop below: the convergence test was met
+        # and then contradicted by the true residual, so saying the solve
+        # ran out of iterations would be wrong twice over.
+        warnings.warn(
+            'eigs met its convergence test after {} breakdown reseed(s), but '
+            'the true residual ||A x - w x|| of {:.3e} exceeds the threshold '
+            'for that pair, {:.3e}. A reseed replaces the residual direction '
+            'and leaves its coupling in the projected matrix, so the Ritz '
+            'estimate can read low; the values returned are the best '
+            'available and may not be the k wanted ones'.format(
+                stats['breakdowns'], stats['true_res'],
+                stats['true_thresh']),
+            RuntimeWarning, stacklevel=2)
+    elif not stats['converged']:
         # A warning and not an error. Falling short of tol does not mean the
         # answer is unusable: a defective eigenvalue cannot meet any
         # relative tolerance, and what comes back on a Jordan block is still
@@ -1927,11 +2140,13 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
         # scipy's refusal get it with
         # warnings.simplefilter('error', RuntimeWarning).
         warnings.warn(
-            'eigs stopped at maxiter={} with a largest Ritz residual of '
-            '{:.3e} against a convergence threshold of {:.3e}; the values '
-            'returned are the best available and may not be the k wanted '
-            'ones'.format(maxiter, stats.get('res_max', float('nan')),
-                          stats.get('thresh_at_res_max', float('nan'))),
+            'eigs stopped at maxiter={} with a worst Ritz residual of '
+            '{:.3e} against the convergence threshold for that pair, '
+            '{:.3e}; the values returned are the best available and may not '
+            'be the k wanted ones'.format(
+                maxiter,
+                stats.get('res_max', float('nan')),
+                stats.get('thresh_at_res_max', float('nan'))),
             RuntimeWarning, stacklevel=2)
 
     if return_eigenvectors:

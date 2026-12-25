@@ -3217,6 +3217,26 @@ class TestEigsSM:
         assert not bool(cupy.isnan(w).any())
         testing.assert_allclose(cupy.abs(w), cupy.zeros(3), atol=1e-4)
 
+    def test_sm_over_a_wide_dynamic_range_when_singular(self):
+        # The nonsingular case keeps the shift at the exact origin. This one
+        # cannot: A is singular there, so a shift off it is used, and that
+        # shift has to stay small against the smallest NONZERO eigenvalue or
+        # 'SM' selects by the wrong distance. At sqrt(eps) * 2e8 = -2.98 the
+        # zero eigenvalue maps to 0.336 and -1 to 0.505, so k=1 returned -1
+        # and missed the zero it was asked for.
+        d = cupy.asarray([0.0, -1.0, 0.25, 1e8, 2e8], dtype='d')
+        a = sparse.diags(d).tocsr()
+        w1 = cupyx.scipy.sparse.linalg.eigs(a, k=1, which='SM', rng=7,
+                                            return_eigenvectors=False)
+        testing.assert_allclose(cupy.asnumpy(w1).real, [0.0],
+                                rtol=1e-8, atol=1e-8)
+        w3 = cupyx.scipy.sparse.linalg.eigs(a, k=3, which='SM', rng=7,
+                                            return_eigenvectors=False)
+        got = cupy.asnumpy(w3).real
+        # Ascending magnitude, which for the automatic shift is ordering by
+        # |w| and not by distance from the shift the solve actually used.
+        testing.assert_allclose(got, [0.0, 0.25, -1.0], rtol=1e-8, atol=1e-8)
+
     def test_sm_over_a_wide_dynamic_range(self):
         # The automatic shift is scaled by the LARGEST entry of A, so on a
         # spectrum spanning nine orders it is not small against the smallest
@@ -3362,6 +3382,37 @@ class TestEigsRestart:
     # test_restart_relation_holds asserts that relation directly; the cases
     # after it check the analytic oracle and the true residual
     # ||A x - w x|| instead.
+
+    @pytest.mark.thread_unsafe
+    @pytest.mark.parametrize('with_scipy', [True, False])
+    def test_rank_truncation_spans_the_retained_columns(self, with_scipy,
+                                                        monkeypatch):
+        # The rank test has one job: return a basis for the span of the
+        # retained Ritz coefficients. Plain QR with a mask over diag(R) does
+        # not. On these columns, e1, e1 + delta*e2 and (e2 + e3)/sqrt(2), the
+        # second is dependent to within delta, and masking it out drops the
+        # Q column that happens to point along e2, which the independent
+        # third column needs. The retained basis then misses that direction
+        # entirely and the restart relation breaks.
+        #
+        # This is the case the truncation is insurance against, driven
+        # directly: it has never fired on any matrix measured here, so no
+        # end-to-end case reaches it.
+        mod = sys.modules[cupyx.scipy.sparse.linalg.eigs.__module__]
+        if not with_scipy:
+            monkeypatch.setattr(mod, '_scipy_available', False)
+        r2 = 1.0 / numpy.sqrt(2.0)
+        skeep = numpy.array([[1.0, 1.0, 0.0],
+                             [0.0, 1e-18, r2],
+                             [0.0, 0.0, r2]], dtype=numpy.complex128)
+        q = mod._orth_retained(skeep)
+        assert q.shape[0] == 3 and 1 <= q.shape[1] <= 3
+        testing.assert_allclose(q.conj().T @ q,
+                                numpy.eye(q.shape[1], dtype=q.dtype),
+                                rtol=1e-12, atol=1e-12)
+        resid = float(numpy.linalg.norm(q @ (q.conj().T @ skeep) - skeep))
+        assert resid <= 1e-8 * float(numpy.linalg.norm(skeep)), (
+            q.shape, resid)
 
     @testing.for_dtypes('fdFD')
     def test_restart_relation_holds(self, dtype):
@@ -3990,6 +4041,41 @@ class TestEigsShiftInvertInvalid:
         with pytest.raises(ValueError):
             cupyx.scipy.sparse.linalg.eigs(
                 a, k=3, v0=cupy.ones(self.n + 1, dtype='d'))
+
+    @pytest.mark.parametrize('form', ['dense', 'sparse'])
+    def test_singular_sm_survives_an_error_filter(self, form):
+        # The docstring tells callers to turn RuntimeWarning into an error to
+        # get scipy's refusal on nonconvergence. Under that setting the
+        # zero-pivot warning lu_factor raises on the first, exact-origin
+        # factorization used to abort the call before the automatic shift
+        # could try another one, so dense singular 'SM' failed for a reason
+        # that has nothing to do with convergence.
+        d = cupy.arange(30, dtype='d')
+        a = cupy.diag(d)
+        a = sparse.csr_matrix(a) if form == 'sparse' else a
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            w = cupyx.scipy.sparse.linalg.eigs(
+                a, k=2, which='SM', rng=7, maxiter=20000,
+                return_eigenvectors=False)
+        got = numpy.sort(numpy.abs(cupy.asnumpy(w)))
+        # The zero comes back exactly. The pair next to it does not, and the
+        # loose bound below is the tolerance this solve actually promises,
+        # not a concession.
+        #
+        # A singular A maps its zero eigenvalue to 1 / sigma under the
+        # shift, which for the automatic eps * scale shift is 1.6e+14 here.
+        # The transformed spectrum then spans fourteen orders of magnitude,
+        # the eps * ||A|| floor on the transformed problem is 3.4e-02, and
+        # every transformed value except the one nearest the shift is free
+        # to sit anywhere inside that floor. Measured on an A100: 1.011934,
+        # identical for the dense and sparse paths to every digit. An
+        # explicit sigma recovers 1.0 to 3e-11 at -1e-08 and to 1e-13 at
+        # -1e-04, so the error is the distance from the origin and not the
+        # solve. Asserting 1e-07 here, as this test first did, asserts
+        # something the convergence criterion never offered.
+        assert got[0] < 1e-12, got
+        testing.assert_allclose(got[1], 1.0, rtol=5e-2, atol=5e-2)
 
     @pytest.mark.parametrize('form', ['dense', 'sparse'])
     def test_sigma_at_an_eigenvalue_raises(self, form):
@@ -4733,3 +4819,128 @@ class TestEigsOperatorContract:
         got = numpy.sort(numpy.abs(cupy.asnumpy(w)))[::-1]
         tol = {'f': 1e-4, 'd': 1e-9}[numpy.dtype(dtype).char.lower()]
         testing.assert_allclose(got, want, rtol=tol, atol=tol * want[0])
+
+
+@testing.with_requires('scipy')
+class TestEigsExtremeScale:
+    # Every norm the solve takes has to hold the exponent range of its input.
+    # A sum-of-squares norm holds only half of it, so a finite, perfectly
+    # ordinary vector can come back with a norm of 0 or inf, and both are
+    # silent: 0 makes a false breakdown out of a real residual direction and
+    # inf poisons the basis. cublas.nrm2 is the scaled BLAS norm, which the
+    # shipped eigsh already uses, and TestEigsThresholdScale covers the
+    # separate question of whether the THRESHOLDS scale.
+    #
+    # The scales below are per precision because the failure is about the
+    # exponent range: squaring 1e-30 underflows float32 and squaring 1e-200
+    # underflows float64, and neither is near the limit of the format itself.
+    small = {'f': 1e-30, 'd': 1e-200}
+    large = {'f': 1e30, 'd': 1e200}
+
+    @pytest.mark.parametrize('end', ['small', 'large'])
+    @testing.for_dtypes('f')
+    def test_an_extreme_operator_scale(self, end, dtype):
+        # Single precision only, and the reason is the host eigensolve, not
+        # this solver. Scaling the OPERATOR scales the projected matrix with
+        # it, and numpy.linalg.eig has to survive that. It does in
+        # complex64 at 1e+/-30. It does not in complex128 past about
+        # 1e+/-120: with numpy 2.3.5 on OpenBLAS 3.9.0, zgeev returns
+        # 8.2e-139 for every scale below that and 1.8e+138 for every scale
+        # above, saturating at a fixed pair of values no matter how extreme
+        # the input, while the projected matrix handed to it is exactly
+        # right to the last mantissa bit. A double-precision arm would need
+        # a scale beyond 1.5e+/-154 before a sum-of-squares norm even
+        # underflows, which is past the point where the host solve stops
+        # answering, so it could only measure numpy. Single precision has
+        # the window: 1e+/-30 breaks the norm and leaves the eigensolve
+        # intact. test_an_extreme_start_vector_scale below stays on both
+        # dtypes, since there only v0 is extreme and the projected matrix
+        # never leaves range.
+        char = numpy.dtype(dtype).char
+        scale = (self.small if end == 'small' else self.large)[char]
+        d = cupy.asarray([1.0, 2.0, 3.0, 4.0], dtype=dtype) * scale
+        a = sparse.diags(d).tocsr()
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='LM', rng=7, maxiter=20000,
+            return_eigenvectors=False)
+        got = float(numpy.abs(cupy.asnumpy(w)[0]))
+        want = 4.0 * scale
+        tol = {'f': 1e-4, 'd': 1e-10}[char]
+        assert abs(got - want) <= tol * want, (got, want)
+
+    @testing.for_dtypes('fd')
+    def test_an_extreme_start_vector_scale(self, dtype):
+        # v0 is normalized before anything else happens, so an overflow there
+        # zeroes the whole basis and the solve reports a spurious Ritz pair
+        # as converged.
+        char = numpy.dtype(dtype).char
+        a = sparse.diags(
+            cupy.asarray([1.0, 2.0, 3.0, 4.0], dtype=dtype)).tocsr()
+        v0 = cupy.full((4,), self.large[char], dtype=dtype)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='LM', v0=v0, maxiter=20000,
+            return_eigenvectors=False)
+        got = float(numpy.abs(cupy.asnumpy(w)[0]))
+        tol = {'f': 1e-4, 'd': 1e-10}[char]
+        assert abs(got - 4.0) <= tol * 4.0, got
+
+
+@testing.with_requires('scipy')
+class TestEigsReseedResidual:
+    # A breakdown reseed is the one place the Arnoldi relation does not hold,
+    # so it is the one place the Ritz residual estimate is not a residual.
+    # The reseed replaces the residual direction and leaves the coupling it
+    # measured behind in H, describing a direction that is no longer in the
+    # basis, and the estimate for a pair can then read at roundoff while the
+    # true residual sits at that coupling.
+    #
+    # This matters because it is silent. Every other way this solver can
+    # return something other than the k wanted pairs either warns or is
+    # documented; this one returned a wrong answer and said nothing.
+    n = 1024
+
+    def _rank_one(self, gap):
+        # A = (e0 + gap * e1) e0^T. Rank one, so the spectrum is {1, 0...},
+        # and A v_0 for v_0 = e0 leaves exactly gap * e1 after projecting out
+        # e0: a genuine second Krylov direction whose beta is `gap`.
+        rows = cupy.asarray([0, 1], dtype=numpy.int32)
+        cols = cupy.asarray([0, 0], dtype=numpy.int32)
+        vals = cupy.asarray([1.0, gap], dtype='f')
+        a = sparse.coo_matrix((vals, (rows, cols)),
+                              shape=(self.n, self.n)).tocsr()
+        v0 = cupy.zeros(self.n, dtype='f')
+        v0[0] = 1.0
+        return a, v0
+
+    def test_a_reseed_cannot_hide_a_bad_residual(self):
+        # gap = 5e-5 sits under the breakdown threshold in single precision
+        # at this n (1.2e-04) and far above the convergence threshold
+        # (1.2e-07), so the direction is reseeded away and the estimate then
+        # reports convergence for a pair whose true residual is the gap.
+        a, v0 = self._rank_one(5e-5)
+        with pytest.warns(RuntimeWarning, match='true residual'):
+            w, x = cupyx.scipy.sparse.linalg.eigs(
+                a, k=1, which='LM', v0=v0, ncv=3, rng=7, maxiter=200)
+        # The values still come back, and they are still the best available.
+        testing.assert_allclose(cupy.asnumpy(w).real, [1.0],
+                                rtol=1e-4, atol=1e-4)
+        # And the warning is not crying wolf: the true residual really is
+        # above the threshold the solve applied.
+        r = float(cupy.linalg.norm(a @ x[:, 0] - w[0] * x[:, 0]))
+        assert r > 1e-6, r
+
+    def test_a_clean_breakdown_does_not_warn(self):
+        # The discriminator for the check itself. v0 an exact eigenvector
+        # breaks down on the first step too, but there the residual
+        # direction really is zero, the estimate is right, and warning here
+        # would make the check useless.
+        a = sparse.diags(cupy.arange(1, 31).astype('d')).tocsr()
+        v0 = cupy.zeros(30, dtype='d')
+        v0[29] = 1.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            w = cupyx.scipy.sparse.linalg.eigs(
+                a, k=1, which='LM', v0=v0, rng=7, maxiter=20000,
+                return_eigenvectors=False)
+        testing.assert_allclose(cupy.asnumpy(w).real, [30.0],
+                                rtol=1e-10, atol=1e-10)
