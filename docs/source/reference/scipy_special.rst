@@ -46,6 +46,9 @@ Raw statistical functions
    fdtri
    gdtr
    gdtrc
+   gdtria
+   gdtrib
+   gdtrix
    nbdtr
    nbdtrc
    nbdtri

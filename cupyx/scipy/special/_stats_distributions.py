@@ -804,6 +804,51 @@ gdtrc = _core.create_ufunc(
 )
 
 
+gdtria = _core.create_ufunc(
+    'cupyx_scipy_special_gdtria', ('fff->f', 'ddd->d'),
+    'out0 = xsf::gdtria(in0, in1, in2)',
+    preamble='#include <cupy/xsf/cdflib.h>',
+    doc='''Inverse of :func:`cupyx.scipy.special.gdtr` with respect to ``a``.
+
+    ``gdtria(p, b, x)`` returns the rate parameter ``a`` for which the gamma
+    distribution with shape parameter ``b`` has cumulative probability ``p``
+    at ``x``.
+
+    .. seealso:: :func:`scipy.special.gdtria`
+
+    ''')
+
+
+gdtrib = _core.create_ufunc(
+    'cupyx_scipy_special_gdtrib', ('fff->f', 'ddd->d'),
+    'out0 = xsf::gdtrib(in0, in1, in2)',
+    preamble='#include <cupy/xsf/cdflib.h>',
+    doc='''Inverse of :func:`cupyx.scipy.special.gdtr` with respect to ``b``.
+
+    ``gdtrib(a, p, x)`` returns the shape parameter ``b`` for which the gamma
+    distribution with rate parameter ``a`` has cumulative probability ``p``
+    at ``x``.
+
+    .. seealso:: :func:`scipy.special.gdtrib`
+
+    ''')
+
+
+gdtrix = _core.create_ufunc(
+    'cupyx_scipy_special_gdtrix', ('fff->f', 'ddd->d'),
+    'out0 = xsf::gdtrix(in0, in1, in2)',
+    preamble='#include <cupy/xsf/cdflib.h>',
+    doc='''Inverse of :func:`cupyx.scipy.special.gdtr` with respect to ``x``.
+
+    ``gdtrix(a, b, p)`` returns the quantile ``x`` at which the gamma
+    distribution with rate parameter ``a`` and shape parameter ``b`` has
+    cumulative probability ``p``.
+
+    .. seealso:: :func:`scipy.special.gdtrix`
+
+    ''')
+
+
 # Negative Binomial distribution functions
 
 nbdtr_definition = """
