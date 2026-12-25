@@ -752,6 +752,39 @@ class TestEigshSM:
         return self._test_eigsh(a, a_norm, xp, sp)
 
 
+@testing.with_requires('scipy')
+class TestEigshAutoShiftScale:
+    """The automatic ``which='SM'`` shift is scaled by the largest entry of A.
+
+    ``.data`` is the stored entries for CSR, CSC and COO and not for every
+    format.  DIA keeps a rectangle of diagonals whose corners address rows
+    outside the matrix, so a value sitting in one of those corners is not in
+    A at all and must not set the shift.  ``TestEigshSM`` covers csr, csc and
+    coo only, where ``.data`` and the entries of A agree.
+    """
+
+    @testing.for_dtypes('fd')
+    def test_dia_padding_does_not_move_the_shift(self, dtype):
+        data = cupy.asarray([[0.0, -1.0, 2.0, 3.0],
+                             [1e20, 0.0, 0.0, 0.0]], dtype=dtype)
+        a = sparse.dia_matrix((data, cupy.asarray([0, 1])), shape=(4, 4))
+        # 1e+20 sits in the unused corner of diagonal +1: A is diagonal.
+        testing.assert_allclose(
+            a.toarray(),
+            cupy.diag(cupy.asarray([0.0, -1.0, 2.0, 3.0], dtype=dtype)),
+            rtol=0, atol=0)
+        w = cupyx.scipy.sparse.linalg.eigsh(
+            a, k=1, which='SM', return_eigenvectors=False)
+        got = abs(float(cupy.asnumpy(w)[0]))
+        # Taken from max|.data| the shift is -1.5e+12 in float64, which puts
+        # -1 nearer the shift than the zero and returns -1.  In float32 it is
+        # -3.5e+16, where 1/(0 - sigma) and 1/(-1 - sigma) are the same
+        # float32 number, so the pair that comes back is not determined by
+        # the data.  Taken from the entries it is -4.5e-08 (float64) and
+        # -1.0e-03 (float32), and the zero is returned.
+        assert got < 1e-6, got
+
+
 @testing.parameterize(*testing.product({
     'which': ['LM', 'LA', 'SA'],
     'k': [3, 6],

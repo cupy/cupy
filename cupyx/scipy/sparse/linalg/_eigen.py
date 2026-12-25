@@ -229,7 +229,24 @@ def eigsh(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None,
                 # the operator scale: far too small to change which
                 # eigenvalues are nearest, large enough to keep the LU
                 # away from the singularity.
-                vals = mat.data if issparse(mat) else mat
+                #
+                # .data is the stored entries for CSR, CSC and COO and
+                # not for every format: DIA keeps a rectangle of diagonals
+                # whose corners address rows outside the matrix, so it
+                # carries values that are not in A at all. With 1e+20 in an
+                # unused slot of diagonal +1 of a 4x4 whose entries are
+                # diag(0, -1, 2, 3) and nothing else, max|.data| reads
+                # 1e+20 against a largest real entry of 3 and the shift
+                # comes out at -1.5e+12 instead of -4.5e-08, which leaves
+                # -1 nearer the shift than the zero and returns it for
+                # k = 1. So the scale has to come from entries that are
+                # actually in A.
+                if not issparse(mat):
+                    vals = mat
+                elif mat.format in ('csr', 'csc', 'coo'):
+                    vals = mat.data
+                else:
+                    vals = mat.tocsr().data
                 scale = float(cupy.abs(vals).max()) if vals.size else 0.0
                 sigma = -float(numpy.sqrt(numpy.finfo(a.dtype).eps)) * (
                     scale if scale > 0.0 else 1.0)
