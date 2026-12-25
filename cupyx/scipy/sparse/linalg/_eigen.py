@@ -1232,6 +1232,17 @@ def _arnoldi(matvec, V, H, j0, m, dtype, stats, break_eps, rs):
         w = matvec(V[j])
         if w.dtype != dtype:
             w = w.astype(dtype)
+        elif cupy.may_share_memory(w, V):
+            # An operator may return its own argument: matvec=lambda v: v is
+            # a valid identity, and LinearOperator.matvec passes a reshape of
+            # whatever _matvec returned, which is a view. w would then alias
+            # V[j] and the in-place orthogonalization below would zero the
+            # stored basis vector, leaving a correct Ritz VALUE beside a zero
+            # Ritz vector. may_share_memory is the host-side bounds test, not
+            # the O(n log n) exact one, so it can copy when nothing really
+            # overlaps; that costs one n-vector on a path that just paid for
+            # a matvec.
+            w = w.copy()
         stats['matvecs'] += 1
 
         Vb = V[:j + 1]
@@ -1264,18 +1275,19 @@ def _arnoldi(matvec, V, H, j0, m, dtype, stats, break_eps, rs):
     return V, H
 
 
-def _restart(H, V, m, k, extra, which, f_norm, dtype):
+def _restart(H, V, m, k, extra, f_norm, dtype, Hs, S, res_all, order):
     """Thick restart: keep the wanted Ritz vectors plus extras.
 
     With ``Q = qr(S_keep)``, ``H_r = Q^H H Q`` and ``W = V Q`` we get
     ``A W = W H_r + f b^T`` with ``b^T = e_m^T Q``, so the coupling row lands
     at ``H_r[r, :r] = ||f|| b^T``.  That avoids needing ``trexc``/``trsen``.
-    """
-    Hs = cupy.asnumpy(H[:m, :m])
-    w_all, S = numpy.linalg.eig(Hs)
-    res_all = f_norm * numpy.abs(S[m - 1, :])
 
-    order = _metric(w_all, which)
+    ``Hs``, ``S``, ``res_all`` and ``order`` come in from the caller, which
+    has already solved this exact projected problem to test convergence.  H
+    does not change between that test and this call, so solving it again
+    here would double the host eigensolve on every nonconverged sweep, and
+    that solve is the one fixed cost the method carries per restart.
+    """
     nkeep = min(k + extra, m - 1)
     idx = order[:k]
     rest = numpy.setdiff1d(order, idx, assume_unique=False)
@@ -1302,8 +1314,18 @@ def _restart(H, V, m, k, extra, which, f_norm, dtype):
     d = numpy.abs(numpy.diag(R))
     tol_rank = max(Skeep.shape) * numpy.finfo(d.dtype).eps
     dmax = float(d.max()) if d.size else 0.0
-    r = int(numpy.sum(d > tol_rank * dmax)) if dmax > 0.0 else 1
-    Q = Q[:, :r]
+    # A MASK and not a prefix. Under pivoting `d` is nonincreasing and the
+    # two agree, but the plain-QR fallback leaves `d` in column order, where
+    # a deficiency can sit anywhere: for coefficients [1, delta, 1] with
+    # delta under the threshold, a prefix keeps the dependent second
+    # direction and drops the independent third one, losing part of the
+    # subspace the restart was asked to retain. The mask keeps exactly the
+    # directions that carry weight in either case.
+    keep = (d > tol_rank * dmax) if dmax > 0.0 else numpy.zeros(d.size, bool)
+    if not keep.any():
+        keep[0] = True
+    r = int(keep.sum())
+    Q = Q[:, keep]
 
     Hr = Q.conj().T @ Hs @ Q
     b = Q[m - 1, :]                     # e_m^T Q, NOT conjugated
@@ -1313,7 +1335,7 @@ def _restart(H, V, m, k, extra, which, f_norm, dtype):
     H[:, :] = 0
     H[:r, :r] = cupy.asarray(Hr, dtype=dtype)
     H[r, :r] = cupy.asarray(f_norm * b, dtype=dtype)
-    return r, w_all, res_all, idx
+    return r
 
 
 def _ritz_vectors(S, idx, V, ncv, dtype):
@@ -1333,7 +1355,29 @@ def _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0, dtype,
     eps = numpy.finfo(numpy.dtype(dtype).type(0).real.dtype).eps
     if tol == 0:
         tol = eps
-    break_eps = eps * max(n, 1)
+    # n * eps, CAPPED. The n is the deterministic worst case for the
+    # roundoff in a length-n inner product, and uncapped it is unusable at
+    # scale: in complex64 it reaches 1.5e-02 at n = 1.3e+05 and 1 at
+    # n = 2**23, where every column is declared a breakdown, the whole basis
+    # is reseeded from noise and the factorization stops describing A at all.
+    # Past some size the linear bound is simply not a credible model of the
+    # roundoff, and 1024 is where it is cut: that holds the threshold at
+    # 1.2e-04 in single precision and 2.3e-13 in double, still unambiguously
+    # at roundoff level.
+    #
+    # The cap and not a slower growth law. sqrt(n) * eps is the statistical
+    # growth of the same sum and was measured instead: at n = 30 it is 5.5
+    # eps, and that is too TIGHT to catch a genuine breakdown in single
+    # precision, where the roundoff on one column of the 'spread' matrix of
+    # TestEigsBreakdownScale lands between 5.5 and 30 eps. The count then
+    # splits 14 in single against 15 in double, which is the precision
+    # dependence that test exists to refuse. Capping leaves every n below
+    # 1024 exactly as measured and changes only the regime where the old rule
+    # had no defense. See
+    # test_a_legitimate_small_beta_survives_at_large_n, which keeps a genuine
+    # Krylov direction whose beta is 4.8e-03 of its column at n = 2**20 in
+    # single precision.
+    break_eps = eps * min(max(n, 1), 1024)
 
     V = cupy.zeros((ncv + 1, n), dtype=dtype)
     H = cupy.zeros((ncv + 1, ncv), dtype=dtype)
@@ -1383,7 +1427,13 @@ def _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0, dtype,
         # eigsh reaches its own estimate differently, by an accumulated
         # row-sum bound, so what the two share is the structure and not the
         # estimator.
-        anorm = max(float(numpy.linalg.norm(Hs)), eps)
+        # No floor under this. Clamping it to eps makes the first term an
+        # ABSOLUTE eps**2, so on an A scaled far below unit norm the test
+        # stops scaling with the problem: at 1e-40 a float64 four-node path
+        # passed its first sweep with a 12.6% error in the eigenvalue. A zero
+        # norm needs no guard either, since res_all is then zero as well and
+        # the comparison holds at zero on both sides.
+        anorm = float(numpy.linalg.norm(Hs))
         thresh = numpy.maximum(eps * anorm, tol * numpy.abs(w_all[idx]))
         if numpy.all(res_all[idx] <= thresh):
             converged = True
@@ -1404,7 +1454,8 @@ def _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0, dtype,
                 x_k = _ritz_vectors(S, idx, V, ncv, dtype)
             break
 
-        r, _, _, _ = _restart(H, V, ncv, k, extra, which, f_norm, dtype)
+        r = _restart(H, V, ncv, k, extra, f_norm, dtype, Hs, S, res_all,
+                     order)
         V[r] = V[ncv]
         stats['restarts'] += 1
         stats['iters'] += ncv - r
@@ -1423,15 +1474,41 @@ def _opinv(a, sigma, n, dtype):
     are what the shipped ``eigsh`` does for its own ``sigma`` path, so the
     cost model is already upstream.
     """
-    if issparse(a):
+    if sigma == 0:
+        # Skip the shift entirely. Subtracting an explicit zero diagonal
+        # would only add stored zeros to the pattern. lu_factor copies its
+        # argument unless overwrite_a is set, so handing it `a` is safe.
+        shifted = a.tocsc() if issparse(a) else a
+    elif issparse(a):
         shifted = (a - sigma * identity(n, dtype=dtype,
                                         format='csr')).tocsc()
+    else:
+        shifted = a - sigma * cupy.eye(n, dtype=dtype)
+
+    if issparse(shifted):
         try:
             return splu(shifted).solve
         except RuntimeError as exc:
+            # Only the exactly-singular factorization becomes the sigma
+            # message. splu raises RuntimeError for an absent scipy as well,
+            # which moving sigma cannot fix, and rewriting that as 'sigma is
+            # an eigenvalue' sends the caller after the wrong thing. SuperLU
+            # is the one that says 'singular', so the discriminator is its
+            # message and not the type.
+            if 'singular' not in str(exc).lower():
+                raise
             raise _singular(sigma, exc)
-    shifted = a - sigma * cupy.eye(n, dtype=dtype)
+
     lu_piv = lu_factor(shifted)
+    # cupyx.scipy.linalg.lu_factor only WARNS on an exactly singular matrix
+    # and returns the factors anyway, so the documented RuntimeError has to
+    # be raised here: otherwise a dense A with sigma at an eigenvalue runs on
+    # into triangular solves against a zero pivot and surfaces as a failed
+    # projected eigensolve. An exact zero on the diagonal of U is the same
+    # condition getrf reports in dev_info, read back with one O(n) copy.
+    if not bool((cupy.diagonal(lu_piv[0]) != 0).all()):
+        raise _singular(sigma, RuntimeError(
+            'lu_factor reported a zero pivot (exactly singular U)'))
 
     def solve(b):
         return lu_solve(lu_piv, b)
@@ -1447,11 +1524,68 @@ def _is_matrix_operator(a):
     return isinstance(a, _interface.MatrixLinearOperator)
 
 
+class _SingularShift(RuntimeError):
+    """``A - sigma I`` is exactly singular.
+
+    A ``RuntimeError`` subclass, so the documented behaviour is unchanged for
+    a caller catching ``RuntimeError``; the subclass exists only so the
+    automatic ``which='SM'`` shift can tell this failure apart from the other
+    reasons a factorization can refuse.
+    """
+
+
 def _singular(sigma, exc):
-    return RuntimeError(
+    return _SingularShift(
         'the shifted matrix A - sigma * I is exactly singular, so sigma={} '
         'is an eigenvalue of A. Move sigma slightly or pass OPinv. '
         '(original: {})'.format(sigma, exc))
+
+
+def _complex_matvec(op, dtype):
+    """``op`` as a callable that takes and returns the work dtype.
+
+    The Arnoldi basis is complex whatever ``A`` is (see ``_work_dtype``), so
+    a real ``op`` has to meet a complex argument somewhere.
+
+    A concrete matrix is promoted ONCE here.  Left real, it is converted on
+    every single matvec instead, which is O(n**2) on a dense A and O(nnz) on
+    a sparse one, per step.  The peak memory is the same either way, since
+    the per-call conversion allocates that second copy too; what promotion
+    costs is holding it for the whole solve.
+
+    An operator or a bare callable cannot be promoted, and a real one that
+    casts its argument, as a real ``splu(...).solve`` does, silently drops
+    the imaginary part and applies the wrong operator.  So a real one is
+    applied to the real and imaginary parts separately and recombined, which
+    is exactly linearity and is also what a complex matvec against a real
+    matrix does internally.  That is two calls into the operator for one
+    Arnoldi step, and ``stats['matvecs']`` keeps counting A-applications
+    rather than calls.  A callable carrying no dtype is handed the complex
+    vector and has to accept it; this is documented on ``OPinv``.
+    """
+    if isinstance(op, _interface.MatrixLinearOperator):
+        op = op.A
+    if isinstance(op, cupy.ndarray) or issparse(op):
+        mat = op.astype(dtype) if op.dtype != dtype else op
+        return lambda v: mat @ v
+
+    mv = op.matvec if hasattr(op, 'matvec') else op
+    if not callable(mv):
+        raise TypeError(
+            'OPinv must be a matrix, a LinearOperator or a callable '
+            '(actual: {})'.format(type(op).__name__))
+    op_dtype = getattr(op, 'dtype', None)
+    if op_dtype is None or numpy.dtype(op_dtype).kind == 'c':
+        return mv
+
+    def matvec(v):
+        # ascontiguousarray: v.real and v.imag are strided views into the
+        # interleaved complex buffer, and an operator is entitled to assume
+        # a contiguous argument.
+        re = cupy.asarray(mv(cupy.ascontiguousarray(v.real)), dtype=dtype)
+        im = cupy.asarray(mv(cupy.ascontiguousarray(v.imag)), dtype=dtype)
+        return re + 1j * im
+    return matvec
 
 
 def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
@@ -1524,10 +1658,15 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
         Minv (ndarray or spmatrix): Accepted for signature compatibility
             with :func:`scipy.sparse.linalg.eigs`; any value other than
             ``None`` raises :class:`NotImplementedError`.
-        OPinv (LinearOperator): Operator applying ``(A - sigma * I)^{-1}``,
-            used in shift-invert mode instead of factorizing
-            ``A - sigma * I``. Required when ``sigma`` is given and ``A`` is
-            not sparse.
+        OPinv (LinearOperator, matrix or callable): Applies
+            ``(A - sigma * I)^{-1}``, used in shift-invert mode instead of
+            factorizing ``A - sigma * I``. Required when ``sigma`` is given
+            and ``A`` is a :class:`~cupyx.scipy.sparse.linalg.LinearOperator`
+            that carries no matrix. A matrix or an operator with a real
+            dtype is applied to the real and imaginary parts of the
+            iteration vector separately, so a real factorization stays
+            usable; a bare callable carries no dtype to inspect and must
+            therefore accept a complex vector itself.
         OPpart: Accepted for signature compatibility with
             :func:`scipy.sparse.linalg.eigs`; any value other than ``None``
             raises :class:`NotImplementedError`. SciPy offers it to keep a
@@ -1717,10 +1856,9 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
     rng = _resolve_rng(rng)
 
     if sigma is None:
-        def matvec(v):
-            return a @ v
+        matvec = _complex_matvec(a, dtype)
     elif OPinv is not None:
-        matvec = OPinv.matvec if hasattr(OPinv, 'matvec') else OPinv
+        matvec = _complex_matvec(OPinv, dtype)
     else:
         mat = a.A if _is_matrix_operator(a) else a
         if not (isinstance(mat, cupy.ndarray) or issparse(mat)):
@@ -1728,19 +1866,35 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
                 "shift-invert mode requires a sparse matrix or a dense "
                 "array 'a' (to factorize A - sigma*I), or an explicit OPinv "
                 "operator for (A - sigma*I)^-1")
-        if auto_shift:
-            # A shift exactly at 0 makes A - sigma*I singular whenever A is
-            # (graph Laplacians, rank-deficient Gram matrices) and the
-            # factorization fails on the very inputs 'SM' is most used for.
-            # Nudge it below 0 by sqrt(eps) on the operator scale: too small
-            # to change which eigenvalues are nearest, large enough to keep
-            # the LU off the singularity. Same rule as eigsh.
-            vals = mat.data if issparse(mat) else mat
-            scale = float(abs(vals).max()) if vals.size else 0.0
-            sigma = -float(numpy.sqrt(numpy.finfo(
-                numpy.dtype(a.dtype)).eps)) * (scale if scale > 0.0 else 1.0)
         acast = mat.astype(dtype) if mat.dtype != dtype else mat
-        matvec = _opinv(acast, complex(sigma), n, dtype)
+        if auto_shift:
+            # Factorize at the exact origin first, and nudge the shift only
+            # if that is refused.
+            #
+            # A shift at 0 makes A - sigma*I singular whenever A is (graph
+            # Laplacians, rank-deficient Gram matrices), which is the very
+            # input 'SM' is most used for, and the nudge below keeps the LU
+            # off that singularity. But the nudge is scaled by the LARGEST
+            # entry of A, so it is only small against the smallest
+            # eigenvalues when the spectrum has a narrow dynamic range. On
+            # float64 diag([-1, 0.25, 1e8, 2e8]) it is -2.98, which puts -1
+            # nearer the shift than 0.25 and returns the wrong value
+            # outright for k=1, and the wrong ORDER for k=2. Trying 0 first
+            # keeps 'SM' exact on every nonsingular A and costs a second
+            # factorization only on a singular one, where 0 is itself an
+            # eigenvalue and so is the first value the shifted problem
+            # returns whatever the nudge.
+            try:
+                matvec = _opinv(acast, 0j, n, dtype)
+            except _SingularShift:
+                vals = mat.data if issparse(mat) else mat
+                scale = float(abs(vals).max()) if vals.size else 0.0
+                sigma = -float(numpy.sqrt(numpy.finfo(
+                    numpy.dtype(a.dtype)).eps)) * (
+                        scale if scale > 0.0 else 1.0)
+                matvec = _opinv(acast, complex(sigma), n, dtype)
+        else:
+            matvec = _opinv(acast, complex(sigma), n, dtype)
 
     w, x, stats = _eigs_core(matvec, n, k, which, ncv, tol, maxiter, v0,
                              dtype, _DEFAULT_EXTRA, rng,

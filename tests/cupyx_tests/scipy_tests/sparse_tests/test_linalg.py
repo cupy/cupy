@@ -3217,6 +3217,26 @@ class TestEigsSM:
         assert not bool(cupy.isnan(w).any())
         testing.assert_allclose(cupy.abs(w), cupy.zeros(3), atol=1e-4)
 
+    def test_sm_over_a_wide_dynamic_range(self):
+        # The automatic shift is scaled by the LARGEST entry of A, so on a
+        # spectrum spanning nine orders it is not small against the smallest
+        # eigenvalues: here sqrt(eps) * 2e8 = -2.98, which sits nearer -1
+        # than 0.25 and used to return -1 for k=1 and the reversed order for
+        # k=2. A is nonsingular, so the shift stays at the exact origin and
+        # 'SM' means what it says.
+        d = cupy.asarray([-1.0, 0.25, 1e8, 2e8], dtype='d')
+        a = sparse.diags(d).tocsr()
+        w1 = cupyx.scipy.sparse.linalg.eigs(a, k=1, which='SM',
+                                            return_eigenvectors=False)
+        testing.assert_allclose(cupy.asnumpy(w1).real, [0.25],
+                                rtol=1e-10, atol=1e-10)
+        w2 = cupyx.scipy.sparse.linalg.eigs(a, k=2, which='SM',
+                                            return_eigenvectors=False)
+        got = cupy.asnumpy(w2).real
+        # Ascending magnitude, as documented for 'SM', and both values are
+        # the right ones.
+        testing.assert_allclose(got, [0.25, -1.0], rtol=1e-10, atol=1e-10)
+
 
 @testing.with_requires('scipy')
 class TestEigsComplexSpectrum:
@@ -3339,8 +3359,68 @@ class TestEigsRestart:
     # nonsymmetric matrix has complex eigenvectors, and measuring that
     # relation in the input dtype instead truncates the imaginary part of the
     # Ritz rotation and reports O(1) on every family with a complex spectrum.
-    # Nothing here asserts the relation: these cases check the analytic
-    # oracle and the true residual ||A x - w x||.
+    # test_restart_relation_holds asserts that relation directly; the cases
+    # after it check the analytic oracle and the true residual
+    # ||A x - w x|| instead.
+
+    @testing.for_dtypes('fdFD')
+    def test_restart_relation_holds(self, dtype):
+        # A W = W H_r + f b^T, read straight off the internals over three
+        # consecutive restarts. Driving _arnoldi and _restart by hand is the
+        # only way to see W, H_r and b: eigs returns none of them, and the
+        # end-to-end cases above can only observe the relation through
+        # whether the eigenvalues come out right, which a wrong conjugation
+        # in b can survive whenever the kept coefficients are nearly real.
+        #
+        # _rotation_blocks has a genuinely complex spectrum, so the kept Ritz
+        # coefficients are complex and e_m^T Q is too. The relation is
+        # measured in the complex WORK dtype: measuring it in the input dtype
+        # truncates the imaginary part of the rotation and reports O(1) on
+        # every family with a complex spectrum.
+        mod = sys.modules[cupyx.scipy.sparse.linalg.eigs.__module__]
+        a, _ = _rotation_blocks(self.nblk, dtype, cupy)
+        asp = sparse.csr_matrix(a)
+        n = a.shape[0]
+        work = mod._work_dtype(a.dtype)
+        ncv = 10
+
+        V = cupy.zeros((ncv + 1, n), dtype=work)
+        H = cupy.zeros((ncv + 1, ncv), dtype=work)
+        v0 = testing.shaped_random((n,), cupy, a.dtype, seed=3).astype(work)
+        V[0] = v0 / float(cupy.linalg.norm(v0))
+        stats = {'matvecs': 0, 'restarts': 0, 'breakdowns': 0, 'iters': 0}
+        rng = mod._resolve_rng(11)
+        eps = float(numpy.finfo(cupy.zeros(1, work).real.dtype).eps)
+        break_eps = eps * max(float(numpy.sqrt(n)), 1.0)
+
+        def matvec(v):
+            return asp @ v
+
+        r = 0
+        worst = 0.0
+        for _ in range(3):
+            mod._arnoldi(matvec, V, H, r, ncv, work, stats, break_eps, rng)
+            f_norm = float(abs(cupy.asnumpy(H[ncv, ncv - 1])))
+            Hs = cupy.asnumpy(H[:ncv, :ncv])
+            w_all, S = numpy.linalg.eig(Hs)
+            res_all = f_norm * numpy.abs(S[ncv - 1, :])
+            order = mod._metric(w_all, 'LM')
+            f = V[ncv].copy()
+            r = mod._restart(H, V, ncv, self.k, mod._DEFAULT_EXTRA, f_norm,
+                             work, Hs, S, res_all, order)
+            # W holds the rotated basis in rows, so the math W is V[:r].T.
+            # H[r, :r] already carries ||f|| b^T and f = ||f|| V[ncv], so the
+            # coupling term is V[ncv] outer H[r, :r].
+            w_mat = V[:r].T
+            lhs = asp @ w_mat
+            rhs = w_mat @ H[:r, :r] + f[:, None] * H[r, :r][None, :]
+            rel = (float(cupy.linalg.norm(lhs - rhs))
+                   / max(float(cupy.linalg.norm(lhs)), 1e-300))
+            worst = max(worst, rel)
+            V[r] = V[ncv]
+        assert stats['restarts'] == 0        # driven by hand, not by the core
+        bar = {'f': 1e-5, 'd': 1e-13}[numpy.dtype(dtype).char.lower()]
+        assert worst <= bar, (worst, bar)
 
     @pytest.mark.parametrize('which', ['LM', 'LI'])
     @testing.for_dtypes('fdFD')
@@ -3662,6 +3742,16 @@ class TestEigsBreakdownScale:
     # An earlier version accumulated a running maximum of previous column
     # norms instead. That fires a spurious reseed in single precision and not
     # in double, and it is what these cases are built to keep out.
+    #
+    # The CONSTANT in front of eps is a separate question from the scale, and
+    # this matrix does constrain it from below: in single precision one
+    # column's roundoff lands between 5.5 and 30 eps, so a threshold of
+    # sqrt(n) * eps = 5.5 eps misses a genuine breakdown here and the count
+    # splits 14 against 15. The upper constraint comes from the other
+    # direction and from
+    # TestEigsThresholdScale.test_a_legitimate_small_beta_survives_at_large_n,
+    # at n = 2**20. The shipped threshold, n * eps capped at 1024 * eps,
+    # is what satisfies both.
     n = 30
 
     def _check(self, a, v0, dtype):
@@ -3733,6 +3823,10 @@ class TestEigsBreakdownScale:
         monkeypatch.setattr(mod, '_eigs_core', wrapper)
         return seen
 
+    # thread_unsafe: _counted replaces a module-level name, so a threaded
+    # run could see another test's wrapper and count its sweeps. Same reason
+    # TestEigshRestartVectorOrtho carries the marker.
+    @pytest.mark.thread_unsafe
     @pytest.mark.parametrize('case', ['dominant', 'spread'])
     def test_breakdown_count_is_precision_independent(self, case,
                                                       monkeypatch):
@@ -3897,6 +3991,39 @@ class TestEigsShiftInvertInvalid:
             cupyx.scipy.sparse.linalg.eigs(
                 a, k=3, v0=cupy.ones(self.n + 1, dtype='d'))
 
+    @pytest.mark.parametrize('form', ['dense', 'sparse'])
+    def test_sigma_at_an_eigenvalue_raises(self, form):
+        # sigma on an eigenvalue makes A - sigma*I exactly singular, which is
+        # documented to raise. The dense path needs its own check for it:
+        # cupyx.scipy.linalg.lu_factor only WARNS and hands back the singular
+        # factors, so without one the solve ran on into triangular solves
+        # against a zero pivot.
+        a = cupy.eye(self.n, dtype='d')
+        a = sparse.csr_matrix(a) if form == 'sparse' else a
+        with pytest.raises(RuntimeError, match='singular'):
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, sigma=1.0)
+
+    @pytest.mark.thread_unsafe
+    def test_unrelated_factorization_error_is_not_rewritten(self,
+                                                            monkeypatch):
+        # splu raises RuntimeError for an absent scipy as well, and telling
+        # that caller to move sigma sends them after the wrong thing. Only
+        # the exactly-singular factorization becomes the sigma message.
+        mod = sys.modules[cupyx.scipy.sparse.linalg.eigs.__module__]
+
+        def boom(*args, **kwargs):
+            raise RuntimeError('scipy is not available')
+
+        monkeypatch.setattr(mod, 'splu', boom)
+        a = sparse.csr_matrix(cupy.eye(self.n, dtype='d'))
+        with pytest.raises(RuntimeError) as excinfo:
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, sigma=0.5)
+        # The original text has to survive, and the sigma claim must not be
+        # made. Asserting only the first passes even when the error is
+        # wrapped, because the wrapper quotes the original inside it.
+        assert 'scipy is not available' in str(excinfo.value)
+        assert 'singular' not in str(excinfo.value).lower()
+
 
 @testing.with_requires('scipy')
 class TestEigsOPinv:
@@ -3920,6 +4047,60 @@ class TestEigsOPinv:
         w_ext = cupyx.scipy.sparse.linalg.eigs(
             asp, k=4, sigma=self.sigma, OPinv=opinv, v0=v0,
             return_eigenvectors=False)
+        tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(cupy.sort(w_int), cupy.sort(w_ext),
+                                rtol=tol, atol=tol)
+
+    @pytest.mark.parametrize('form', ['dense', 'sparse'])
+    @testing.for_dtypes('fd')
+    def test_opinv_as_a_bare_matrix(self, form, dtype):
+        # A matrix is a legitimate OPinv and used to raise TypeError on the
+        # first Arnoldi step, because a matrix is not callable. eigsh
+        # normalizes the same input through aslinearoperator.
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        asp = sparse.csr_matrix(a)
+        v0 = testing.shaped_random((self.n,), cupy, a.dtype, seed=2)
+        inv = cupy.linalg.inv(a - self.sigma * cupy.eye(self.n, dtype=dtype))
+        opinv = sparse.csr_matrix(inv) if form == 'sparse' else inv
+
+        w_int = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, v0=v0, return_eigenvectors=False)
+        w_ext = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, OPinv=opinv, v0=v0,
+            return_eigenvectors=False)
+        tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(cupy.sort(w_int), cupy.sort(w_ext),
+                                rtol=tol, atol=tol)
+
+    @testing.for_dtypes('fd')
+    def test_real_opinv_that_casts_its_argument(self, dtype):
+        # The Arnoldi vectors are complex whatever A is, and a real operator
+        # that casts its right-hand side drops their imaginary part and
+        # applies the wrong operator. That is not hypothetical: a real
+        # splu(...).solve does exactly this cast (SuperLU.solve runs
+        # rhs.astype(self.L.dtype)). An operator declaring a real dtype is
+        # therefore applied to the real and imaginary parts separately, so
+        # the cast below is lossless and the answer matches the internal
+        # factorization.
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        asp = sparse.csr_matrix(a)
+        v0 = testing.shaped_random((self.n,), cupy, a.dtype, seed=2)
+        inv = cupy.linalg.inv(a - self.sigma * cupy.eye(self.n, dtype=dtype))
+        seen = []
+
+        def mv(v):
+            seen.append(v.dtype)
+            return inv @ v.astype(inv.dtype)
+
+        opinv = sparse.linalg.LinearOperator(
+            (self.n, self.n), matvec=mv, dtype=inv.dtype)
+        w_int = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, v0=v0, return_eigenvectors=False)
+        w_ext = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, OPinv=opinv, v0=v0,
+            return_eigenvectors=False)
+        # The operator was handed real vectors, so its own cast lost nothing.
+        assert seen and all(numpy.dtype(d).kind == 'f' for d in seen)
         tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
         testing.assert_allclose(cupy.sort(w_int), cupy.sort(w_ext),
                                 rtol=tol, atol=tol)
@@ -4414,3 +4595,141 @@ class TestEigsOutputOrder:
             eps = float(numpy.finfo(numpy.dtype(dtype).char.lower()).eps)
             bar = 64 * eps * float(cupy.linalg.norm(a))
             assert bool((r <= bar).all()), (kwargs, cupy.asnumpy(r), bar)
+
+
+@testing.with_requires('scipy')
+class TestEigsThresholdScale:
+    # Both thresholds the solve makes a decision on have to scale with A.
+    # Neither is allowed an absolute floor: an absolute term turns a relative
+    # test into one that stops discriminating as soon as the problem is
+    # scaled away from unit norm, and that failure is invisible on the matrix
+    # families the rest of the suite uses, which all sit near it.
+
+    @pytest.mark.parametrize('scale', [1.0, 1e-20, 1e-40])
+    def test_convergence_threshold_scales_with_a(self, scale):
+        # The convergence floor is eps * ||H||_F. Clamping that norm to eps
+        # makes the floor an absolute eps**2 instead, so a solve on an A far
+        # below unit norm passes its first sweep on roundoff: measured 12.6%
+        # relative error on this four-node path at 1e-40 with the clamp, and
+        # the clamp is also unnecessary, since a zero norm leaves zero on
+        # both sides of the comparison.
+        off = numpy.ones(3, dtype='d')
+        a = (numpy.diag(off, 1) + numpy.diag(off, -1)) * scale
+        v0 = numpy.zeros(4, dtype='d')
+        v0[0] = 1.0
+        want = 1.6180339887498949 * scale      # 2 cos(pi/5), the 4-path
+        w = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(cupy.asarray(a)), k=1, ncv=3,
+            v0=cupy.asarray(v0), maxiter=20000, return_eigenvectors=False)
+        got = float(numpy.abs(cupy.asnumpy(w)[0]))
+        assert abs(got - want) <= 1e-10 * want, (got, want)
+
+    @testing.for_dtypes('fd')
+    def test_a_legitimate_small_beta_survives_at_large_n(self, dtype):
+        # The breakdown threshold is relative to ||A v_j||, and the constant
+        # in front of eps must not grow with n faster than the roundoff does.
+        # Uncapped, n * eps reaches 0.125 here in single precision, which is
+        # 26 times the beta a correct second Krylov direction has on this
+        # matrix, so that direction is thrown away and the subspace reseeded
+        # from noise; the solve then runs to maxiter with a residual stuck at
+        # 4.8e-03. Double precision at the same n is 2.3e-10 and unaffected,
+        # which is what makes the two-precision comparison the discriminator.
+        #
+        # diag of 1.0 and 1.01 in equal measure: A is nearly the identity, so
+        # A v_0 is nearly parallel to v_0 and the residual that is left after
+        # projecting it out is about 5e-03 of the column, genuine and small.
+        # The spectrum has two distinct values, so the Krylov space exhausts
+        # at dimension two and 'LM' has one exact answer, 1.01.
+        n = 1 << 20
+        d = cupy.where(cupy.arange(n) % 2 == 0, 1.0, 1.01).astype(dtype)
+        a = sparse.csr_matrix(
+            (d, cupy.arange(n, dtype=numpy.int32),
+             cupy.arange(n + 1, dtype=numpy.int32)), shape=(n, n))
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='LM', ncv=3, rng=5, maxiter=200,
+            return_eigenvectors=False)
+        got = float(numpy.abs(cupy.asnumpy(w)[0]))
+        tol = {'f': 1e-5, 'd': 1e-12}[numpy.dtype(dtype).char]
+        assert abs(got - 1.01) <= tol, got
+
+
+@testing.with_requires('scipy')
+class TestEigsOperatorContract:
+    # What eigs is allowed to assume about a caller's operator.
+    n = 12
+
+    @pytest.mark.parametrize('declared', ['D', 'd'])
+    def test_an_operator_may_return_its_argument(self, declared):
+        # matvec=lambda v: v is a valid identity operator, and
+        # LinearOperator.matvec hands back a reshape of whatever _matvec
+        # returned, which is a view on the Arnoldi basis row. The in-place
+        # orthogonalization then zeroed V[j] and the solve returned the right
+        # eigenVALUE beside a zero eigenvector. Both declared dtypes are
+        # covered: a real one takes the real/imaginary split, which allocates
+        # on its own, and only the complex one passes the argument straight
+        # through.
+        op = sparse.linalg.LinearOperator(
+            (self.n, self.n), matvec=lambda v: v,
+            dtype=numpy.dtype(declared))
+        w, x = cupyx.scipy.sparse.linalg.eigs(op, k=1, which='LM', rng=3)
+        testing.assert_allclose(cupy.asnumpy(w).real, [1.0],
+                                rtol=1e-12, atol=1e-12)
+        assert float(numpy.abs(cupy.asnumpy(w).imag).max()) <= 1e-12
+        # The eigenvector is the part that used to come back as zero.
+        nrm = float(cupy.linalg.norm(x[:, 0]))
+        testing.assert_allclose(nrm, 1.0, rtol=1e-6, atol=1e-6)
+        r = float(cupy.linalg.norm(x[:, 0] * w[0] - x[:, 0]))
+        assert r <= 1e-10, r
+
+    @testing.for_dtypes('fd')
+    def test_a_real_operator_keeps_the_imaginary_part(self, dtype):
+        # A real operator that casts its argument, as a real
+        # splu(...).solve does, would otherwise apply A to the real part
+        # alone and zero the imaginary one.
+        a = _gapped_matrix(self.n, 0.5, dtype, cupy)
+        seen = []
+
+        def mv(v):
+            seen.append(v.dtype)
+            return a @ v.astype(a.dtype)
+
+        op = sparse.linalg.LinearOperator(
+            (self.n, self.n), matvec=mv, dtype=a.dtype)
+        v0 = testing.shaped_random((self.n,), cupy, a.dtype, seed=2)
+        w_op = cupyx.scipy.sparse.linalg.eigs(
+            op, k=3, which='LM', v0=v0, return_eigenvectors=False)
+        w_mat = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=3, which='LM', v0=v0,
+            return_eigenvectors=False)
+        assert seen and all(numpy.dtype(d).kind == 'f' for d in seen)
+        tol = {'f': 1e-4, 'd': 1e-9}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(cupy.sort(w_op), cupy.sort(w_mat),
+                                rtol=tol, atol=tol)
+
+    @pytest.mark.thread_unsafe
+    @testing.for_dtypes('fd')
+    def test_restart_truncation_without_pivoted_qr(self, dtype):
+        # The rank test in _restart wants a pivoted QR, which numpy does not
+        # have, so without scipy it falls back on a plain one. There
+        # `diag(R)` is not ordered and the significant entries need not form
+        # a prefix, so the kept directions are selected by a mask: a prefix
+        # drops an independent trailing direction whenever a dependent one
+        # sits in front of it. This drives the fallback on a clustered
+        # spectrum with restarts forced by a small ncv.
+        mod = sys.modules[cupyx.scipy.sparse.linalg.eigs.__module__]
+        monkey = pytest.MonkeyPatch()
+        n = 24
+        try:
+            monkey.setattr(mod, '_scipy_available', False)
+            a = _gapped_matrix(n, 0.33, dtype, cupy)
+            v0 = testing.shaped_random((n,), cupy, a.dtype, seed=2)
+            w = cupyx.scipy.sparse.linalg.eigs(
+                sparse.csr_matrix(a), k=4, which='LM', ncv=9, v0=v0,
+                maxiter=20000, return_eigenvectors=False)
+        finally:
+            monkey.undo()
+        want = numpy.sort(numpy.abs(numpy.linalg.eigvals(
+            cupy.asnumpy(a).astype('complex128'))))[::-1][:4]
+        got = numpy.sort(numpy.abs(cupy.asnumpy(w)))[::-1]
+        tol = {'f': 1e-4, 'd': 1e-9}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(got, want, rtol=tol, atol=tol * want[0])
