@@ -256,6 +256,17 @@ class TestThreeArgumentDistributions(_TestDistributionsBase):
         x = x[xp.newaxis, xp.newaxis, :]
         return func(a, b, x)
 
+    @pytest.mark.parametrize('function', ['gdtria', 'gdtrib', 'gdtrix'])
+    @testing.for_dtypes('fd')
+    @testing.numpy_cupy_allclose(atol=0, rtol=tol, scipy_name='scp')
+    def test_gdtr_inverses(self, xp, scp, dtype, function):
+        # The arguments are (p, b, x), (a, p, x) and (a, b, p).
+        p_index = {'gdtria': 0, 'gdtrib': 1, 'gdtrix': 2}[function]
+        args = [xp.asarray([0.1, 0.5, 1, 2.5, 10, 150], dtype=dtype)] * 3
+        args[p_index] = xp.asarray(
+            [0.001, 0.1, 0.25, 0.5, 0.9, xp.nan], dtype=dtype)
+        return getattr(scp.special, function)(*xp.ix_(*args))
+
     @pytest.mark.parametrize('function', ['bdtr', 'bdtrc', 'bdtri'])
     @testing.for_float_dtypes()
     @testing.for_signed_dtypes(name='int_dtype')
@@ -313,6 +324,15 @@ class TestThreeArgumentDistributions(_TestDistributionsBase):
          ('gdtr', (1, 1, 0), 0.0),
          ('gdtr', (1, 1, cupy.inf), 1.0),
          ('gdtrc', (1, 1, 0), 1.0),
+         # With b = 1, the CDF is 1 - exp(-a * x).
+         ('gdtria', (0.5, 1, 2), 0.34657359027997264),
+         ('gdtria', (0.5, 1, 0), cupy.nan),
+         ('gdtrib', (0.34657359027997264, 0.5, 2), 1.0),
+         ('gdtrib', (1, 0, 1), cupy.inf),
+         ('gdtrib', (1, 0.5, 0), 0.0),
+         ('gdtrix', (2, 1, 0.5), 0.34657359027997264),
+         ('gdtrix', (2, 1, 0), 0.0),
+         ('gdtrix', (0, 0, 0.5), cupy.nan),
          ('bdtr', (1, 1, 0.5), 1.0),
          ('bdtrc', (1, 3, 0.5), 0.5),
          ('bdtri', (1, 3, 0.5), 0.5),
