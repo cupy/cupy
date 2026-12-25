@@ -313,8 +313,8 @@ def _quantile_unchecked(a, q, axis=None, out=None,
     if zerod:
         ret = ret.squeeze(0)
     if keepdims:
-        if q.size > 1:
-            keepdim = (-1,) + keepdim
+        if not zerod:
+            keepdim = (q.size,) + keepdim
         ret = ret.reshape(keepdim)
 
     return _core._internal_ascontiguousarray(ret)
