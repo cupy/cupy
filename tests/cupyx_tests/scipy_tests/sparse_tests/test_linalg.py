@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import sys
 import unittest
 import warnings
 
@@ -3043,3 +3044,1975 @@ class TestMinres:
             is_called = True
         sp.linalg.minres(a, b, callback=callback)
         assert is_called
+
+
+def _gapped_matrix(n, density, dtype, xp, seed=0):
+    """Diagonal with unit gaps plus a small nonsymmetric perturbation.
+
+    The spectrum sits within ~0.3 of ``1 .. n``, so the ``k`` targets of every
+    ``which`` are unambiguous and real parts are separated by O(1).
+    """
+    pert = testing.shaped_random((n, n), xp, dtype=dtype, scale=1, seed=seed)
+    mask = testing.shaped_random((n, n), xp, dtype='f', scale=1, seed=seed + 1)
+    pert[mask > density] = 0
+    return 0.1 * pert + xp.diag(xp.arange(1, n + 1).astype(dtype))
+
+
+def _rotation_blocks(nblk, dtype, xp):
+    """Block upper triangular with 2x2 rotation blocks ``r_j * R(t_j)``.
+
+    Eigenvalues are exactly ``r_j * exp(+-i t_j)``: block triangular means the
+    spectrum is the union of the block spectra, so no dense eigensolver is
+    needed as a reference.  The magnitudes ``r_j`` are distinct so an 'LM'
+    selection cannot tie, and the strictly-upper coupling makes it non-normal
+    without touching the spectrum.
+
+    Returns ``(a, spec)``.
+    """
+    n = 2 * nblk
+    a = numpy.zeros((n, n), dtype=numpy.dtype(dtype))
+    r = numpy.arange(1.0, nblk + 1)
+    t = 0.3 + 0.05 * numpy.arange(nblk)
+    for j in range(nblk):
+        c, s = numpy.cos(t[j]), numpy.sin(t[j])
+        a[2 * j:2 * j + 2, 2 * j:2 * j + 2] = r[j] * numpy.array(
+            [[c, -s], [s, c]])
+    rng = numpy.random.default_rng(0)
+    a += 0.1 * numpy.triu(rng.standard_normal((n, n)), 2).astype(
+        numpy.dtype(dtype))
+    spec = numpy.concatenate([r * numpy.exp(1j * t),
+                              r * numpy.exp(-1j * t)])
+    return xp.asarray(a), spec
+
+
+@testing.parameterize(*testing.product({
+    'which': ['LM', 'SM', 'LR', 'SR'],
+    'k': [3, 6],
+    'return_eigenvectors': [True, False],
+    'use_linear_operator': [True, False],
+}))
+@testing.with_requires('scipy')
+class TestEigs:
+    n = 30
+    density = 0.33
+    tol = {numpy.float32: 1e-4, numpy.complex64: 1e-4, 'default': 1e-10}
+    res_tol = {'f': 1e-4, 'd': 1e-10}
+
+    def _test_eigs(self, a, a_norm, xp, sp):
+        # Fix the start vector: SciPy defaults to a random one (gh-10396).
+        v0 = testing.shaped_random((self.n,), xp, a.dtype, seed=2)
+        ret = sp.linalg.eigs(a, k=self.k, which=self.which, v0=v0,
+                             return_eigenvectors=self.return_eigenvectors)
+        if self.return_eigenvectors:
+            w, x = ret
+            # Residual scaled by ||A||, not by |w|: 'SM' and 'SR' targets can
+            # be small, and a nonsymmetric residual is not bounded by |w|.
+            ax_xw = a @ x - xp.multiply(x, w.reshape(1, self.k))
+            res = xp.linalg.norm(ax_xw) / a_norm
+            assert res < self.res_tol[numpy.dtype(a.dtype).char.lower()]
+        else:
+            w = ret
+            assert isinstance(w, xp.ndarray)   # not a 1-tuple
+        return xp.sort(w)
+
+    @pytest.mark.parametrize('format', ['csr', 'csc', 'coo'])
+    @testing.for_dtypes('fdFD')
+    @testing.numpy_cupy_allclose(rtol=tol, atol=tol, sp_name='sp')
+    def test_sparse(self, format, dtype, xp, sp):
+        if runtime.is_hip and format == 'csc':
+            pytest.xfail('may be buggy')  # trans=True
+        a = _gapped_matrix(self.n, self.density, dtype, xp)
+        a_norm = xp.linalg.norm(a)
+        a = sp.coo_matrix(a).asformat(format)
+        if self.use_linear_operator:
+            a = sp.linalg.aslinearoperator(a)
+        return self._test_eigs(a, a_norm, xp, sp)
+
+    @testing.for_dtypes('fdFD')
+    @testing.numpy_cupy_allclose(rtol=tol, atol=tol, sp_name='sp')
+    def test_dense(self, dtype, xp, sp):
+        a = _gapped_matrix(self.n, self.density, dtype, xp)
+        a_norm = xp.linalg.norm(a)
+        if self.use_linear_operator:
+            a = sp.linalg.aslinearoperator(a)
+        return self._test_eigs(a, a_norm, xp, sp)
+
+
+@testing.parameterize(*testing.product({
+    'which': ['LM', 'LR', 'SR'],
+    'k': [3, 6],
+    'return_eigenvectors': [True, False],
+    'format': ['dense', 'csr'],
+}))
+@testing.with_requires('scipy')
+class TestEigsSigma:
+    # sigma= against scipy. `which` applies to the transformed values
+    # 1 / (w - sigma), as in scipy, so 'LM' gives the k eigenvalues nearest
+    # sigma. sigma sits between two diagonal entries so that no eigenvalue is
+    # equidistant from it: with an exact tie the selection is a coin flip and
+    # scipy's and this solver's can differ legitimately.
+    n = 30
+    density = 0.33
+    sigma = 10.4
+    tol = {numpy.float32: 1e-3, numpy.complex64: 1e-3, 'default': 1e-8}
+    res_tol = {'f': 1e-3, 'd': 1e-8}
+
+    @testing.for_dtypes('fdFD')
+    @testing.numpy_cupy_allclose(rtol=tol, atol=tol, sp_name='sp')
+    def test_sigma(self, dtype, xp, sp):
+        a = _gapped_matrix(self.n, self.density, dtype, xp)
+        a_norm = xp.linalg.norm(a)
+        if self.format == 'csr':
+            a = sp.csr_matrix(a)
+        v0 = testing.shaped_random((self.n,), xp, a.dtype, seed=2)
+        ret = sp.linalg.eigs(a, k=self.k, sigma=self.sigma, which=self.which,
+                             v0=v0,
+                             return_eigenvectors=self.return_eigenvectors)
+        if self.return_eigenvectors:
+            w, x = ret
+            ax_xw = a @ x - xp.multiply(x, w.reshape(1, self.k))
+            res = xp.linalg.norm(ax_xw) / a_norm
+            assert res < self.res_tol[numpy.dtype(a.dtype).char.lower()]
+        else:
+            w = ret
+        return xp.sort(w)
+
+
+@testing.parameterize(*testing.product({
+    'k': [3, 6],
+    'return_eigenvectors': [True, False],
+}))
+@testing.with_requires('scipy')
+class TestEigsSM:
+    # which='SM' without sigma. scipy runs ARPACK's own 'SM' mode on A; this
+    # solver shifts to the origin and inverts, as eigsh does, so the two take
+    # different paths to the same k eigenvalues.
+    n = 30
+    density = 0.33
+    tol = {numpy.float32: 1e-3, numpy.complex64: 1e-3, 'default': 1e-8}
+
+    @testing.for_dtypes('fdFD')
+    @testing.numpy_cupy_allclose(rtol=tol, atol=tol, sp_name='sp')
+    def test_sm(self, dtype, xp, sp):
+        a = _gapped_matrix(self.n, self.density, dtype, xp)
+        a = sp.csr_matrix(a)
+        v0 = testing.shaped_random((self.n,), xp, a.dtype, seed=2)
+        ret = sp.linalg.eigs(a, k=self.k, which='SM', v0=v0,
+                             return_eigenvectors=self.return_eigenvectors)
+        w = ret[0] if self.return_eigenvectors else ret
+        return xp.sort(w)
+
+    @testing.for_dtypes('fdFD')
+    def test_sm_singular(self, dtype):
+        # 'SM' shifts to the origin, which makes A - sigma*I exactly singular
+        # whenever A is -- the very inputs 'SM' is most used for. The shift is
+        # nudged off zero by sqrt(eps) on the operator scale, as in eigsh;
+        # without that nudge the factorization raises instead of returning
+        # the three zero eigenvalues.
+        vals = cupy.concatenate(
+            [cupy.zeros(3), cupy.arange(1, self.n - 2)]).astype(dtype)
+        a = sparse.diags(vals).tocsr()
+        w = cupyx.scipy.sparse.linalg.eigs(a, k=3, which='SM',
+                                           return_eigenvectors=False)
+        assert not bool(cupy.isnan(w).any())
+        testing.assert_allclose(cupy.abs(w), cupy.zeros(3), atol=1e-4)
+
+    def test_sm_over_a_wide_dynamic_range_when_singular(self):
+        # The nonsingular case keeps the shift at the exact origin. This one
+        # cannot: A is singular there, so a shift off it is used, and that
+        # shift has to stay small against the smallest NONZERO eigenvalue or
+        # 'SM' selects by the wrong distance. At sqrt(eps) * 2e8 = -2.98 the
+        # zero eigenvalue maps to 0.336 and -1 to 0.505, so k=1 returned -1
+        # and missed the zero it was asked for.
+        d = cupy.asarray([0.0, -1.0, 0.25, 1e8, 2e8], dtype='d')
+        a = sparse.diags(d).tocsr()
+        w1 = cupyx.scipy.sparse.linalg.eigs(a, k=1, which='SM', rng=7,
+                                            return_eigenvectors=False)
+        testing.assert_allclose(cupy.asnumpy(w1).real, [0.0],
+                                rtol=1e-8, atol=1e-8)
+        w3 = cupyx.scipy.sparse.linalg.eigs(a, k=3, which='SM', rng=7,
+                                            return_eigenvectors=False)
+        got = cupy.asnumpy(w3).real
+        # Ascending magnitude, which for the automatic shift is ordering by
+        # |w| and not by distance from the shift the solve actually used.
+        testing.assert_allclose(got, [0.0, 0.25, -1.0], rtol=1e-8, atol=1e-8)
+
+    def test_sm_over_a_wide_dynamic_range(self):
+        # The automatic shift is scaled by the LARGEST entry of A, so on a
+        # spectrum spanning nine orders it is not small against the smallest
+        # eigenvalues: here sqrt(eps) * 2e8 = -2.98, which sits nearer -1
+        # than 0.25 and used to return -1 for k=1 and the reversed order for
+        # k=2. A is nonsingular, so the shift stays at the exact origin and
+        # 'SM' means what it says.
+        d = cupy.asarray([-1.0, 0.25, 1e8, 2e8], dtype='d')
+        a = sparse.diags(d).tocsr()
+        w1 = cupyx.scipy.sparse.linalg.eigs(a, k=1, which='SM',
+                                            return_eigenvectors=False)
+        testing.assert_allclose(cupy.asnumpy(w1).real, [0.25],
+                                rtol=1e-10, atol=1e-10)
+        w2 = cupyx.scipy.sparse.linalg.eigs(a, k=2, which='SM',
+                                            return_eigenvectors=False)
+        got = cupy.asnumpy(w2).real
+        # Ascending magnitude, as documented for 'SM', and both values are
+        # the right ones.
+        testing.assert_allclose(got, [0.25, -1.0], rtol=1e-10, atol=1e-10)
+
+
+@testing.with_requires('scipy')
+class TestEigsComplexSpectrum:
+    # A spectrum that is genuinely complex, with an exact analytic oracle:
+    # block upper triangular with 2x2 rotation blocks r_j * R(t_j) on the
+    # diagonal, whose eigenvalues are r_j * exp(+-i t_j). Block triangular
+    # means the spectrum is exactly the union of the block spectra, so no
+    # dense eigensolver is needed as a reference, and the magnitudes r_j are
+    # distinct so the 'LM' selection cannot tie.
+    #
+    # This is the test that would catch taking .real when mapping a
+    # shift-invert result back: the imaginary parts here are O(1), not noise.
+    nblk = 10
+    k = 4
+
+    @pytest.mark.parametrize('which', ['LI', 'SI'])
+    @testing.for_dtypes('fdFD')
+    def test_imaginary_part_selection(self, which, dtype):
+        # 'LI'/'SI' have no eigsh analogue: a Hermitian spectrum is real, so
+        # every eigenvalue ties at an imaginary part of zero and the
+        # selection is arbitrary (the docstring says so). Here the spectrum
+        # is genuinely complex and the imaginary parts are distinct, so the
+        # selection is well defined and has an exact oracle.
+        #
+        # The selected set lies entirely in one half plane, which is the
+        # strongest form of this check: it is not closed under conjugation,
+        # so a solver that symmetrized, or took .real anywhere, cannot
+        # produce it.
+        a, spec = _rotation_blocks(self.nblk, dtype, cupy)
+        v0 = testing.shaped_random((a.shape[0],), cupy, a.dtype, seed=3)
+        w, x = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=self.k, which=which, v0=v0)
+        order = (numpy.argsort(-spec.imag) if which == 'LI'
+                 else numpy.argsort(spec.imag))
+        want = spec[order][:self.k]
+        got = cupy.asnumpy(w).astype('complex128')
+
+        sign = 1.0 if which == 'LI' else -1.0
+        assert bool((numpy.sign(got.imag) == sign).all())
+        tol = {'f': 2e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        scale = float(numpy.abs(want).max())
+        testing.assert_allclose(numpy.sort(got.real), numpy.sort(want.real),
+                                rtol=tol, atol=tol * scale)
+        testing.assert_allclose(numpy.sort(got.imag), numpy.sort(want.imag),
+                                rtol=tol, atol=tol * scale)
+        # In double: at float32 the residual evaluation itself carries
+        # eps * ||A|| * ||x||, the same order as the residual being
+        # measured, so the bar would partly be measuring its own arithmetic.
+        ad = a.astype('complex128')
+        xd = x.astype('complex128')
+        wd = w.astype('complex128')
+        r = cupy.linalg.norm(ad @ xd - xd * wd[None, :], axis=0)
+        res_tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        assert bool((r <= res_tol * float(cupy.linalg.norm(a))).all())
+
+    @testing.for_dtypes('fdFD')
+    @pytest.mark.parametrize('sigma', [None, 6.9 + 5.8j])
+    def test_conjugate_pairs(self, dtype, sigma):
+        a, spec = _rotation_blocks(self.nblk, dtype, cupy)
+        v0 = testing.shaped_random((a.shape[0],), cupy, a.dtype, seed=3)
+        w, x = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=self.k, which='LM', sigma=sigma, v0=v0)
+        assert not bool(cupy.isnan(w).any())
+
+        if sigma is None:
+            want = spec[numpy.argsort(-numpy.abs(spec))][:self.k]
+        else:
+            # 'LM' on the transformed values is the k nearest sigma. This
+            # sigma is off the real axis and its k nearest are NOT closed
+            # under conjugation, so a map-back that took .real, or that
+            # assumed pairs, cannot pass.
+            want = spec[numpy.argsort(numpy.abs(spec - sigma))][:self.k]
+        got = cupy.asnumpy(w).astype('complex128')
+
+        # Real and imaginary parts are compared as sorted sets, not
+        # index-aligned. A conjugate pair has equal real parts only up to
+        # roundoff here (the iteration runs in complex arithmetic and does
+        # not return exact conjugates), so a lexicographic sort can order a
+        # pair either way and an aligned diff would report 2*|imag|.
+        tol = {'f': 2e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        scale = float(numpy.abs(want).max())
+        testing.assert_allclose(numpy.sort(got.real), numpy.sort(want.real),
+                                rtol=tol, atol=tol * scale)
+        testing.assert_allclose(numpy.sort(got.imag), numpy.sort(want.imag),
+                                rtol=tol, atol=tol * scale)
+        # Not noise: the whole point of carrying complex arithmetic.
+        assert numpy.abs(got.imag).min() > 0.5
+
+        r = cupy.linalg.norm(a @ x - x * w[None, :], axis=0)
+        res_tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        assert bool((r <= res_tol * float(cupy.linalg.norm(a))).all())
+
+
+@testing.with_requires('scipy')
+class TestEigsRestart:
+    nblk = 10
+    k = 4
+
+    # The thick restart is what this solver is, and nothing above exercises
+    # it on a complex spectrum: with the default
+    # ncv = min(n, max(2*k + 1, 20)) this matrix is n = 20, so the first
+    # Krylov cycle already spans the whole space and the restart never runs.
+    # Measured across the suite: TestEigs restarts a median of 24 times per
+    # case and the Grcar class 72, but the complex-spectrum, degenerate,
+    # small-ncv and defective classes ran at ZERO restarts in every case.
+    # So this class forces the restart with an explicit ncv and keeps the
+    # analytic oracle, which is the only way to ask whether a conjugate pair
+    # survives being carried across a restart boundary.
+    #
+    # An explicit ncv below the 2*k + 1 floor is raised to it, which on this
+    # matrix still gives 13 restarts for 'LM', 15 for 'LI' and 281 for 'SR',
+    # so the floor does not defeat the forcing.
+    #
+    # The relation a restart has to preserve is A W = W H_r + f b^T, derived
+    # in _restart. Reading W, H_r and the coupling row back out after each
+    # restart, ||A W - W H_r - f b^T||_F / ||A W||_F stays at 5.9e-16 to
+    # 1.2e-15 in complex128 and 2.4e-07 to 5.9e-07 in complex64, over six
+    # matrix families and three consecutive restarts, the same on an A100 and
+    # an H200. The basis is complex even for real input, since a real
+    # nonsymmetric matrix has complex eigenvectors, and measuring that
+    # relation in the input dtype instead truncates the imaginary part of the
+    # Ritz rotation and reports O(1) on every family with a complex spectrum.
+    # test_restart_relation_holds asserts that relation directly; the cases
+    # after it check the analytic oracle and the true residual
+    # ||A x - w x|| instead.
+
+    @pytest.mark.thread_unsafe
+    @pytest.mark.parametrize('with_scipy', [True, False])
+    def test_rank_truncation_spans_the_retained_columns(self, with_scipy,
+                                                        monkeypatch):
+        # The rank test has one job: return a basis for the span of the
+        # retained Ritz coefficients. Plain QR with a mask over diag(R) does
+        # not. On these columns, e1, e1 + delta*e2 and (e2 + e3)/sqrt(2), the
+        # second is dependent to within delta, and masking it out drops the
+        # Q column that happens to point along e2, which the independent
+        # third column needs. The retained basis then misses that direction
+        # entirely and the restart relation breaks.
+        #
+        # This is the case the truncation is insurance against, driven
+        # directly: it has never fired on any matrix measured here, so no
+        # end-to-end case reaches it.
+        mod = sys.modules[cupyx.scipy.sparse.linalg.eigs.__module__]
+        if not with_scipy:
+            monkeypatch.setattr(mod, '_scipy_available', False)
+        r2 = 1.0 / numpy.sqrt(2.0)
+        skeep = numpy.array([[1.0, 1.0, 0.0],
+                             [0.0, 1e-18, r2],
+                             [0.0, 0.0, r2]], dtype=numpy.complex128)
+        q = mod._orth_retained(skeep)
+        assert q.shape[0] == 3 and 1 <= q.shape[1] <= 3
+        testing.assert_allclose(q.conj().T @ q,
+                                numpy.eye(q.shape[1], dtype=q.dtype),
+                                rtol=1e-12, atol=1e-12)
+        resid = float(numpy.linalg.norm(q @ (q.conj().T @ skeep) - skeep))
+        assert resid <= 1e-8 * float(numpy.linalg.norm(skeep)), (
+            q.shape, resid)
+
+    @testing.for_dtypes('fdFD')
+    def test_restart_relation_holds(self, dtype):
+        # A W = W H_r + f b^T, read straight off the internals over three
+        # consecutive restarts. Driving _arnoldi and _restart by hand is the
+        # only way to see W, H_r and b: eigs returns none of them, and the
+        # end-to-end cases above can only observe the relation through
+        # whether the eigenvalues come out right, which a wrong conjugation
+        # in b can survive whenever the kept coefficients are nearly real.
+        #
+        # _rotation_blocks has a genuinely complex spectrum, so the kept Ritz
+        # coefficients are complex and e_m^T Q is too. The relation is
+        # measured in the complex WORK dtype: measuring it in the input dtype
+        # truncates the imaginary part of the rotation and reports O(1) on
+        # every family with a complex spectrum.
+        mod = sys.modules[cupyx.scipy.sparse.linalg.eigs.__module__]
+        a, _ = _rotation_blocks(self.nblk, dtype, cupy)
+        asp = sparse.csr_matrix(a)
+        n = a.shape[0]
+        work = mod._work_dtype(a.dtype)
+        ncv = 10
+
+        V = cupy.zeros((ncv + 1, n), dtype=work)
+        H = cupy.zeros((ncv + 1, ncv), dtype=work)
+        v0 = testing.shaped_random((n,), cupy, a.dtype, seed=3).astype(work)
+        V[0] = v0 / float(cupy.linalg.norm(v0))
+        stats = {'matvecs': 0, 'restarts': 0, 'breakdowns': 0, 'iters': 0}
+        rng = mod._resolve_rng(11)
+        eps = float(numpy.finfo(cupy.zeros(1, work).real.dtype).eps)
+        break_eps = eps * max(float(numpy.sqrt(n)), 1.0)
+
+        def matvec(v):
+            return asp @ v
+
+        r = 0
+        worst = 0.0
+        for _ in range(3):
+            mod._arnoldi(matvec, V, H, r, ncv, work, stats, break_eps, rng)
+            f_norm = float(abs(cupy.asnumpy(H[ncv, ncv - 1])))
+            Hs = cupy.asnumpy(H[:ncv, :ncv])
+            w_all, S = numpy.linalg.eig(Hs)
+            res_all = f_norm * numpy.abs(S[ncv - 1, :])
+            order = mod._metric(w_all, 'LM')
+            f = V[ncv].copy()
+            r = mod._restart(H, V, ncv, self.k, mod._DEFAULT_EXTRA, f_norm,
+                             work, Hs, S, res_all, order)
+            # W holds the rotated basis in rows, so the math W is V[:r].T.
+            # H[r, :r] already carries ||f|| b^T and f = ||f|| V[ncv], so the
+            # coupling term is V[ncv] outer H[r, :r].
+            w_mat = V[:r].T
+            lhs = asp @ w_mat
+            rhs = w_mat @ H[:r, :r] + f[:, None] * H[r, :r][None, :]
+            rel = (float(cupy.linalg.norm(lhs - rhs))
+                   / max(float(cupy.linalg.norm(lhs)), 1e-300))
+            worst = max(worst, rel)
+            V[r] = V[ncv]
+        assert stats['restarts'] == 0        # driven by hand, not by the core
+        bar = {'f': 1e-5, 'd': 1e-13}[numpy.dtype(dtype).char.lower()]
+        assert worst <= bar, (worst, bar)
+
+    @pytest.mark.parametrize('which', ['LM', 'LI'])
+    @testing.for_dtypes('fdFD')
+    def test_pairs_survive_restarts(self, which, dtype):
+        a, spec = _rotation_blocks(self.nblk, dtype, cupy)
+        v0 = testing.shaped_random((a.shape[0],), cupy, a.dtype, seed=3)
+        w, x = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=self.k, which=which, ncv=2 * self.k,
+            v0=v0, maxiter=20000)
+        assert not bool(cupy.isnan(w).any())
+        order = (numpy.argsort(-numpy.abs(spec)) if which == 'LM'
+                 else numpy.argsort(-spec.imag))
+        want = spec[order][:self.k]
+        got = cupy.asnumpy(w).astype('complex128')
+        tol = {'f': 2e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        scale = float(numpy.abs(want).max())
+        testing.assert_allclose(numpy.sort(got.real), numpy.sort(want.real),
+                                rtol=tol, atol=tol * scale)
+        testing.assert_allclose(numpy.sort(got.imag), numpy.sort(want.imag),
+                                rtol=tol, atol=tol * scale)
+        r = cupy.linalg.norm(a @ x - x * w[None, :], axis=0)
+        res_tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        assert bool((r <= res_tol * float(cupy.linalg.norm(a))).all())
+
+    @pytest.mark.parametrize('which', ['LI', 'SI'])
+    @testing.for_dtypes('fdFD')
+    def test_imaginary_selection_at_minimal_ncv(self, which, dtype):
+        # Regression for a selection bug found by forcing the restart. At
+        # ncv = k + 2 the thick restart dropped a target from the basis and
+        # converged on a genuine but non-extremal eigenpair: three of four
+        # returned pairs were the true largest-imaginary ones and the fourth
+        # was 0.955+0.296j, the SMALLEST positive imaginary part, in place of
+        # 5.777+3.952j. All four were eigenpairs of A to 1e-13 with residuals
+        # ~2e-13, so the residual test could not see it.
+        #
+        # That failure no longer reproduces. Its cause was retention, not
+        # ncv: _DEFAULT_EXTRA was 16, which saturates the restart's nkeep to
+        # ncv - 1 and leaves one new Arnoldi direction per sweep. With
+        # retention at 0 this matrix is correct at every ncv from k + 2 up
+        # (1.6e-14 at ncv = 6, 7, 8 and 9). The test is kept because the
+        # thin-ncv path is still the one that produced a silent wrong answer
+        # once, and because eigs floors an explicit ncv at ARPACK's 2 * k + 1
+        # regardless, which this asserts is applied.
+        #
+        # There is no scipy compatibility to preserve here: ARPACK's real
+        # nonsymmetric mode cannot split a conjugate pair, so on real input
+        # its 'LI' returns a conjugate-closed set at every ncv, including
+        # ncv = n. Checked on this matrix -- scipy returns imaginary parts
+        # [-6.82, -5.80, +5.80, +6.82] instead of the true
+        # [+3.95, +4.84, +5.80, +6.82], and gets it right only when the same
+        # matrix is cast to complex first. That is why 'LI'/'SI' are absent
+        # from the scipy-parity grid and tested against the analytic oracle.
+        a, spec = _rotation_blocks(self.nblk, dtype, cupy)
+        v0 = testing.shaped_random((a.shape[0],), cupy, a.dtype, seed=3)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=self.k, which=which, ncv=self.k + 2,
+            v0=v0, maxiter=20000, return_eigenvectors=False)
+        order = (numpy.argsort(-spec.imag) if which == 'LI'
+                 else numpy.argsort(spec.imag))
+        want = spec[order][:self.k]
+        got = cupy.asnumpy(w).astype('complex128')
+        tol = {'f': 2e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        scale = float(numpy.abs(want).max())
+        testing.assert_allclose(numpy.sort(got.imag), numpy.sort(want.imag),
+                                rtol=tol, atol=tol * scale)
+
+
+@testing.with_requires('scipy')
+class TestEigsSemisimple:
+    # A semisimple (diagonalizable) eigenvalue of multiplicity 2, as opposed
+    # to the Jordan block above. In exact arithmetic a single-vector Krylov
+    # space holds one direction per DISTINCT eigenvalue: every Krylov vector
+    # keeps the start vector's ratio inside the degenerate eigenspace, so an
+    # unblocked Arnoldi should not resolve both copies from one start vector.
+    #
+    # It does anyway, and this test pins that it does. Measured over k in
+    # (2, 3) x {diagonal, dense orthogonal similarity} x four dtypes: 0
+    # breakdowns, 0 to 1 restarts, and in every case two Ritz values at
+    # lambda whose eigenvectors are independent (smallest-to-largest
+    # singular value ratio 0.62 to 0.98, numerical rank 2) and are genuine,
+    # with residuals 3.5e-15 and 2.7e-14 and no component outside the true
+    # eigenspace.
+    #
+    # The mechanism is roundoff, not the reseed: an earlier version of this
+    # comment credited the breakdown reseed for supplying the second
+    # direction, which is wrong, since there are no breakdowns here.
+    # Roundoff breaks the exact ratio, and because the whole eigenspace
+    # shares one eigenvalue, whatever the method converges to inside it is
+    # a true eigenvector. So this is an observed property of this solver on
+    # these matrices and not a guarantee; a blocked method would be the way
+    # to guarantee it.
+    #
+    # This pins behavior, not parity: scipy's own answer here is
+    # start-vector dependent, so "matches ARPACK" is the wrong bar.
+    n = 20
+    lam = 5.0
+
+    @pytest.mark.parametrize('rotate', [False, True])
+    @pytest.mark.parametrize('k', [2, 3])
+    @testing.for_dtypes('fdFD')
+    def test_double_eigenvalue(self, k, rotate, dtype):
+        d = numpy.concatenate([[self.lam, self.lam],
+                               numpy.arange(10.0, 10.0 + self.n - 2)])
+        if rotate:
+            q, _ = numpy.linalg.qr(
+                numpy.random.default_rng(5).standard_normal(
+                    (self.n, self.n)))
+            a = cupy.asarray(((q * d) @ q.T).astype(numpy.dtype(dtype)))
+        else:
+            a = sparse.diags(
+                cupy.asarray(d).astype(dtype)).tocsr()
+        w = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a) if rotate else a, k=k, which='SM', rng=0,
+            return_eigenvectors=False)
+        assert not bool(cupy.isnan(w).any())
+        tol = {'f': 1e-4, 'd': 1e-9}[numpy.dtype(dtype).char.lower()]
+        want = numpy.sort(d[numpy.argsort(numpy.abs(d))][:k])
+        testing.assert_allclose(cupy.asnumpy(cupy.sort(w.real)), want,
+                                rtol=tol, atol=tol)
+        # Both copies, not one copy twice-counted or one copy plus a filler.
+        assert int((numpy.abs(cupy.asnumpy(w.real) - self.lam)
+                   < tol).sum()) == 2
+
+    @testing.for_dtypes('fdFD')
+    def test_reproducible_across_runs(self, dtype):
+        # The second copy is found by the breakdown reseed, so the answer
+        # depends on the reseed direction. Pin that a fixed v0 gives a
+        # bit-identical result, otherwise the multiplicity test above is
+        # silently sampling and could pass or fail by draw.
+        d = numpy.concatenate([[self.lam, self.lam],
+                               numpy.arange(10.0, 10.0 + self.n - 2)])
+        a = sparse.diags(cupy.asarray(d).astype(dtype)).tocsr()
+        v0 = testing.shaped_random((self.n,), cupy, dtype, seed=11)
+        runs = [cupyx.scipy.sparse.linalg.eigs(
+            a, k=2, which='SM', v0=v0, return_eigenvectors=False)
+            for _ in range(3)]
+        for later in runs[1:]:
+            testing.assert_array_equal(runs[0], later)
+
+
+@testing.with_requires('scipy')
+class TestEigsNonNormal:
+    # A Grcar matrix: unit diagonal, three unit superdiagonals, -1 on the
+    # subdiagonal. The standard pseudospectra stress case, and the one class
+    # of input a Hermitian solver never sees -- its eigenvector basis is
+    # nearly singular (measured cond(V) = 2.8e+06 at n = 40, 5.1e+17 at
+    # n = 100), so the eigenvalues themselves are barely determined.
+    #
+    # Deliberately NOT a parity test. Over this class's own grid of four
+    # dtypes x ('LM', 'LR', 'SR', 'LI'), scipy's ARPACK fails to
+    # converge on
+    # this matrix in 4 of the 16 combinations, and where both converge the
+    # eigenvalues differ by 1.6e-02 to 4.9e+00 -- total disagreement on a
+    # matrix whose norm is of order 5, which is the conditioning and not a
+    # defect in either solver. (An earlier version of this comment said 10
+    # of 16 and "~1e-2"; neither reproduces, and scipy's convergence cannot
+    # depend on this code, so the first was simply wrong and the second
+    # quoted the low end of the range as if it were the range.)
+    #
+    # So the oracle here is the
+    # residual, which stays meaningful however ill-conditioned the
+    # eigenvalues are, plus containment in a norm bound. 'LR' is the loose
+    # one, as expected: the pseudospectrum is widest at the right edge.
+    n = 40
+    bands = 3
+
+    def _grcar(self, dtype, xp):
+        a = numpy.zeros((self.n, self.n), dtype=numpy.dtype(dtype))
+        numpy.fill_diagonal(a, 1.0)
+        for j in range(1, self.bands + 1):
+            numpy.fill_diagonal(a[:, j:], 1.0)
+        numpy.fill_diagonal(a[1:, :], -1.0)
+        return xp.asarray(a)
+
+    @pytest.mark.filterwarnings('ignore::RuntimeWarning')
+    @pytest.mark.parametrize('which', ['LM', 'LR', 'SR', 'LI'])
+    @testing.for_dtypes('fdFD')
+    def test_residual_and_bound(self, which, dtype):
+        a = self._grcar(dtype, cupy)
+        v0 = testing.shaped_random((self.n,), cupy, a.dtype, seed=2)
+        w, x = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=4, which=which, v0=v0, maxiter=5000)
+        assert not bool(cupy.isnan(w).any())
+        assert bool(cupy.isfinite(w).all())
+        # No ghost Ritz value: every eigenvalue lies inside the 1-norm bound.
+        assert float(cupy.abs(w).max()) <= float(
+            cupy.linalg.norm(a, 1)) * (1 + 1e-6)
+        r = cupy.linalg.norm(a @ x - x * w[None, :], axis=0)
+        res_tol = {'f': 2e-3, 'd': 1e-5}[numpy.dtype(dtype).char.lower()]
+        assert bool((r <= res_tol * float(cupy.linalg.norm(a))).all())
+
+
+@testing.with_requires('scipy')
+class TestEigsDefective:
+    # A genuinely defective eigenvalue: a 2x2 Jordan block at lambda = 2 with
+    # only one eigenvector, so no eigenbasis exists and the Hermitian case
+    # has nothing to say about it. The solver must return the eigenvalue
+    # twice and not diverge or NaN.
+    #
+    # The tolerance is not arbitrary. A defective eigenvalue of multiplicity
+    # m splits under a perturbation of size epsilon by epsilon**(1/m), so a
+    # 2x2 block cannot be resolved better than sqrt(eps) no matter what the
+    # solver does: measured 8.9e-16 .. 4.6e-08 over five start vectors in
+    # double against sqrt(eps) = 1.5e-08, and 1.2e-07 .. 5.9e-05 in single
+    # against 3.5e-04. The spread is the point, not the best case: a start
+    # vector can land close to the invariant subspace and do far better
+    # than the bound, so the bound is what the tolerance must respect.
+    # A 3x3 block would be eps**(1/3), ~1e-05, which is why
+    # the block here is 2x2: large enough to be defective, small enough that
+    # the bound still says something.
+    n = 20
+    m = 2
+    lam = 2.0
+
+    def _build(self, dtype, xp):
+        a = numpy.diag(numpy.arange(10.0, 10.0 + self.n)).astype(
+            numpy.dtype(dtype))
+        a[:self.m, :self.m] = (
+            self.lam * numpy.eye(self.m, dtype=numpy.dtype(dtype))
+            + numpy.diag(numpy.ones(self.m - 1, dtype=numpy.dtype(dtype)), 1))
+        return xp.asarray(a)
+
+    @testing.for_dtypes('fdFD')
+    def test_jordan_block(self, dtype):
+        a = self._build(dtype, cupy)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=self.m, which='SM', rng=0,
+            return_eigenvectors=False)
+        assert not bool(cupy.isnan(w).any())
+        eps = float(numpy.finfo(
+            numpy.dtype(numpy.dtype(dtype).char.lower())).eps)
+        assert bool((cupy.abs(w - self.lam)
+                     <= 20 * numpy.sqrt(eps)).all())
+
+
+@testing.with_requires('scipy')
+class TestEigsReturnsDeviceArrays:
+    # The guard for the bug that broke 182 of 200 tests on the first GPU run.
+    # The projected eigenproblem is solved host-side with numpy.linalg.eig, so
+    # `w` is born a numpy array; it was returned that way while `x` came back
+    # from the device. Every cupy.isnan(w), cupy.sort(w) or w[None, :] against
+    # a device `x` then raised TypeError.
+    #
+    # Nothing about that is visible from the host path, where both arrays are
+    # numpy and every assertion passes, so the host suite stayed green through
+    # it. This class asserts the invariant directly, on every return path, and
+    # is the only test here that would have caught it before a GPU ran.
+    n = 30
+
+    def _cases(self, a, opinv):
+        return {
+            'plain': dict(k=3),
+            'which_LR': dict(k=3, which='LR'),
+            'which_LI': dict(k=3, which='LI'),
+            'SM': dict(k=3, which='SM'),
+            'sigma': dict(k=3, sigma=10.4),
+            'sigma_complex': dict(k=3, sigma=10.4 + 0.5j),
+            'opinv': dict(k=3, sigma=10.4, OPinv=opinv),
+            'explicit_ncv': dict(k=3, ncv=8),
+            'v0': dict(k=3, v0=a.diagonal() + 1),
+        }
+
+    @pytest.mark.filterwarnings('ignore::RuntimeWarning')
+    @testing.for_dtypes('fdFD')
+    def test_every_return_path_is_a_device_array(self, dtype):
+        dense = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        a = sparse.csr_matrix(dense)
+        shifted = dense - 10.4 * cupy.eye(self.n, dtype=dtype)
+        opinv = sparse.linalg.aslinearoperator(cupy.linalg.inv(shifted))
+
+        for name, kw in self._cases(dense, opinv).items():
+            w, x = cupyx.scipy.sparse.linalg.eigs(a, **kw)
+            assert isinstance(w, cupy.ndarray), (name, 'w', type(w))
+            assert isinstance(x, cupy.ndarray), (name, 'x', type(x))
+            assert type(w) is type(x), (name, type(w), type(x))
+
+            w_only = cupyx.scipy.sparse.linalg.eigs(
+                a, return_eigenvectors=False, **kw)
+            assert isinstance(w_only, cupy.ndarray), (name, type(w_only))
+            # Not a 1-tuple, which scipy would never return.
+            assert w_only.shape == (kw['k'],), (name, w_only.shape)
+
+            # And the ops the bug actually broke, so a regression surfaces
+            # here, not in whichever test happens to touch w first.
+            assert not bool(cupy.isnan(w).any()), name
+            cupy.sort(w)
+            x * w[None, :]
+
+    @testing.for_dtypes('fdFD')
+    def test_result_dtype_matches_eigsh_promotion(self, dtype):
+        # float32/complex64 in, complex64 out; float64/complex128 in,
+        # complex128 out. Same promotion eigsh uses, and the reason a
+        # single-precision input must not silently cost double-precision
+        # work on the device.
+        a = sparse.csr_matrix(_gapped_matrix(self.n, 0.33, dtype, cupy))
+        w, x = cupyx.scipy.sparse.linalg.eigs(a, k=3)
+        want = (numpy.complex64 if numpy.dtype(dtype).char in 'fF'
+                else numpy.complex128)
+        assert w.dtype == want, (w.dtype, want)
+        assert x.dtype == want, (x.dtype, want)
+
+
+@testing.with_requires('scipy')
+class TestEigsBreakdownScale:
+    # The breakdown threshold is relative to ||A v_j|| for the CURRENT column
+    # j, taken as hypot(||h_j||, beta) and carrying no state between columns.
+    # Scaling A cannot test whether that scale is the right one: it
+    # multiplies beta and the scale by the same factor, so the ratio is
+    # invariant and the sweep in test_low_rank_is_scale_invariant only proves
+    # the threshold is relative and not absolute. The dimension that
+    # discriminates is how far ||A v_j|| sits below the true ||A|| when the
+    # first Krylov direction misses the dominant invariant subspace.
+    #
+    # Both cases below are built so ||A v_0|| << ||A||: case B by nine
+    # orders. They pass because the scale is per-column and local: the
+    # roundoff in beta at step j comes from orthogonalizing A v_j and not
+    # from ||A|| globally, so no decision point needs a global estimate.
+    #
+    # An earlier version accumulated a running maximum of previous column
+    # norms instead. That fires a spurious reseed in single precision and not
+    # in double, and it is what these cases are built to keep out.
+    #
+    # The CONSTANT in front of eps is a separate question from the scale, and
+    # this matrix does constrain it from below: in single precision one
+    # column's roundoff lands between 5.5 and 30 eps, so a threshold of
+    # sqrt(n) * eps = 5.5 eps misses a genuine breakdown here and the count
+    # splits 14 against 15. The upper constraint comes from the other
+    # direction and from
+    # TestEigsThresholdScale.test_a_legitimate_small_beta_survives_at_large_n,
+    # at n = 2**20. The shipped threshold, n * eps capped at 1024 * eps,
+    # is what satisfies both.
+    n = 30
+
+    def _check(self, a, v0, dtype):
+        want = numpy.sort(numpy.abs(numpy.linalg.eigvals(
+            cupy.asnumpy(a).astype('complex128'))))[::-1][:3]
+        w = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=3, which='LM', v0=v0, maxiter=20000,
+            return_eigenvectors=False)
+        assert bool(cupy.isfinite(w).all())
+        # The ghost signature: a Ritz value above ||A||.
+        assert float(cupy.abs(w).max()) <= float(
+            cupy.linalg.norm(a)) * (1 + 1e-5)
+        tol = {'f': 1e-5, 'd': 1e-10}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(
+            numpy.sort(cupy.asnumpy(cupy.abs(w)))[::-1], want,
+            rtol=tol, atol=tol * float(want[0]))
+
+    def _dominant(self, dtype):
+        rs = numpy.random.RandomState(0)
+        a = numpy.zeros((self.n, self.n), dtype=numpy.dtype(dtype))
+        a[0, 0] = 1e6
+        b = rs.rand(self.n - 1, 3).astype(numpy.dtype(dtype))
+        c = rs.rand(3, self.n - 1).astype(numpy.dtype(dtype))
+        a[1:, 1:] = b @ c
+        a[0, 1:] = rs.rand(self.n - 1).astype(numpy.dtype(dtype))
+        v0 = numpy.zeros(self.n, dtype=numpy.dtype(dtype))
+        v0[1:] = rs.rand(self.n - 1).astype(numpy.dtype(dtype))
+        v0[0] = 1e-12
+        return a, v0
+
+    def _spread(self, dtype):
+        rs = numpy.random.RandomState(1)
+        scales = numpy.logspace(-3, 6, self.n).astype(numpy.dtype(dtype))
+        b = rs.rand(self.n, 4).astype(numpy.dtype(dtype))
+        c = rs.rand(4, self.n).astype(numpy.dtype(dtype))
+        a = ((b @ c) * scales[None, :]).astype(numpy.dtype(dtype))
+        v0 = numpy.zeros(self.n, dtype=numpy.dtype(dtype))
+        v0[0] = 1.0
+        return a, v0
+
+    @testing.for_dtypes('fdFD')
+    def test_dominant_subspace_missed_by_v0(self, dtype):
+        # A[0,0] = 1e6 dominates, the tail is rank 3 so the Krylov space
+        # exhausts in a few steps, and v0 is orthogonal to e_0 up to 1e-12.
+        # Measured: ||A v_0|| = 6.4e+01 against ||A||_F = 1.0e+06.
+        a, v0 = self._dominant(dtype)
+        self._check(cupy.asarray(a), cupy.asarray(v0), dtype)
+
+    @staticmethod
+    def _counted(monkeypatch):
+        """Capture the solver's own stats for one call.
+
+        ``eigs`` exposes no statistics, so the count is read by wrapping the
+        private core, which is how the shipped ``eigsh`` tests reach restart
+        and Lanczos state (``_eigen._kernel_three_term``,
+        ``_lanczos_checked``).
+        """
+        # Patch the module that defines eigs, so the name it resolves at
+        # call time is the patched one.
+        mod = sys.modules[cupyx.scipy.sparse.linalg.eigs.__module__]
+        seen = {}
+        inner = mod._eigs_core
+
+        def wrapper(*args, **kwargs):
+            w, x, stats = inner(*args, **kwargs)
+            seen.update(stats)
+            return w, x, stats
+
+        monkeypatch.setattr(mod, '_eigs_core', wrapper)
+        return seen
+
+    # thread_unsafe: _counted replaces a module-level name, so a threaded
+    # run could see another test's wrapper and count its sweeps. Same reason
+    # TestEigshRestartVectorOrtho carries the marker.
+    @pytest.mark.thread_unsafe
+    @pytest.mark.parametrize('case', ['dominant', 'spread'])
+    def test_breakdown_count_is_precision_independent(self, case,
+                                                      monkeypatch):
+        # The discriminator for the dual of the ghost bug. A threshold scaled
+        # by a running max over previous columns gives a step whose own
+        # ||A v_j|| is small a threshold set by the largest column, so a
+        # legitimate small beta is declared a breakdown and the subspace is
+        # reseeded away -- a lost direction from an invented breakdown,
+        # and not a ghost from a missed one.
+        #
+        # Correctness alone does not expose it: a reseed can still reach the
+        # right answer by another route. The genuine breakdown count is a
+        # property of the matrix and v0, so it must not depend on precision.
+        # Measured with the running max, 'dominant' gave 17 in single
+        # against 16 in double; with the current column it is 15 in both.
+        # The accuracy cost was real too -- that case's 'LI' error went from
+        # 7.99e-01 to 2.64e-07 in single once the spurious reseed stopped.
+        #
+        # The count is asserted directly and not through a cross-
+        # precision accuracy proxy, because a proxy passes clean when a
+        # spurious reseed fires in BOTH precisions, which is the case this
+        # matrix happens not to be.
+        #
+        # rng is pinned because a breakdown reseeds from it. The count is a
+        # property of the matrix, v0 and the generator, so the two
+        # precisions have to be handed the same one or they diverge at the
+        # first breakdown for a reason that has nothing to do with the
+        # threshold under test. _reseed_direction draws in float64 whatever
+        # the solve's precision is, which is what makes one seed enough.
+        build = (self._dominant if case == 'dominant' else self._spread)
+        counts = {}
+        for dtype in ('f', 'd'):
+            seen = self._counted(monkeypatch)
+            a, v0 = build(dtype)
+            cupyx.scipy.sparse.linalg.eigs(
+                sparse.csr_matrix(cupy.asarray(a)), k=3, which='LM',
+                v0=cupy.asarray(v0), maxiter=20000, rng=11,
+                return_eigenvectors=False)
+            counts[dtype] = seen['breakdowns']
+        assert counts['f'] == counts['d'], counts
+
+    @testing.for_dtypes('fd')
+    def test_imaginary_selection_under_a_tie(self, dtype):
+        # The 'spread' matrix is rank 4, so its spectrum is 26 zeros plus
+        # -8.329e+04, +2.028e+06 and one conjugate pair at
+        # +1.781e+04 +- 4.103e+04j. Asking for k = 3 by largest imaginary
+        # part therefore has one determined answer, +4.103e+04j, and two
+        # slots drawn from the 28 eigenvalues tied at an imaginary part of
+        # zero.
+        #
+        # Both halves are asserted, because the determined half is a real
+        # contract: the k sorted imaginary parts must match the dense
+        # answer's to the precision of the dtype. Measured 2.1e-01 in
+        # single, which on a scale of 4.103e+04 is a relative 5.2e-06, and
+        # 4.5e-10 in double. WHICH of the 28 tied values fills the other
+        # two slots is not specified and is not asserted.
+        a, v0 = self._spread(dtype)
+        anorm = float(numpy.linalg.norm(a))
+        spec = numpy.linalg.eigvals(a.astype('complex128'))
+        w = cupy.asnumpy(cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(cupy.asarray(a)), k=3, which='LI',
+            v0=cupy.asarray(v0), maxiter=20000, return_eigenvectors=False))
+        tol = {'f': 1e-4, 'd': 1e-9}[numpy.dtype(dtype).char]
+        # Every value returned is a genuine eigenvalue of A.
+        for value in w:
+            assert numpy.abs(spec - value).min() <= tol * max(anorm, 1.0)
+        # And the imaginary parts are the k largest, ties included.
+        want = numpy.sort(spec.imag)[::-1][:3]
+        scale = max(float(numpy.abs(spec.imag).max()), 1.0)
+        numpy.testing.assert_allclose(
+            numpy.sort(w.imag)[::-1], want, rtol=tol, atol=tol * scale)
+
+    @testing.for_dtypes('fdFD')
+    def test_column_norm_spread_with_v0_in_the_small_part(self, dtype):
+        # Column norms spanning 1e-3 to 1e+6 with v0 = e_0, so the first
+        # Krylov direction lands in the smallest column. Measured:
+        # ||A v_0|| = 2.8e-03 against ||A||_F = 6.3e+06, a nine-order gap.
+        # The threshold at each step uses that step's own ||A v_j||, so the
+        # gap to ||A|| never enters it.
+        a, v0 = self._spread(dtype)
+        self._check(cupy.asarray(a), cupy.asarray(v0), dtype)
+
+
+@testing.with_requires('scipy')
+class TestEigsAutoShiftScale:
+    """The automatic 'SM' shift is scaled by the largest entry of A.
+
+    So it has to be the largest entry of A, and not the largest number the
+    storage format happens to be holding. DIA keeps a rectangle of
+    diagonals whose corners fall outside the matrix, and a value sitting in
+    one of those corners is not in A at all.
+    """
+
+    @testing.for_dtypes('fd')
+    def test_dia_padding_does_not_move_the_shift(self, dtype):
+        # The entries are diag(0, -1, 2, 3). The 1e+20 occupies the unused
+        # slot of diagonal +1, which addresses row -1, and never appears.
+        data = cupy.asarray([[0.0, -1.0, 2.0, 3.0],
+                             [1e20, 0.0, 0.0, 0.0]], dtype=dtype)
+        a = sparse.dia_matrix((data, cupy.asarray([0, 1])), shape=(4, 4))
+        testing.assert_allclose(
+            a.toarray(),
+            cupy.diag(cupy.asarray([0.0, -1.0, 2.0, 3.0], dtype=dtype)),
+            rtol=0, atol=0)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='SM', return_eigenvectors=False)
+        got = abs(complex(cupy.asnumpy(w)[0]))
+        # A is singular, so the origin is refused and the shift taken is
+        # eps * scale. Scaled by max|.data| that is 1.2e+13 in float32 and
+        # 2.2e+04 in float64, and either puts -1 nearer the shift than the
+        # zero, so k=1 returns -1. Scaled by the real entries it is 3 * eps
+        # and the zero is what comes back.
+        assert got < 1e-6, got
+
+
+@testing.with_requires('scipy')
+class TestEigsDefectiveShift:
+    """The automatic 'SM' shift on a maximally defective matrix.
+
+    The nilpotent Jordan block is singular, so the shift at the origin is
+    refused and the ladder moves on. Its resolvent grows like
+    1 / |sigma| ** n, which is what makes the next rung unusable in float32:
+    eps * scale = 1.19e-07 factorizes on nonzero pivots and applies at
+    3.5e+41, past the complex64 range, so every Arnoldi vector after the
+    first used to come back inf and the eigenvalues nan. float64 reaches
+    8.3e+93 at that rung, inside complex128, and keeps it.
+    """
+
+    n = 6
+
+    @pytest.mark.parametrize('fmt', ['dense', 'sparse'])
+    @testing.for_dtypes('fd')
+    def test_a_defective_shift_is_rejected_before_it_overflows(
+            self, dtype, fmt):
+        a = cupy.diag(cupy.ones((self.n - 1,), dtype=dtype), 1)
+        if fmt == 'sparse':
+            a = sparse.csr_matrix(a)
+        # v0 = ones is Copilot's case: it has a component on every one of
+        # the Jordan chain's vectors, so nothing cancels the growth.
+        v0 = cupy.ones((self.n,), dtype=dtype)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='SM', v0=v0, return_eigenvectors=False)
+        got = cupy.asnumpy(w)
+        assert numpy.isfinite(got).all()
+        # Every eigenvalue of a nilpotent matrix is zero, and what comes
+        # back is the shift: -3.4527e-04 in float32, which is the sqrt(eps)
+        # rung the probe left standing, and -2.2204e-16 in float64, which
+        # is the eps rung. The Ritz value of the inverse lands well above
+        # 1 / |sigma| in both, so the 1 / w term contributes nothing and the
+        # answer is sigma to the last bit. The bound below is set from those
+        # two, not from tol: the transformed problem is conditioned at
+        # 1 / |sigma| ** n, and a defective eigenvalue of multiplicity n
+        # perturbs as the n-th root regardless, which in float32 would
+        # permit 0.069.
+        assert abs(got[0]) < 1e-2
+
+
+@testing.with_requires('scipy')
+class TestEigsShiftInvertInvalid:
+    n = 30
+
+    def test_sigma_with_sm(self):
+        a = cupy.diag(cupy.ones((self.n,), dtype='f'))
+        with pytest.raises(ValueError):
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, which='SM', sigma=1.0)
+
+    def test_linear_operator_without_opinv(self):
+        # A matrix-free operator cannot be factorized; without OPinv this must
+        # raise and not surface as an AttributeError from .astype.
+        a = cupy.diag(cupy.ones((self.n,), dtype='f'))
+        op = sparse.linalg.LinearOperator(
+            (self.n, self.n), matvec=lambda x: a @ x, dtype=a.dtype)
+        with pytest.raises(TypeError):
+            cupyx.scipy.sparse.linalg.eigs(op, k=3, which='SM')
+        with pytest.raises(TypeError):
+            cupyx.scipy.sparse.linalg.eigs(op, k=3, sigma=0.5)
+
+    def test_matrix_linear_operator_with_sigma(self):
+        # A MatrixLinearOperator does carry its matrix, so shift-invert works
+        # on it: this is the case the TypeError above must not swallow.
+        a = sparse.csr_matrix(cupy.diag(cupy.arange(1, self.n + 1,
+                                                    dtype='d')))
+        op = sparse.linalg.aslinearoperator(a)
+        w = cupyx.scipy.sparse.linalg.eigs(op, k=3, sigma=5.4,
+                                           return_eigenvectors=False)
+        testing.assert_allclose(cupy.sort(w.real), cupy.asarray([4., 5., 6.]),
+                                rtol=1e-8, atol=1e-8)
+
+    @pytest.mark.parametrize('kw', [{'M': 1}, {'Minv': 1}, {'OPpart': 'r'}])
+    def test_unimplemented_scipy_arguments(self, kw):
+        # Accepted in the signature so the API matches scipy, but refused
+        # until someone implements them. OPpart does not apply at all: this
+        # runs in complex arithmetic, so there is no real/imaginary split.
+        a = cupy.diag(cupy.ones((self.n,), dtype='f'))
+        with pytest.raises(NotImplementedError):
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, **kw)
+
+    @pytest.mark.parametrize('which', ['LM', 'SM'])
+    def test_bad_dtype_reports_before_the_shift(self, which):
+        # Validation runs before the shift-invert dispatch, so an integer
+        # matrix gets the same TypeError on every path, instead of dying
+        # inside numpy.finfo while computing the automatic 'SM' shift.
+        a = cupy.eye(self.n, dtype='i')
+        with pytest.raises(TypeError):
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, which=which)
+
+    def test_bad_which_reports_against_a(self):
+        a = sparse.csr_matrix(cupy.eye(self.n, dtype='d'))
+        with pytest.raises(ValueError):
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, which='XX', sigma=0.5)
+        with pytest.raises(ValueError):
+            # 'LA'/'SA' are eigsh's spelling and are not defined for a
+            # nonsymmetric spectrum; they must not fall through to a metric.
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, which='LA')
+
+    @pytest.mark.parametrize('k', [0, -1, 30, 31])
+    def test_bad_k(self, k):
+        a = sparse.csr_matrix(cupy.eye(self.n, dtype='d'))
+        with pytest.raises(ValueError):
+            cupyx.scipy.sparse.linalg.eigs(a, k=k)
+
+    def test_non_square(self):
+        a = sparse.csr_matrix(cupy.ones((4, 5), dtype='d'))
+        with pytest.raises(ValueError):
+            cupyx.scipy.sparse.linalg.eigs(a, k=2)
+
+    def test_opinv_without_sigma(self):
+        a = sparse.csr_matrix(cupy.eye(self.n, dtype='d'))
+        op = sparse.linalg.aslinearoperator(a)
+        with pytest.raises(ValueError):
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, OPinv=op)
+
+    def test_v0_wrong_length(self):
+        a = sparse.csr_matrix(cupy.eye(self.n, dtype='d'))
+        with pytest.raises(ValueError):
+            cupyx.scipy.sparse.linalg.eigs(
+                a, k=3, v0=cupy.ones(self.n + 1, dtype='d'))
+
+    @pytest.mark.parametrize('form', ['dense', 'sparse'])
+    def test_singular_sm_survives_an_error_filter(self, form):
+        # The docstring tells callers to turn RuntimeWarning into an error to
+        # get scipy's refusal on nonconvergence. Under that setting the
+        # zero-pivot warning lu_factor raises on the first, exact-origin
+        # factorization used to abort the call before the automatic shift
+        # could try another one, so dense singular 'SM' failed for a reason
+        # that has nothing to do with convergence.
+        d = cupy.arange(30, dtype='d')
+        a = cupy.diag(d)
+        a = sparse.csr_matrix(a) if form == 'sparse' else a
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            w = cupyx.scipy.sparse.linalg.eigs(
+                a, k=2, which='SM', rng=7, maxiter=20000,
+                return_eigenvectors=False)
+        got = numpy.sort(numpy.abs(cupy.asnumpy(w)))
+        # The zero comes back exactly. The pair next to it does not, and the
+        # loose bound below is the tolerance this solve actually promises,
+        # not a concession.
+        #
+        # A singular A maps its zero eigenvalue to 1 / sigma under the
+        # shift, which for the automatic eps * scale shift is 1.6e+14 here.
+        # The transformed spectrum then spans fourteen orders of magnitude,
+        # the eps * ||A|| floor on the transformed problem is 3.4e-02, and
+        # every transformed value except the one nearest the shift is free
+        # to sit anywhere inside that floor. Measured on an A100: 1.011934,
+        # identical for the dense and sparse paths to every digit. An
+        # explicit sigma recovers 1.0 to 3e-11 at -1e-08 and to 1e-13 at
+        # -1e-04, so the error is the distance from the origin and not the
+        # solve. Asserting 1e-07 here, as this test first did, asserts
+        # something the convergence criterion never offered.
+        assert got[0] < 1e-12, got
+        testing.assert_allclose(got[1], 1.0, rtol=5e-2, atol=5e-2)
+
+    @pytest.mark.parametrize('form', ['dense', 'sparse'])
+    def test_sigma_at_an_eigenvalue_raises(self, form):
+        # sigma on an eigenvalue makes A - sigma*I exactly singular, which is
+        # documented to raise. The dense path needs its own check for it:
+        # cupyx.scipy.linalg.lu_factor only WARNS and hands back the singular
+        # factors, so without one the solve ran on into triangular solves
+        # against a zero pivot.
+        a = cupy.eye(self.n, dtype='d')
+        a = sparse.csr_matrix(a) if form == 'sparse' else a
+        with pytest.raises(RuntimeError, match='singular'):
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, sigma=1.0)
+
+    @pytest.mark.thread_unsafe
+    def test_unrelated_factorization_error_is_not_rewritten(self,
+                                                            monkeypatch):
+        # splu raises RuntimeError for an absent scipy as well, and telling
+        # that caller to move sigma sends them after the wrong thing. Only
+        # the exactly-singular factorization becomes the sigma message.
+        mod = sys.modules[cupyx.scipy.sparse.linalg.eigs.__module__]
+
+        def boom(*args, **kwargs):
+            raise RuntimeError('scipy is not available')
+
+        monkeypatch.setattr(mod, 'splu', boom)
+        a = sparse.csr_matrix(cupy.eye(self.n, dtype='d'))
+        with pytest.raises(RuntimeError) as excinfo:
+            cupyx.scipy.sparse.linalg.eigs(a, k=3, sigma=0.5)
+        # The original text has to survive, and the sigma claim must not be
+        # made. Asserting only the first passes even when the error is
+        # wrapped, because the wrapper quotes the original inside it.
+        assert 'scipy is not available' in str(excinfo.value)
+        assert 'singular' not in str(excinfo.value).lower()
+
+
+@testing.with_requires('scipy')
+class TestEigsOPinv:
+    # A caller-supplied OPinv must give the same answer as factorizing
+    # internally. The operator here is the explicit dense inverse, which is a
+    # different factorization path from splu, so agreement is a real check
+    # and not a tautology.
+    n = 30
+    sigma = 10.4
+
+    @testing.for_dtypes('fd')
+    def test_opinv_matches_internal(self, dtype):
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        asp = sparse.csr_matrix(a)
+        v0 = testing.shaped_random((self.n,), cupy, a.dtype, seed=2)
+        shifted = a - self.sigma * cupy.eye(self.n, dtype=dtype)
+        opinv = sparse.linalg.aslinearoperator(cupy.linalg.inv(shifted))
+
+        w_int = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, v0=v0, return_eigenvectors=False)
+        w_ext = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, OPinv=opinv, v0=v0,
+            return_eigenvectors=False)
+        tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(cupy.sort(w_int), cupy.sort(w_ext),
+                                rtol=tol, atol=tol)
+
+    @pytest.mark.parametrize('form', ['dense', 'sparse'])
+    @testing.for_dtypes('fd')
+    def test_opinv_as_a_bare_matrix(self, form, dtype):
+        # A matrix is a legitimate OPinv and used to raise TypeError on the
+        # first Arnoldi step, because a matrix is not callable. eigsh
+        # normalizes the same input through aslinearoperator.
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        asp = sparse.csr_matrix(a)
+        v0 = testing.shaped_random((self.n,), cupy, a.dtype, seed=2)
+        inv = cupy.linalg.inv(a - self.sigma * cupy.eye(self.n, dtype=dtype))
+        opinv = sparse.csr_matrix(inv) if form == 'sparse' else inv
+
+        w_int = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, v0=v0, return_eigenvectors=False)
+        w_ext = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, OPinv=opinv, v0=v0,
+            return_eigenvectors=False)
+        tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(cupy.sort(w_int), cupy.sort(w_ext),
+                                rtol=tol, atol=tol)
+
+    @testing.for_dtypes('fd')
+    def test_real_opinv_that_casts_its_argument(self, dtype):
+        # The Arnoldi vectors are complex whatever A is, and a real operator
+        # that casts its right-hand side drops their imaginary part and
+        # applies the wrong operator. That is not hypothetical: a real
+        # splu(...).solve does exactly this cast (SuperLU.solve runs
+        # rhs.astype(self.L.dtype)). An operator declaring a real dtype is
+        # therefore applied to the real and imaginary parts separately, so
+        # the cast below is lossless and the answer matches the internal
+        # factorization.
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        asp = sparse.csr_matrix(a)
+        v0 = testing.shaped_random((self.n,), cupy, a.dtype, seed=2)
+        inv = cupy.linalg.inv(a - self.sigma * cupy.eye(self.n, dtype=dtype))
+        seen = []
+
+        def mv(v):
+            seen.append(v.dtype)
+            return inv @ v.astype(inv.dtype)
+
+        opinv = sparse.linalg.LinearOperator(
+            (self.n, self.n), matvec=mv, dtype=inv.dtype)
+        w_int = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, v0=v0, return_eigenvectors=False)
+        w_ext = cupyx.scipy.sparse.linalg.eigs(
+            asp, k=4, sigma=self.sigma, OPinv=opinv, v0=v0,
+            return_eigenvectors=False)
+        # The operator was handed real vectors, so its own cast lost nothing.
+        assert seen and all(numpy.dtype(d).kind == 'f' for d in seen)
+        tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(cupy.sort(w_int), cupy.sort(w_ext),
+                                rtol=tol, atol=tol)
+
+
+@testing.with_requires('scipy')
+class TestEigsDegenerate:
+    # Degenerate and low-rank spectra exhaust the Krylov space (beta -> 0).
+    # Without the breakdown reseed the step normalizes by ~0 and returns NaN
+    # or ghost Ritz values, which is how the same class of bug showed up in
+    # eigsh (gh-6446, gh-7495, gh-7168).
+    n = 30
+
+    @pytest.mark.parametrize('which', ['LM', 'LR', 'SR'])
+    @testing.for_dtypes('fdFD')
+    def test_identity(self, which, dtype):
+        a = sparse.identity(self.n, dtype=dtype, format='csr')
+        w = cupyx.scipy.sparse.linalg.eigs(a, k=6, which=which,
+                                           return_eigenvectors=False)
+        assert not bool(cupy.isnan(w).any())
+        testing.assert_allclose(cupy.sort(w.real), cupy.ones(6),
+                                rtol=1e-4, atol=1e-4)
+        testing.assert_allclose(w.imag, cupy.zeros(6), atol=1e-4)
+
+    @pytest.mark.parametrize(
+        'scale', [1e-8, 1e-4, 1e0, 1e1, 1e2, 1e3, 1e4])
+    @testing.for_dtypes('fdFD')
+    def test_low_rank_is_scale_invariant(self, scale, dtype):
+        # Regression for a breakdown-detection bug. `beta` is a norm of
+        # A @ v, so its roundoff floor is eps * ||A||, not eps. The
+        # breakdown threshold was absolute (eps * n), so once ||A|| >> 1 a
+        # beta that was pure noise sat far above it, the breakdown went
+        # undetected, and V[j+1] = w / beta normalized noise into the basis.
+        #
+        # On this rank-5 matrix at ||A|| = 4e+04 in single precision that
+        # returned a largest Ritz value of 3.0e+05 against a true 3.7e+04 --
+        # an order of magnitude above ||A||, which no eigenvalue can be. It
+        # surfaced on GPU at unit scale and reproduced on the host at x10,
+        # so it was latent in both and not a device difference. The
+        # threshold is now relative to the current Hessenberg column norm,
+        # which is ||A v_j||, the scale beta's roundoff floor is actually
+        # set by. See TestEigsBreakdownScale for why it is the current
+        # column and not a running max over previous ones.
+        #
+        # The sweep is the point: a single scale cannot distinguish a
+        # correct relative test from an absolute one that happens to be
+        # calibrated for that scale. It has to straddle unit scale, because
+        # a floor of the form max(||A v_j||, 1.0) is inert above 1 and
+        # turns the test absolute again below it. That floor was present
+        # and the sweep ran 1e0..1e4 only, so it passed: in single
+        # precision at scale 1e-8 the largest relative error was 2.0e-02
+        # against a bar of 1e-5, with ten spurious restarts.
+        rank = 5
+        b = testing.shaped_random((self.n, rank), cupy, dtype=dtype, seed=0)
+        c = testing.shaped_random((rank, self.n), cupy, dtype=dtype, seed=1)
+        a = (b * numpy.dtype(dtype).type(scale)) @ c
+        anorm = float(cupy.linalg.norm(a))
+        want = numpy.sort(numpy.abs(numpy.linalg.eigvals(
+            cupy.asnumpy(a).astype('complex128'))))[::-1][:3]
+        w = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=3, which='LM', rng=0,
+            return_eigenvectors=False)
+        assert bool(cupy.isfinite(w).all())
+        # No Ritz value above ||A||: that is the ghost signature.
+        assert float(cupy.abs(w).max()) <= anorm * (1 + 1e-5)
+        tol = {'f': 1e-5, 'd': 1e-10}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(
+            numpy.sort(cupy.asnumpy(cupy.abs(w)))[::-1], want,
+            rtol=tol, atol=tol * float(want[0]))
+
+    @testing.for_dtypes('fdFD')
+    def test_low_rank(self, dtype):
+        # rank 5 << n: one eigenvalue of multiplicity n - 5, so the Krylov
+        # space is exhausted after ~5 steps. The nonzero spectrum is the
+        # spectrum of the small rank x rank product, exactly.
+        rank = 5
+        b = testing.shaped_random((self.n, rank), cupy, dtype=dtype, seed=0)
+        c = testing.shaped_random((rank, self.n), cupy, dtype=dtype, seed=1)
+        a = b @ c
+        want = cupy.asnumpy(cupy.asarray(numpy.linalg.eigvals(
+            cupy.asnumpy(c @ b).astype('complex128'))))
+        w = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=3, which='LM', return_eigenvectors=False)
+        assert not bool(cupy.isnan(w).any())
+        assert bool(cupy.isfinite(w).all())
+        top = numpy.sort(numpy.abs(want))[::-1][:3]
+        tol = {'f': 2e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(
+            numpy.sort(cupy.asnumpy(cupy.abs(w)))[::-1], top,
+            rtol=tol, atol=tol * float(top[0]))
+
+    @pytest.mark.parametrize('m', [4, 8, 16, 30])
+    @pytest.mark.filterwarnings('ignore::RuntimeWarning')
+    @testing.for_dtypes('fdFD')
+    def test_nilpotent(self, m, dtype):
+        # A single Jordan block of size m with eigenvalue 0: every eigenvalue
+        # is 0 and there is one eigenvector, so the Arnoldi residual never
+        # falls below tol and the run must terminate on maxiter with finite
+        # output instead of looping or returning NaN.
+        #
+        # The returned values are NOT near 0 and cannot be. A defective
+        # eigenvalue of multiplicity m splits under a perturbation of size
+        # epsilon by epsilon**(1/m), and here m is the whole matrix, so the
+        # floor is eps**(1/m) -- which is 0.30 in double at m = 30, not a
+        # roundoff-level quantity. Measured against that law: m=4 gives
+        # 0.0000 (predicted 0.0001), m=8 gives 0.0100 (0.0110), m=16 gives
+        # 0.0955 (0.1051), m=30 gives 0.3245 (0.3008). Measured ratio to
+        # eps**(1/m) over those m and all four dtypes: 0.27 to 2.49. So the
+        # assertion is the law with a factor of 4, 1.6x headroom on the
+        # worst observed ratio, plus containment in the numerical range,
+        # since ||A||_2 = 1 bounds every Ritz value.
+        #
+        # An earlier version of this test asserted |w| < 1e-3 and failed on
+        # GPU at 0.5548 in float32. The solver was right and the test was
+        # wrong.
+        k = min(3, m - 1)
+        a = sparse.diags(cupy.ones(m - 1, dtype=dtype), 1,
+                         shape=(m, m)).tocsr()
+        w = cupyx.scipy.sparse.linalg.eigs(a, k=k, which='LM', maxiter=2000,
+                                           rng=0, return_eigenvectors=False)
+        assert bool(cupy.isfinite(w).all())
+        assert not bool(cupy.isnan(w).any())
+        eps = float(numpy.finfo(
+            numpy.dtype(numpy.dtype(dtype).char.lower())).eps)
+        assert float(cupy.abs(w).max()) <= 4.0 * eps ** (1.0 / m)
+        assert float(cupy.abs(w).max()) <= 1.0 + 1e-6      # ||A||_2 = 1
+
+
+@testing.with_requires('scipy')
+class TestEigsSmallNcv:
+    # The parallel of gh-9278 for eigs: whenever the default ncv ends up
+    # <= k + 1 the thick-restart step has no room to restart, and the
+    # residual column V[ncv] is the one that gets written past the end of the
+    # basis. scipy's eigs requires k < n - 1, so numpy.linalg.eigvals is the
+    # oracle for the two widest cases.
+    tol = {numpy.float32: 1e-3, numpy.complex64: 1e-3, 'default': 1e-8}
+
+    @pytest.mark.parametrize('n,k', [(4, 1), (5, 2), (6, 3), (100, 97)])
+    @testing.for_dtypes('fdFD')
+    @testing.numpy_cupy_allclose(rtol=tol, atol=tol, sp_name='sp')
+    def test_eigs(self, n, k, dtype, xp, sp):
+        a = _gapped_matrix(n, 1.0, dtype, xp)
+        v0 = testing.shaped_random((n,), xp, a.dtype, seed=2)
+        w, _ = sp.linalg.eigs(a, k=k, v0=v0)
+        return xp.sort(w)
+
+    @pytest.mark.parametrize('k_off', [1, 2])
+    @testing.for_dtypes('fdFD')
+    def test_k_near_n(self, k_off, dtype):
+        # k == n - 1 and k == n - 2 are the extreme cases this solver's own
+        # validation allows (k < n). scipy's eigs refuses k >= n - 1, so the
+        # oracle is a dense eigvals.
+        n = 20
+        k = n - k_off
+        a = _gapped_matrix(n, 1.0, dtype, cupy)
+        w = cupyx.scipy.sparse.linalg.eigs(a, k=k, which='LM',
+                                           return_eigenvectors=False)
+        # Oracle in double whatever the case dtype is: eigvals at float32
+        # on this matrix works at eps * ||A||, which is the same order as
+        # the bar it is being used to set.
+        want = numpy.sort(numpy.abs(numpy.linalg.eigvals(
+            cupy.asnumpy(a).astype('complex128'))))[::-1][:k]
+        tol = self.tol.get(numpy.dtype(dtype).type, self.tol['default'])
+        testing.assert_allclose(
+            numpy.sort(cupy.asnumpy(cupy.abs(w)))[::-1], want,
+            rtol=tol, atol=tol * float(want[0]))
+
+    @pytest.mark.filterwarnings('ignore::RuntimeWarning')
+    @testing.for_dtypes('fd')
+    def test_ncv_below_the_floor(self, dtype):
+        # An explicit ncv that leaves no restart room is raised to the
+        # 2 * k + 1 floor instead of indexing past the basis.
+        n, k = 30, 6
+        a = _gapped_matrix(n, 1.0, dtype, cupy)
+        w = cupyx.scipy.sparse.linalg.eigs(a, k=k, ncv=k, which='LM',
+                                           return_eigenvectors=False)
+        assert w.shape == (k,)
+        assert bool(cupy.isfinite(w).all())
+
+
+@testing.with_requires('scipy')
+class TestEigsStartVector:
+    n = 30
+
+    @testing.for_dtypes('fdFD')
+    def test_v0_in_an_invariant_subspace(self, dtype):
+        # v0 an exact eigenvector: beta is 0 on the first step, so the
+        # breakdown test must fire and reseed. With a strict comparison the
+        # Krylov space stays one-dimensional and the result is k copies of a
+        # single eigenvalue.
+        a = sparse.diags(cupy.arange(1, self.n + 1).astype(dtype)).tocsr()
+        v0 = cupy.zeros(self.n, dtype=dtype)
+        v0[0] = 1
+        w = cupyx.scipy.sparse.linalg.eigs(a, k=3, which='LM', v0=v0,
+                                           return_eigenvectors=False)
+        assert not bool(cupy.isnan(w).any())
+        tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(
+            cupy.sort(w.real),
+            cupy.asarray([self.n - 2, self.n - 1, self.n], dtype=w.real.dtype),
+            rtol=tol, atol=tol)
+
+    @testing.for_dtypes('fd')
+    def test_rng_is_reproducible(self, dtype):
+        # No v0 and the same rng seed must give the same answer; two seeds on
+        # a well-separated spectrum must still agree on the eigenvalues.
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        kw = dict(k=4, which='LM', return_eigenvectors=False)
+        w0 = cupyx.scipy.sparse.linalg.eigs(a, rng=7, **kw)
+        w1 = cupyx.scipy.sparse.linalg.eigs(a, rng=7, **kw)
+        w2 = cupyx.scipy.sparse.linalg.eigs(a, rng=8, **kw)
+        testing.assert_array_equal(w0, w1)
+        tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(cupy.sort(w0.real), cupy.sort(w2.real),
+                                rtol=tol, atol=tol)
+
+    @testing.for_dtypes('fd')
+    def test_rng_accepts_either_generator_object(self, dtype):
+        # The docstring documents an int, a cupy Generator and a cupy
+        # RandomState, and eigsh's own tests cover all three. Only the int
+        # was covered here, which left _resolve_rng's isinstance branch
+        # unexercised for eigs.
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        kw = dict(k=4, which='LM', return_eigenvectors=False)
+        ref = cupyx.scipy.sparse.linalg.eigs(a, rng=3, **kw)
+        tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        for rs in (cupy.random.RandomState(3), cupy.random.default_rng(3)):
+            w = cupyx.scipy.sparse.linalg.eigs(a, rng=rs, **kw)
+            assert not bool(cupy.isnan(w).any())
+            testing.assert_allclose(cupy.sort(w.real), cupy.sort(ref.real),
+                                    rtol=tol, atol=tol)
+
+    @testing.for_dtypes('fd')
+    def test_a_breakdown_draws_from_either_generator_object(self, dtype):
+        # _reseed_direction is reached only on breakdown, so this is the one
+        # path that calls standard_normal on the object the caller passed.
+        # RandomState and Generator spell that method with different
+        # signatures, so an int-only test proves nothing about either.
+        # v0 an exact eigenvector makes beta 0 on the first step.
+        a = sparse.diags(cupy.arange(1, self.n + 1).astype(dtype)).tocsr()
+        v0 = cupy.zeros(self.n, dtype=dtype)
+        v0[0] = 1
+        tol = {'f': 1e-3, 'd': 1e-8}[numpy.dtype(dtype).char.lower()]
+        want = cupy.asarray([self.n - 2, self.n - 1, self.n])
+        for rs in (cupy.random.RandomState(5), cupy.random.default_rng(5)):
+            w = cupyx.scipy.sparse.linalg.eigs(
+                a, k=3, which='LM', v0=v0, rng=rs,
+                return_eigenvectors=False)
+            assert not bool(cupy.isnan(w).any())
+            testing.assert_allclose(cupy.sort(w.real),
+                                    want.astype(w.real.dtype),
+                                    rtol=tol, atol=tol)
+
+    def test_an_unsupported_rng_raises(self):
+        a = _gapped_matrix(self.n, 0.33, 'd', cupy)
+        for bad in ('seed', cupy.random, numpy.random.RandomState(3), 1.5,
+                    numpy.random.default_rng(3)):
+            with pytest.raises(TypeError):
+                cupyx.scipy.sparse.linalg.eigs(a, k=2, rng=bad)
+
+
+@testing.with_requires('scipy')
+class TestEigsTol:
+    # Coverage for `tol` itself. Every other eigs test runs at the default,
+    # so before this class the convergence criterion could be replaced
+    # wholesale and 223 of 224 cases still passed.
+    #
+    # rng is pinned in every case here. Without it `_default_v0` draws a
+    # fresh start vector per call and whether a given solve meets tol moves
+    # between runs: an unpinned version of the tol=0 case passed twice and
+    # failed once on the same A100 and the same build.
+    n = 60
+
+    @pytest.mark.parametrize('tol', [0, 1e-10, 1e-6, 1e-2])
+    @testing.for_dtypes('fdFD')
+    def test_true_residual_respects_tol(self, tol, dtype):
+        # The stopping test is on the Ritz estimate |beta_m * s[m-1, i]|,
+        # which for a normalized Ritz vector IS ||A x - w x||, so the
+        # contract is assertable on the quantity a caller can measure.
+        # The bar is the criterion itself: tol * |w_i| per pair, floored at
+        # eps * ||A||, with slack for the dense norms used to check it.
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        w, x = cupyx.scipy.sparse.linalg.eigs(a, k=4, which='LM',
+                                              tol=tol, rng=11)
+        r = cupy.linalg.norm(a @ x - x * w[None, :], axis=0)
+        eps = float(numpy.finfo(numpy.dtype(dtype).char.lower()).eps)
+        anorm = float(cupy.linalg.norm(a))
+        bar = max(tol, eps) * cupy.abs(w) + eps * anorm
+        assert bool((r <= 16 * bar).all())
+
+    def _grcar(self, dtype, xp, bands=3):
+        a = numpy.zeros((self.n, self.n), dtype=numpy.dtype(dtype))
+        numpy.fill_diagonal(a, 1.0)
+        for j in range(1, bands + 1):
+            numpy.fill_diagonal(a[:, j:], 1.0)
+        numpy.fill_diagonal(a[1:, :], -1.0)
+        return xp.asarray(a)
+
+    @testing.for_dtypes('fdFD')
+    def test_a_loose_tol_stops_sooner_than_a_tight_one(self, dtype):
+        # Asking for less must not cost more. Grcar is non-normal enough
+        # that machine precision takes many sweeps, so a loose tol stops at
+        # a visibly larger residual instead of running on to the floor.
+        a = self._grcar(dtype, cupy)
+        kw = dict(k=4, which='LM', maxiter=5000, rng=11)
+        w_loose, x_loose = cupyx.scipy.sparse.linalg.eigs(a, tol=1e-3, **kw)
+        w_tight, x_tight = cupyx.scipy.sparse.linalg.eigs(a, tol=0, **kw)
+        r_loose = float(cupy.linalg.norm(
+            a @ x_loose - x_loose * w_loose[None, :], axis=0).max())
+        r_tight = float(cupy.linalg.norm(
+            a @ x_tight - x_tight * w_tight[None, :], axis=0).max())
+        assert r_tight <= r_loose * (1 + 1e-6)
+
+    @testing.for_dtypes('fd')
+    def test_tol_is_measured_on_the_transformed_problem(self, dtype):
+        # The docstring says tol applies to 1 / (w - sigma) in shift-invert
+        # mode. Check it there and not on the back-mapped values, whose
+        # residual is scaled by |w - sigma|**2 and need not meet tol.
+        sigma = 0.5
+        tol = 1e-6
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        w, x = cupyx.scipy.sparse.linalg.eigs(a, k=3, sigma=sigma,
+                                              tol=tol, rng=11)
+        wdt = cupy.result_type(a.dtype, numpy.complex64)
+        op = cupy.linalg.inv(
+            a.astype(wdt) - wdt.type(sigma) * cupy.eye(self.n, dtype=wdt))
+        w_t = 1.0 / (w - wdt.type(sigma))
+        r = cupy.linalg.norm(op @ x - x * w_t[None, :], axis=0)
+        eps = float(numpy.finfo(numpy.dtype(dtype).char.lower()).eps)
+        bar = tol * cupy.abs(w_t) + eps * float(cupy.linalg.norm(op))
+        assert bool((r <= 16 * bar).all())
+
+
+@testing.with_requires('scipy')
+class TestEigsMaxiterWarning:
+    # Falling short of tol is announced, and the values still come back.
+    #
+    # The warning is asserted at maxiter=1, which stops after one sweep:
+    # _eigs_core sets stats['iters'] to ncv before the loop, so a first
+    # sweep that misses tol takes the maxiter branch at once. Grcar at
+    # which='LR' leaves a residual of 1.67 there against a threshold of
+    # 2.7e-15 in double and 1.5e-06 in single, measured the same to four
+    # digits on an A100 and an H200 in all four dtypes. That margin, 6e+14
+    # and 1e+06, is what makes the assertion portable.
+    #
+    # A single Jordan block was the first choice, on the argument that one
+    # eigenvector makes no relative tolerance reachable at any maxiter.
+    # That argument is wrong. The block is nilpotent, so the Krylov
+    # sequence terminates exactly, and whether a solve lands on an exact
+    # invariant subspace or trips the breakdown reseed is settled by
+    # rounding: in float32 it converges on an H200 and does not on an A100.
+    # What the block still shows is the third case here, that the values
+    # come back usable whichever way that falls.
+    n = 120
+    jordan_n = 30
+    gapped_n = 60
+
+    def _grcar(self, dtype, xp, bands=3):
+        a = numpy.zeros((self.n, self.n), dtype=numpy.dtype(dtype))
+        numpy.fill_diagonal(a, 1.0)
+        for j in range(1, bands + 1):
+            numpy.fill_diagonal(a[:, j:], 1.0)
+        numpy.fill_diagonal(a[1:, :], -1.0)
+        return xp.asarray(a)
+
+    def _jordan(self, dtype, xp):
+        a = numpy.zeros((self.jordan_n, self.jordan_n),
+                        dtype=numpy.dtype(dtype))
+        numpy.fill_diagonal(a[:, 1:], 1.0)
+        return xp.asarray(a)
+
+    @testing.for_dtypes('fdFD')
+    def test_maxiter_warns_and_still_returns(self, dtype):
+        a = self._grcar(dtype, cupy)
+        with pytest.warns(RuntimeWarning, match='stopped at maxiter'):
+            w, x = cupyx.scipy.sparse.linalg.eigs(
+                a, k=4, which='LR', maxiter=1, rng=11)
+        assert w.shape == (4,)
+        assert x.shape == (self.n, 4)
+        assert bool(cupy.isfinite(w).all())
+        assert bool(cupy.isfinite(x).all())
+
+    @testing.for_dtypes('fd')
+    def test_the_warning_can_be_promoted_to_scipys_refusal(self, dtype):
+        # One filter turns this into the behavior of
+        # scipy.sparse.linalg.eigs, which raises ArpackNoConvergence.
+        a = self._grcar(dtype, cupy)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            with pytest.raises(RuntimeWarning):
+                cupyx.scipy.sparse.linalg.eigs(
+                    a, k=4, which='LR', maxiter=1, rng=11)
+
+    @pytest.mark.filterwarnings('ignore::RuntimeWarning')
+    @testing.for_dtypes('fdFD')
+    def test_a_defective_spectrum_returns_usable_values(self, dtype):
+        # Whether this one warns is settled by rounding, per the class
+        # comment, so only the values are asserted.
+        a = self._jordan(dtype, cupy)
+        w, x = cupyx.scipy.sparse.linalg.eigs(a, k=3, which='LM', rng=11)
+        assert w.shape == (3,)
+        assert x.shape == (self.jordan_n, 3)
+        assert bool(cupy.isfinite(w).all())
+        # The eps ** (1/m) law, as test_nilpotent states it: a defective
+        # eigenvalue of multiplicity m splits by eps ** (1/m), and ||A||_2
+        # is 1 here, so every Ritz value is inside the unit disk.
+        eps = float(numpy.finfo(numpy.dtype(dtype).char.lower()).eps)
+        assert float(cupy.abs(w).max()) <= 4 * eps ** (1.0 / self.jordan_n)
+        assert float(cupy.abs(w).max()) <= 1.0 + 1e-5
+
+    @testing.for_dtypes('fd')
+    def test_a_converged_solve_is_silent(self, dtype):
+        # The warning must not fire on the ordinary path, or it is noise.
+        a = _gapped_matrix(self.gapped_n, 0.33, dtype, cupy)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            w = cupyx.scipy.sparse.linalg.eigs(
+                a, k=4, which='LM', rng=11, return_eigenvectors=False)
+        assert w.shape == (4,)
+
+
+class TestEigsOutputOrder:
+    # The order eigs returns pairs in was unasserted before this class:
+    # almost every value check in this file sorts first, which is the right
+    # thing for those tests and leaves the order itself untested. It is a
+    # documented contract, so it gets one.
+    #
+    # Best-first under the selecting criterion, for every which. 'SM' used to
+    # come back descending in magnitude, the reverse of its own metric, since
+    # it routes through the automatic shift and the mapping back sorted on
+    # -|w|. Nothing caught it, because the tests that read SM values sorted
+    # them. scipy promises no order at all, so there is no parity to keep
+    # here, only internal consistency.
+    n = 40
+    k = 4
+
+    @pytest.mark.parametrize('which', ['LM', 'SM', 'LR', 'SR', 'LI', 'SI'])
+    @testing.for_dtypes('fdFD')
+    def test_values_come_back_best_first(self, which, dtype):
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=self.k, which=which, rng=11, return_eigenvectors=False)
+        got = cupy.asnumpy(w)
+        key = {'LM': numpy.abs(got), 'SM': numpy.abs(got),
+               'LR': got.real, 'SR': got.real,
+               'LI': got.imag, 'SI': got.imag}[which]
+        if which in ('LM', 'LR', 'LI'):
+            key = -key
+        # Ties are possible on the imaginary part of a real spectrum, so
+        # this asks for sorted and not strictly increasing.
+        assert bool(numpy.all(numpy.diff(key) >= -1e-5 * max(
+            1.0, float(numpy.abs(key).max()))))
+
+    @testing.for_dtypes('fdFD')
+    def test_an_explicit_sigma_orders_by_distance_from_it(self, dtype):
+        sigma = 5.5
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=self.k, sigma=sigma, which='LM', rng=11,
+            return_eigenvectors=False)
+        d = numpy.abs(cupy.asnumpy(w) - sigma)
+        assert bool(numpy.all(numpy.diff(d) >= -1e-5))
+
+    @pytest.mark.parametrize('which', ['LM', 'LR', 'SR'])
+    @testing.for_dtypes('fdFD')
+    def test_sigma_orders_on_the_transformed_spectrum(self, which, dtype):
+        # With an explicit sigma the selecting criterion is `which` applied
+        # to 1/(w - sigma), so only 'LM' coincides with distance from sigma.
+        # The mapping back used to re-sort on |w - sigma| whatever `which`
+        # was, which left 'LR' and 'SR' ordered by something they had not
+        # been selected by. Only 'LM' was covered, so nothing caught it.
+        sigma = 5.5
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=self.k, sigma=sigma, which=which, rng=11,
+            return_eigenvectors=False)
+        t = 1.0 / (cupy.asnumpy(w) - sigma)
+        key = {'LM': -numpy.abs(t), 'LR': -t.real, 'SR': t.real}[which]
+        assert bool(numpy.all(numpy.diff(key) >= -1e-5 * max(
+            1.0, float(numpy.abs(key).max())))), (which, t)
+
+    @testing.for_dtypes('fdFD')
+    def test_each_vector_goes_with_its_own_value(self, dtype):
+        # The order is only worth promising if w and x carry the same one, so
+        # this checks the pairing on the shift-invert path, where the
+        # mapping back rewrites w elementwise and leaves x alone.
+        a = _gapped_matrix(self.n, 0.33, dtype, cupy)
+        for kwargs in ({'which': 'SM'}, {'sigma': 5.5, 'which': 'LM'}):
+            w, x = cupyx.scipy.sparse.linalg.eigs(
+                a, k=self.k, rng=11, **kwargs)
+            r = cupy.linalg.norm(a @ x - x * w[None, :], axis=0)
+            eps = float(numpy.finfo(numpy.dtype(dtype).char.lower()).eps)
+            bar = 64 * eps * float(cupy.linalg.norm(a))
+            assert bool((r <= bar).all()), (kwargs, cupy.asnumpy(r), bar)
+
+
+@testing.with_requires('scipy')
+class TestEigsThresholdScale:
+    # Both thresholds the solve makes a decision on have to scale with A.
+    # Neither is allowed an absolute floor: an absolute term turns a relative
+    # test into one that stops discriminating as soon as the problem is
+    # scaled away from unit norm, and that failure is invisible on the matrix
+    # families the rest of the suite uses, which all sit near it.
+
+    @pytest.mark.parametrize('scale', [1.0, 1e-20, 1e-40])
+    def test_convergence_threshold_scales_with_a(self, scale):
+        # The convergence floor is eps * ||H||_F. Clamping that norm to eps
+        # makes the floor an absolute eps**2 instead, so a solve on an A far
+        # below unit norm passes its first sweep on roundoff: measured 12.6%
+        # relative error on this four-node path at 1e-40 with the clamp, and
+        # the clamp is also unnecessary, since a zero norm leaves zero on
+        # both sides of the comparison.
+        off = numpy.ones(3, dtype='d')
+        a = (numpy.diag(off, 1) + numpy.diag(off, -1)) * scale
+        v0 = numpy.zeros(4, dtype='d')
+        v0[0] = 1.0
+        want = 1.6180339887498949 * scale      # 2 cos(pi/5), the 4-path
+        w = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(cupy.asarray(a)), k=1, ncv=3,
+            v0=cupy.asarray(v0), maxiter=20000, return_eigenvectors=False)
+        got = float(numpy.abs(cupy.asnumpy(w)[0]))
+        assert abs(got - want) <= 1e-10 * want, (got, want)
+
+    @testing.for_dtypes('fd')
+    def test_a_legitimate_small_beta_survives_at_large_n(self, dtype):
+        # The breakdown threshold is relative to ||A v_j||, and the constant
+        # in front of eps must not grow with n faster than the roundoff does.
+        # Uncapped, n * eps reaches 0.125 here in single precision, which is
+        # 26 times the beta a correct second Krylov direction has on this
+        # matrix, so that direction is thrown away and the subspace reseeded
+        # from noise; the solve then runs to maxiter with a residual stuck at
+        # 4.8e-03. Double precision at the same n is 2.3e-10 and unaffected,
+        # which is what makes the two-precision comparison the discriminator.
+        #
+        # diag of 1.0 and 1.01 in equal measure: A is nearly the identity, so
+        # A v_0 is nearly parallel to v_0 and the residual that is left after
+        # projecting it out is about 5e-03 of the column, genuine and small.
+        # The spectrum has two distinct values, so the Krylov space exhausts
+        # at dimension two and 'LM' has one exact answer, 1.01.
+        n = 1 << 20
+        d = cupy.where(cupy.arange(n) % 2 == 0, 1.0, 1.01).astype(dtype)
+        a = sparse.csr_matrix(
+            (d, cupy.arange(n, dtype=numpy.int32),
+             cupy.arange(n + 1, dtype=numpy.int32)), shape=(n, n))
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='LM', ncv=3, rng=5, maxiter=200,
+            return_eigenvectors=False)
+        got = float(numpy.abs(cupy.asnumpy(w)[0]))
+        tol = {'f': 1e-5, 'd': 1e-12}[numpy.dtype(dtype).char]
+        assert abs(got - 1.01) <= tol, got
+
+
+@testing.with_requires('scipy')
+class TestEigsOperatorContract:
+    # What eigs is allowed to assume about a caller's operator.
+    n = 12
+
+    @pytest.mark.parametrize('declared', ['D', 'd'])
+    def test_an_operator_may_return_its_argument(self, declared):
+        # matvec=lambda v: v is a valid identity operator, and
+        # LinearOperator.matvec hands back a reshape of whatever _matvec
+        # returned, which is a view on the Arnoldi basis row. The in-place
+        # orthogonalization then zeroed V[j] and the solve returned the right
+        # eigenVALUE beside a zero eigenvector. Both declared dtypes are
+        # covered: a real one takes the real/imaginary split, which allocates
+        # on its own, and only the complex one passes the argument straight
+        # through.
+        op = sparse.linalg.LinearOperator(
+            (self.n, self.n), matvec=lambda v: v,
+            dtype=numpy.dtype(declared))
+        w, x = cupyx.scipy.sparse.linalg.eigs(op, k=1, which='LM', rng=3)
+        testing.assert_allclose(cupy.asnumpy(w).real, [1.0],
+                                rtol=1e-12, atol=1e-12)
+        assert float(numpy.abs(cupy.asnumpy(w).imag).max()) <= 1e-12
+        # The eigenvector is the part that used to come back as zero.
+        nrm = float(cupy.linalg.norm(x[:, 0]))
+        testing.assert_allclose(nrm, 1.0, rtol=1e-6, atol=1e-6)
+        r = float(cupy.linalg.norm(x[:, 0] * w[0] - x[:, 0]))
+        assert r <= 1e-10, r
+
+    @testing.for_dtypes('fd')
+    def test_a_real_operator_keeps_the_imaginary_part(self, dtype):
+        # A real operator that casts its argument, as a real
+        # splu(...).solve does, would otherwise apply A to the real part
+        # alone and zero the imaginary one.
+        a = _gapped_matrix(self.n, 0.5, dtype, cupy)
+        seen = []
+
+        def mv(v):
+            seen.append(v.dtype)
+            return a @ v.astype(a.dtype)
+
+        op = sparse.linalg.LinearOperator(
+            (self.n, self.n), matvec=mv, dtype=a.dtype)
+        v0 = testing.shaped_random((self.n,), cupy, a.dtype, seed=2)
+        w_op = cupyx.scipy.sparse.linalg.eigs(
+            op, k=3, which='LM', v0=v0, return_eigenvectors=False)
+        w_mat = cupyx.scipy.sparse.linalg.eigs(
+            sparse.csr_matrix(a), k=3, which='LM', v0=v0,
+            return_eigenvectors=False)
+        assert seen and all(numpy.dtype(d).kind == 'f' for d in seen)
+        tol = {'f': 1e-4, 'd': 1e-9}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(cupy.sort(w_op), cupy.sort(w_mat),
+                                rtol=tol, atol=tol)
+
+    @pytest.mark.thread_unsafe
+    @testing.for_dtypes('fd')
+    def test_restart_truncation_without_pivoted_qr(self, dtype):
+        # The rank test in _restart wants a pivoted QR, which numpy does not
+        # have, so without scipy it falls back on a plain one. There
+        # `diag(R)` is not ordered and the significant entries need not form
+        # a prefix, so the kept directions are selected by a mask: a prefix
+        # drops an independent trailing direction whenever a dependent one
+        # sits in front of it. This drives the fallback on a clustered
+        # spectrum with restarts forced by a small ncv.
+        mod = sys.modules[cupyx.scipy.sparse.linalg.eigs.__module__]
+        monkey = pytest.MonkeyPatch()
+        n = 24
+        try:
+            monkey.setattr(mod, '_scipy_available', False)
+            a = _gapped_matrix(n, 0.33, dtype, cupy)
+            v0 = testing.shaped_random((n,), cupy, a.dtype, seed=2)
+            w = cupyx.scipy.sparse.linalg.eigs(
+                sparse.csr_matrix(a), k=4, which='LM', ncv=9, v0=v0,
+                maxiter=20000, return_eigenvectors=False)
+        finally:
+            monkey.undo()
+        want = numpy.sort(numpy.abs(numpy.linalg.eigvals(
+            cupy.asnumpy(a).astype('complex128'))))[::-1][:4]
+        got = numpy.sort(numpy.abs(cupy.asnumpy(w)))[::-1]
+        tol = {'f': 1e-4, 'd': 1e-9}[numpy.dtype(dtype).char.lower()]
+        testing.assert_allclose(got, want, rtol=tol, atol=tol * want[0])
+
+
+@testing.with_requires('scipy')
+class TestEigsExtremeScale:
+    # Every norm the solve takes has to hold the exponent range of its input.
+    # A sum-of-squares norm holds only half of it, so a finite, perfectly
+    # ordinary vector can come back with a norm of 0 or inf, and both are
+    # silent: 0 makes a false breakdown out of a real residual direction and
+    # inf poisons the basis. cublas.nrm2 is the scaled BLAS norm, which the
+    # shipped eigsh already uses, and TestEigsThresholdScale covers the
+    # separate question of whether the THRESHOLDS scale.
+    #
+    # The scales below are per precision because the failure is about the
+    # exponent range: squaring 1e-30 underflows float32 and squaring 1e-200
+    # underflows float64, and neither is near the limit of the format itself.
+    small = {'f': 1e-30, 'd': 1e-200}
+    large = {'f': 1e30, 'd': 1e200}
+
+    @pytest.mark.parametrize('end', ['small', 'large'])
+    @testing.for_dtypes('fd')
+    def test_an_extreme_operator_scale(self, end, dtype):
+        # Scaling the OPERATOR scales the projected matrix with it, so this
+        # arm needs the host eigensolve to survive the same range. It did
+        # not: with numpy 2.3.5 on OpenBLAS-LAPACK 3.9.0, zgeev handed a
+        # complex128 matrix past about 1e+/-120 returns 8.2e-139 for every
+        # scale below and 1.8e+138 for every scale above, a fixed pair of
+        # saturated values whatever the argument, while the matrix handed to
+        # it is right to the last mantissa bit. That is why this test was
+        # single precision only. _eigs_core now scales the projected matrix
+        # by a power of two before eig and scales the eigenvalues back,
+        # which keeps the host solver inside its range whatever A's scale
+        # is and costs no rounding at all, so the double arm runs: at
+        # 1e+/-200 a sum-of-squares norm overflows outright (double squares
+        # overflow past 1.5e+/-154), which is the failure this class exists
+        # for.
+        char = numpy.dtype(dtype).char
+        scale = (self.small if end == 'small' else self.large)[char]
+        d = cupy.asarray([1.0, 2.0, 3.0, 4.0], dtype=dtype) * scale
+        a = sparse.diags(d).tocsr()
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='LM', rng=7, maxiter=20000,
+            return_eigenvectors=False)
+        got = float(numpy.abs(cupy.asnumpy(w)[0]))
+        want = 4.0 * scale
+        tol = {'f': 1e-4, 'd': 1e-10}[char]
+        assert abs(got - want) <= tol * want, (got, want)
+
+    @testing.for_dtypes('fd')
+    def test_an_extreme_start_vector_scale(self, dtype):
+        # v0 is normalized before anything else happens, so an overflow there
+        # zeroes the whole basis and the solve reports a spurious Ritz pair
+        # as converged.
+        char = numpy.dtype(dtype).char
+        a = sparse.diags(
+            cupy.asarray([1.0, 2.0, 3.0, 4.0], dtype=dtype)).tocsr()
+        v0 = cupy.full((4,), self.large[char], dtype=dtype)
+        w = cupyx.scipy.sparse.linalg.eigs(
+            a, k=1, which='LM', v0=v0, maxiter=20000,
+            return_eigenvectors=False)
+        got = float(numpy.abs(cupy.asnumpy(w)[0]))
+        tol = {'f': 1e-4, 'd': 1e-10}[char]
+        assert abs(got - 4.0) <= tol * 4.0, got
+
+
+@testing.with_requires('scipy')
+class TestEigsReseedResidual:
+    # A breakdown reseed is the one place the Arnoldi relation does not hold,
+    # so it is the one place the Ritz residual estimate is not a residual.
+    # The reseed replaces the residual direction and leaves the coupling it
+    # measured behind in H, describing a direction that is no longer in the
+    # basis, and the estimate for a pair can then read at roundoff while the
+    # true residual sits at that coupling.
+    #
+    # This matters because it is silent. Every other way this solver can
+    # return something other than the k wanted pairs either warns or is
+    # documented; this one returned a wrong answer and said nothing.
+    n = 1024
+
+    def _rank_one(self, gap):
+        # A = (e0 + gap * e1) e0^T. Rank one, so the spectrum is {1, 0...},
+        # and A v_0 for v_0 = e0 leaves exactly gap * e1 after projecting out
+        # e0: a genuine second Krylov direction whose beta is `gap`.
+        rows = cupy.asarray([0, 1], dtype=numpy.int32)
+        cols = cupy.asarray([0, 0], dtype=numpy.int32)
+        vals = cupy.asarray([1.0, gap], dtype='f')
+        a = sparse.coo_matrix((vals, (rows, cols)),
+                              shape=(self.n, self.n)).tocsr()
+        v0 = cupy.zeros(self.n, dtype='f')
+        v0[0] = 1.0
+        return a, v0
+
+    def test_a_reseed_cannot_hide_a_bad_residual(self):
+        # gap = 5e-5 sits under the breakdown threshold in single precision
+        # at this n (1.2e-04) and far above the convergence threshold
+        # (1.2e-07), so the direction is reseeded away and the estimate then
+        # reports convergence for a pair whose true residual is the gap.
+        a, v0 = self._rank_one(5e-5)
+        with pytest.warns(RuntimeWarning, match='true residual'):
+            w, x = cupyx.scipy.sparse.linalg.eigs(
+                a, k=1, which='LM', v0=v0, ncv=3, rng=7, maxiter=200)
+        # The values still come back, and they are still the best available.
+        testing.assert_allclose(cupy.asnumpy(w).real, [1.0],
+                                rtol=1e-4, atol=1e-4)
+        # And the warning is not crying wolf: the true residual really is
+        # above the threshold the solve applied.
+        r = float(cupy.linalg.norm(a @ x[:, 0] - w[0] * x[:, 0]))
+        assert r > 1e-6, r
+
+    def test_a_clean_breakdown_does_not_warn(self):
+        # The discriminator for the check itself. v0 an exact eigenvector
+        # breaks down on the first step too, but there the residual
+        # direction really is zero, the estimate is right, and warning here
+        # would make the check useless.
+        a = sparse.diags(cupy.arange(1, 31).astype('d')).tocsr()
+        v0 = cupy.zeros(30, dtype='d')
+        v0[29] = 1.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            w = cupyx.scipy.sparse.linalg.eigs(
+                a, k=1, which='LM', v0=v0, rng=7, maxiter=20000,
+                return_eigenvectors=False)
+        testing.assert_allclose(cupy.asnumpy(w).real, [30.0],
+                                rtol=1e-10, atol=1e-10)
