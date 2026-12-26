@@ -3,6 +3,7 @@ from __future__ import annotations
 from itertools import combinations
 import sys
 
+import numpy
 import pytest
 
 import cupy
@@ -90,6 +91,38 @@ class TestSimpleCubReductionKernelMisc(CubReductionTestBase):
         b = cupy.random.random((2, 3, 4))
         c = cupy.empty((2, 3, ))
         assert self.can_use([a, b], [c], (2,), (0, 1)) is None
+
+    def test_can_use_cub_non_contiguous_output(self):
+        a = cupy.random.random((_MIN_SIZE, _MIN_SIZE + 1))
+        b = cupy.empty((_MIN_SIZE, 2))[:, 0]
+        assert self.can_use([a], [b], (1,), (0,)) is None
+
+    def test_non_contiguous_output(self):
+        x = testing.shaped_random((300, 1000), cupy, 'd')
+        buf = cupy.zeros((300, 2), 'q')
+        x.argmax(axis=1, out=buf[:, 0])
+        testing.assert_array_equal(buf[:, 0], x.get().argmax(axis=1))
+        testing.assert_array_equal(buf[:, 1], 0)
+
+    @pytest.mark.parametrize('name', ['amin', 'amax'])
+    def test_non_contiguous_output_bool(self, name):
+        x = numpy.zeros((300, 1000), '?')
+        x[::2, 7] = True
+        x[::3] = True
+        buf = cupy.zeros((300, 2), '?')
+        getattr(cupy, name)(cupy.asarray(x), axis=1, out=buf[:, 0])
+        testing.assert_array_equal(buf[:, 0], getattr(numpy, name)(x, axis=1))
+        testing.assert_array_equal(buf[:, 1], False)
+
+    def test_f_order_input_c_order_output(self):
+        x = cupy.asfortranarray(
+            testing.shaped_random((1000, 6, 50), cupy, 'd'))
+        k = cupy.ReductionKernel('T x', 'T y', 'x', 'a + b', 'y = a', '0')
+        buf = cupy.zeros(300)
+        out = buf.reshape(6, 50)
+        k(x, out, axis=0)
+        assert out.strides == (400, 8)
+        testing.assert_allclose(buf.reshape(6, 50), x.get().sum(axis=0))
 
     def test_can_use_cub_nonsense_input2(self):
         # reduce_axis and out_axis do not add up to full axis set
