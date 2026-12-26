@@ -68,6 +68,14 @@ class TestSimpleReductionFunction(
         assert result is out
         testing.assert_array_equal(a, expected)
 
+    def test_subclass_override(self):
+        class Array(cupy.ndarray):
+            def __cupy_override_reduction_kernel__(self, *args, **kwargs):
+                return self
+
+        a = cupy.empty(1, dtype='b').view(Array)
+        assert self.get_sum_func()(a) is a
+
     def test_subclass_output(self):
         class Array(cupy.ndarray):
             pass
