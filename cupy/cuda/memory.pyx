@@ -295,9 +295,12 @@ cdef class SystemMemory(BaseMemory):
         # to cudaCpuDeviceId (-1) would require a lot of changes
         self.device_id = device.get_device_id()
         self.ptr = 0
+        self._owner = None
         if size > 0:
             self.ptr = <intptr_t>c_malloc(size)
-        self._owner = None
+            if self.ptr == 0:
+                raise MemoryError(
+                    f'Failed to allocate {size} bytes of system memory')
 
     @staticmethod
     cdef from_external(intptr_t ptr, size_t size, object owner):
