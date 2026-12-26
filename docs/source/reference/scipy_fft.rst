@@ -67,6 +67,7 @@ Helper functions
    fftfreq
    rfftfreq
    next_fast_len
+   prev_fast_len
 
 
 Code compatibility features
