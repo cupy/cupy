@@ -3,6 +3,7 @@ from __future__ import annotations
 from itertools import combinations
 import sys
 
+import numpy
 import pytest
 
 import cupy
@@ -102,6 +103,16 @@ class TestSimpleCubReductionKernelMisc(CubReductionTestBase):
         x.argmax(axis=1, out=buf[:, 0])
         testing.assert_array_equal(buf[:, 0], x.get().argmax(axis=1))
         testing.assert_array_equal(buf[:, 1], 0)
+
+    @pytest.mark.parametrize('name', ['amin', 'amax'])
+    def test_non_contiguous_output_bool(self, name):
+        x = numpy.zeros((300, 1000), '?')
+        x[::2, 7] = True
+        x[::3] = True
+        buf = cupy.zeros((300, 2), '?')
+        getattr(cupy, name)(cupy.asarray(x), axis=1, out=buf[:, 0])
+        testing.assert_array_equal(buf[:, 0], getattr(numpy, name)(x, axis=1))
+        testing.assert_array_equal(buf[:, 1], False)
 
     def test_f_order_input_c_order_output(self):
         x = cupy.asfortranarray(
