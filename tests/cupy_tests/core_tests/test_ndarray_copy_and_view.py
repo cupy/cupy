@@ -6,6 +6,7 @@ import numpy
 import pytest
 
 import cupy
+import cupyx
 from cupy.exceptions import ComplexWarning
 from cupy import testing
 from cupy import _util
@@ -447,6 +448,14 @@ class TestArrayFill:
         if numpy.issubdtype(dtype, numpy.floating):
             return xp.signbit(a)
         return a
+
+    def test_fill_0d_cupy_no_sync(self):
+        a = cupy.empty((2, 3), dtype=cupy.float32)
+        b = cupy.array(1.5, dtype=cupy.float32)
+        with cupyx.allow_synchronize(False):
+            a.fill(b)
+        testing.assert_array_equal(
+            a, numpy.full((2, 3), 1.5, dtype=numpy.float32))
 
 
 class TestArrayAsType:

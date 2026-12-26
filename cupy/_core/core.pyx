@@ -82,6 +82,7 @@ cdef bint _is_plain_value(obj) except -1:
     return (type(obj) is ndarray
             or _is_builtin_scalar(obj)
             or isinstance(obj, cnp.generic)
+            or type(obj) is _scalar.CScalar
             or type(obj) is list
             or type(obj) is tuple
             or type(obj) is cnp.ndarray)
@@ -1081,30 +1082,16 @@ cdef class _ndarray_base:
         IF CUPY_USE_CUDA_PYTHON:
             cdef int width
 
-        # Fast path: plain Python/NumPy scalars and 0-d NumPy arrays cannot be
-        # CuPy-like, so skip the attribute probes in _convert_from_cupy_like.
-        if not (cpython.PyFloat_CheckExact(value)
-                or cpython.PyLong_CheckExact(value)
-                or cpython.PyBool_Check(value)
-                or cpython.PyComplex_CheckExact(value)
-                or isinstance(value, cnp.generic)):
-            cupy_arr = _convert_from_cupy_like(value, error=False)
-            if cupy_arr is not None:
-                if cupy_arr.shape != ():
-                    raise ValueError(
-                        'non-scalar cupy.ndarray cannot be used for fill')
-                value = cupy_arr.astype(self.dtype, copy=False)
-                if (self._c_contiguous
-                        and value.tobytes() == bytes(self.dtype.itemsize)):
-                    self.data.memset_async(0, self.nbytes)
-                else:
-                    fill_kernel(value, self)
-                return
-            if isinstance(value, numpy.ndarray):
-                if cnp.PyArray_NDIM(<cnp.ndarray>value) != 0:
-                    raise ValueError(
-                        'non-scalar numpy.ndarray cannot be used for fill')
-            elif isinstance(value, list):
+        cupy_arr = _convert_from_cupy_like(value, error=False)
+        if cupy_arr is not None:
+            if cupy_arr.shape != ():
+                raise ValueError(
+                    'non-scalar cupy.ndarray cannot be used for fill')
+            fill_kernel(cupy_arr.astype(self.dtype, copy=False), self)
+            return
+
+        if isinstance(value, numpy.ndarray):
+            if cnp.PyArray_NDIM(<cnp.ndarray>value) != 0:
                 raise ValueError(
                     'non-scalar numpy.ndarray cannot be used for fill')
 
