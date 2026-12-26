@@ -518,6 +518,106 @@ class TestOrder:
         a = xp.array([float('nan'), float('nan')], dtype)
         return xp.ptp(a)
 
+    @pytest.mark.parametrize('keepdims', [False, True])
+    @pytest.mark.parametrize('axis', [None, 0, 1, 2, -1, (0, 2)])
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_minmax(self, xp, dtype, axis, keepdims):
+        a = testing.shaped_random((2, 3, 4), xp, dtype)
+        return _minmax(xp, a, axis=axis, keepdims=keepdims)
+
+    @pytest.mark.parametrize('pos', [0, 7, 999])
+    @testing.for_float_dtypes()
+    @testing.numpy_cupy_allclose()
+    def test_minmax_nan(self, xp, dtype, pos):
+        a = testing.shaped_random((4, 1000), xp, dtype)
+        a[::2, pos] = xp.nan
+        return _minmax(xp, a, axis=1)
+
+    @pytest.mark.parametrize('axis', [None, 1])
+    @testing.for_all_dtypes(no_bool=True)
+    @testing.numpy_cupy_allclose()
+    def test_minmax_out(self, xp, dtype, axis):
+        a = testing.shaped_random((2, 3), xp, dtype)
+        shape = () if axis is None else (2,)
+        out = (xp.empty(shape, dtype), xp.empty(shape, dtype))
+        ret = _minmax(xp, a, axis=axis, out=out)
+        assert ret[0] is out[0] and ret[1] is out[1]
+        return ret
+
+    @pytest.mark.parametrize('n', [1, 3])
+    def test_minmax_out_invalid(self, n):
+        a = cupy.ones((2, 3))
+        with pytest.raises(TypeError):
+            cupy.minmax(a, axis=1, out=[cupy.empty(2)] * 2)
+        with pytest.raises(ValueError):
+            cupy.minmax(a, axis=1, out=(cupy.empty(2),) * n)
+
+    @testing.numpy_cupy_allclose()
+    def test_minmax_out_cast(self, xp):
+        a = testing.shaped_random((2, 3), xp, 'f')
+        out = (xp.empty(2, 'd'), xp.empty(2, 'd'))
+        ret = _minmax(xp, a, axis=1, out=out)
+        assert ret[0] is out[0] and ret[1] is out[1]
+        return ret
+
+    @pytest.mark.parametrize('slot', [0, 1])
+    @testing.numpy_cupy_allclose()
+    def test_minmax_out_none_slot(self, xp, slot):
+        a = testing.shaped_random((2, 3), xp, 'f')
+        out = [None, None]
+        out[slot] = xp.empty(2, 'f')
+        ret = _minmax(xp, a, axis=1, out=tuple(out))
+        assert ret[slot] is out[slot]
+        return ret
+
+    @pytest.mark.parametrize('axis', [None, 1])
+    def test_minmax_out_same_array(self, axis):
+        a = cupy.ones((2, 3))
+        o = cupy.empty(() if axis is None else 2)
+        with pytest.raises(ValueError):
+            cupy.minmax(a, axis=axis, out=(o, o))
+
+    @testing.with_requires('numpy>=2.6.0rc1')
+    @pytest.mark.parametrize('shift', [0, 1])
+    @testing.numpy_cupy_allclose()
+    def test_minmax_out_overlap(self, xp, shift):
+        a = testing.shaped_random((2, 3), xp, 'f')
+        buf = xp.zeros(3, 'f')
+        _minmax(xp, a, axis=1, out=(buf[:2], buf[shift:shift + 2]))
+        return buf
+
+    @pytest.mark.parametrize('axis', [None, 1])
+    def test_minmax_out_aliases_input(self, axis):
+        if axis is None:
+            a = cupy.array([1., 5., 2., 3.])
+            out = (cupy.empty(()), a[0:1].reshape(()))
+        else:
+            a = testing.shaped_random((1000, 1000), cupy, 'f')
+            a[-1] += 100
+            out = (cupy.empty(1000, 'f'), a[-1])
+        expected = a.get()
+        ret = cupy.minmax(a, axis=axis, out=out)
+        assert ret[0] is out[0] and ret[1] is out[1]
+        testing.assert_array_equal(ret[0], expected.min(axis=axis))
+        testing.assert_array_equal(ret[1], expected.max(axis=axis))
+
+    def test_minmax_zero_size(self):
+        for xp in (numpy, cupy):
+            with pytest.raises(ValueError):
+                _minmax(xp, xp.empty((3, 0)), axis=1)
+
+
+def _minmax(xp, a, **kwargs):
+    if xp is cupy:
+        return cupy.minmax(a, **kwargs)
+    if hasattr(numpy, 'minmax'):
+        return numpy.minmax(a, **kwargs)
+    # numpy.minmax is new in NumPy 2.6
+    out = kwargs.pop('out', (None, None))
+    return (numpy.amin(a, out=out[0], **kwargs),
+            numpy.amax(a, out=out[1], **kwargs))
+
 
 # See gh-4607
 # "Magic" values used in this test were empirically found to result in
