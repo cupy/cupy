@@ -149,6 +149,10 @@ def minmax(a, axis=None, out=None, keepdims=False):
         tuple of cupy.ndarray: ``(min, max)`` of ``a``, along the axis if
         specified.
 
+    .. note::
+       When cuTENSOR accelerator is used, the output value might be collapsed
+       for reduction axes that have one or more NaN elements.
+
     .. seealso:: :func:`numpy.minmax`
 
     """
