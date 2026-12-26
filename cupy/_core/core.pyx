@@ -440,6 +440,8 @@ cdef class _ndarray_base:
                 'using system memory (on HMM or ATS enabled systems, need to '
                 'set CUPY_ENABLE_UMP=1) or managed memory')
 
+        stream_module.get_current_stream().synchronize()
+
         populate_format(buf, self.dtype.char)
         buf.buf = <void*><intptr_t>self.data.ptr
         buf.itemsize = self.dtype.itemsize
@@ -448,19 +450,25 @@ cdef class _ndarray_base:
         buf.readonly = 0  # TODO(leofang): use flags
         cdef int n, ndim
         ndim = <int>(self._shape.size())
-        cdef Py_ssize_t* shape_strides = <Py_ssize_t*>stdlib.malloc(
-            sizeof(Py_ssize_t) * ndim * 2)
-        for n in range(ndim):
-            shape_strides[n] = self._shape[n]
-            shape_strides[n + ndim] = self._strides[n]  # in bytes
+        cdef Py_ssize_t* shape_strides = NULL
+        if ndim > 0:
+            shape_strides = <Py_ssize_t*>stdlib.malloc(
+                sizeof(Py_ssize_t) * ndim * 2)
+            if shape_strides == NULL:
+                raise MemoryError(
+                    'Failed to allocate buffer shape and strides')
+            for n in range(ndim):
+                shape_strides[n] = self._shape[n]
+                shape_strides[n + ndim] = self._strides[n]  # in bytes
+            buf.shape = shape_strides
+            buf.strides = shape_strides + ndim
+        else:
+            buf.shape = NULL
+            buf.strides = NULL
         buf.ndim = ndim
-        buf.shape = shape_strides
-        buf.strides = shape_strides + ndim
         buf.suboffsets = NULL
         buf.obj = self
         cpython.Py_INCREF(self)
-
-        stream_module.get_current_stream().synchronize()
 
     def __releasebuffer__(self, Py_buffer* buf):
         stdlib.free(buf.shape)  # frees both shape & strides
