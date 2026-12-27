@@ -697,6 +697,20 @@ _BATCH_SCAN_AXIS_CASES = [
     ((2, 513, 2), 1),
 ]
 
+_EMPTY_BATCH_SCAN_CASES = [
+    ((0, 0), 0),
+    ((0, 0), 1),
+    ((0, 512), 1),
+    ((0, 513), 1),
+    ((0, 1025), 1),
+    ((513, 0), 0),
+    ((513, 0), 1),
+    ((2, 0, 513), 0),
+    ((2, 0, 513), 1),
+    ((2, 0, 513), 2),
+    ((0, 513), None),
+]
+
 
 class TestCumsum:
 
@@ -841,6 +855,25 @@ class TestCumsum:
         a = testing.shaped_arange(shape, xp, numpy.float64)
         return self._cumsum(xp, a, axis=axis)
 
+    @pytest.mark.parametrize('shape, axis', _EMPTY_BATCH_SCAN_CASES)
+    @testing.numpy_cupy_array_equal()
+    def test_cumsum_empty_batch_axis(self, xp, shape, axis):
+        a = xp.empty(shape, dtype=numpy.float64)
+        return self._cumsum(xp, a, axis=axis)
+
+    def test_cumsum_empty_batch_out(self):
+        a = cupy.empty((0, 513), dtype=numpy.float64)
+        out = cupy.empty((0, 513), dtype=numpy.float64)
+        res = cupy.cumsum(a, axis=1, out=out)
+        assert res is out
+        assert res.shape == (0, 513)
+        assert res.dtype == out.dtype
+        out_nc = cupy.empty((0, 1026), dtype=numpy.float64)[:, ::2]
+        res_nc = cupy.cumsum(a, axis=1, out=out_nc)
+        assert res_nc is out_nc
+        assert res_nc.shape == (0, 513)
+        cupy.cuda.runtime.deviceSynchronize()
+
 
 class TestCumprod:
 
@@ -946,6 +979,25 @@ class TestCumprod:
         a = testing.shaped_arange(shape, xp, numpy.float64)
         a *= 2 / a.size  # scale to (0, 2] to avoid overflow
         return self._cumprod(xp, a, axis=axis)
+
+    @pytest.mark.parametrize('shape, axis', _EMPTY_BATCH_SCAN_CASES)
+    @testing.numpy_cupy_array_equal()
+    def test_cumprod_empty_batch_axis(self, xp, shape, axis):
+        a = xp.empty(shape, dtype=numpy.float64)
+        return self._cumprod(xp, a, axis=axis)
+
+    def test_cumprod_empty_batch_out(self):
+        a = cupy.empty((0, 513), dtype=numpy.float64)
+        out = cupy.empty((0, 513), dtype=numpy.float64)
+        res = cupy.cumprod(a, axis=1, out=out)
+        assert res is out
+        assert res.shape == (0, 513)
+        assert res.dtype == out.dtype
+        out_nc = cupy.empty((0, 1026), dtype=numpy.float64)[:, ::2]
+        res_nc = cupy.cumprod(a, axis=1, out=out_nc)
+        assert res_nc is out_nc
+        assert res_nc.shape == (0, 513)
+        cupy.cuda.runtime.deviceSynchronize()
 
 
 @testing.slow
