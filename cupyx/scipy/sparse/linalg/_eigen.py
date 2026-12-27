@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import warnings
+
 import numpy
 import cupy
 
@@ -119,6 +121,10 @@ def eigsh(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None,
             If ``return_eigenvectors is True``, it returns ``w`` and ``x``
             where ``w`` is eigenvalues and ``x`` is eigenvectors. Otherwise,
             it returns only ``w``.
+
+    Warns:
+        RuntimeWarning: If the iteration limit is reached before convergence.
+            The current approximations are still returned.
 
     Raises:
         RuntimeError: If the Lanczos basis loses numerical orthogonality
@@ -409,6 +415,13 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         iter += work + 1
         w, s, converged = _eigsh_solve_ritz(a_h, b_h, beta_k, k, which, tol)
         x = V.T @ s
+
+    if not converged and iter >= maxiter:
+        warnings.warn(
+            f'eigsh did not converge after {iter} Lanczos steps '
+            f'(maxiter={maxiter}, tol={tol:g}). '
+            'Returning the current Ritz approximations.',
+            RuntimeWarning, stacklevel=3)
 
     if return_eigenvectors:
         idx = cupy.argsort(w)
