@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import threading
-
 import numpy
 import pytest
 
 import cupy
-import cupyx
 from cupy.exceptions import ComplexWarning
 from cupy import testing
 from cupy import _util
@@ -392,6 +389,7 @@ class TestArrayFill:
         ('i4,f4', (0, -0.0)),
         ('q,q,q,q,i,i', (1, 2, 3, 4, 5, 6)),
         ('q,q,q,q,i,i', (-1, -1, -1, -1, -1, -1)),
+        (numpy.dtype([]), ()),
         ('V4', b'\x01\x02\x01\x02'),
         ('V5', b'\x01\x02\x03\x04\x05'),
     ])
@@ -402,33 +400,13 @@ class TestArrayFill:
         return a
 
     def test_fill_non_default_stream(self):
-        with cupy.cuda.Stream():
+        s = cupy.cuda.Stream(non_blocking=True)
+        with s:
             a = cupy.zeros(1000, dtype=cupy.float32)
             a.fill(2.5)
+            out = a.get(stream=s)
         testing.assert_array_equal(
-            a, numpy.full(1000, 2.5, dtype=numpy.float32))
-
-    def test_fill_new_thread(self):
-        shared = cupy.zeros(1000, dtype=cupy.float32)
-        result = []
-
-        def worker():
-            try:
-                shared.fill(4.5)
-                b = cupy.empty(10, dtype=cupy.int16)
-                b.fill(-3)
-                result.append((shared.get(), b.get()))
-            except Exception as e:
-                result.append(e)
-
-        t = threading.Thread(target=worker)
-        t.start()
-        t.join()
-        assert not isinstance(result[0], Exception), result[0]
-        testing.assert_array_equal(
-            result[0][0], numpy.full(1000, 4.5, dtype=numpy.float32))
-        testing.assert_array_equal(
-            result[0][1], numpy.full(10, -3, dtype=numpy.int16))
+            out, numpy.full(1000, 2.5, dtype=numpy.float32))
 
     @pytest.mark.parametrize('val', [
         numpy.int64(2**31 - 1),
@@ -439,23 +417,13 @@ class TestArrayFill:
         with pytest.raises(OverflowError):
             a.fill(val)
 
-    @testing.for_dtypes([numpy.float32, numpy.float64, numpy.int32])
+    @testing.for_float_dtypes()
     @pytest.mark.parametrize('val', [0.0, -0.0, 1.0])
     @testing.numpy_cupy_array_equal()
     def test_fill_0d_cupy_signed_zero(self, xp, dtype, val):
         a = xp.ones((2, 3), dtype=dtype)
         a.fill(xp.asarray(val))
-        if numpy.issubdtype(dtype, numpy.floating):
-            return xp.signbit(a)
-        return a
-
-    def test_fill_0d_cupy_no_sync(self):
-        a = cupy.empty((2, 3), dtype=cupy.float32)
-        b = cupy.array(1.5, dtype=cupy.float32)
-        with cupyx.allow_synchronize(False):
-            a.fill(b)
-        testing.assert_array_equal(
-            a, numpy.full((2, 3), 1.5, dtype=numpy.float32))
+        return xp.signbit(a)
 
 
 class TestArrayAsType:

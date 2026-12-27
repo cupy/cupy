@@ -1087,7 +1087,10 @@ cdef class _ndarray_base:
             if cupy_arr.shape != ():
                 raise ValueError(
                     'non-scalar cupy.ndarray cannot be used for fill')
-            fill_kernel(cupy_arr.astype(self.dtype, copy=False), self)
+            value = cupy_arr.astype(self.dtype, copy=False)
+            if self.size == 0 or (<cnp.dtype>self.dtype).itemsize == 0:
+                return
+            fill_kernel(value, self)
             return
 
         if isinstance(value, numpy.ndarray):
@@ -1096,18 +1099,19 @@ cdef class _ndarray_base:
                     'non-scalar numpy.ndarray cannot be used for fill')
 
         cval = _scalar.CScalar(value, self.dtype)
+        itemsize = cval.descr.itemsize
+        if self.size == 0 or itemsize == 0:
+            return
         if self._c_contiguous:
             p = <const unsigned char*>cval.ptr
-            itemsize = cval.descr.itemsize
             IF CUPY_USE_CUDA_PYTHON:
                 # Any value whose bytes repeat every 1, 2 or 4 bytes (all 1-,
                 # 2- and 4-byte dtypes, and e.g. +0.0 for wider ones) is one
                 # driver memset; comparing bytes keeps -0.0 distinct from +0.0.
                 width = _fill_width(p, itemsize)
                 if _can_memset(self, width):
-                    if self.size > 0:
-                        _memset_pattern(
-                            self.data.ptr, p, width, self.size * itemsize)
+                    _memset_pattern(
+                        self.data.ptr, p, width, self.size * itemsize)
                     return
             ELSE:
                 if _all_zero_bytes(p, itemsize):
