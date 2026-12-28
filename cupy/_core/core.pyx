@@ -204,7 +204,7 @@ IF CUPY_USE_CUDA_PYTHON:
         # period w, i.e. cuMemsetD{8,16,32} can write the value. 0 if none.
         cdef Py_ssize_t i, w = 1
         while w <= 4:
-            if n % w == 0:
+            if (n & (w - 1)) == 0:
                 i = w
                 while i < n and p[i] == p[i - w]:
                     i += 1
