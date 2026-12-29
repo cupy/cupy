@@ -152,6 +152,9 @@ Here are the environment variables that CuPy uses at runtime.
 CUDA Toolkit Environment Variables
   In addition to the environment variables listed above, as in any CUDA programs, all of the CUDA environment variables listed in the `CUDA Toolkit Documentation`_ will also be honored.
 
+  The CUDA libraries that CuPy calls also read their own environment variables. For example, ``CUBLAS_EMULATE_DOUBLE_PRECISION=1``
+  turns on cuBLAS FP64 emulation for matrix multiplication; see :ref:`cublas_fp64_emulation`.
+
 .. note::
 
   When :envvar:`CUPY_ACCELERATORS` or :envvar:`NVCC` environment variables are set, g++-6 or later is required as the runtime host compiler.
