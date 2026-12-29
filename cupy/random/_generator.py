@@ -440,7 +440,7 @@ class RandomState:
 
                 except LinAlgError:
                     raise LinAlgError("Matrix is not positive definite; if " +
-                                      "matrix is positive-semidefinite, set" +
+                                      "matrix is positive-semidefinite, set " +
                                       "'check_valid' to 'warn'")
 
         x = self.standard_normal(final_shape,
@@ -1204,7 +1204,7 @@ class RandomState:
         return a[index]
 
     def shuffle(self, a):
-        """Returns a shuffled array.
+        """Shuffles an array in place.
 
         .. seealso::
             - :func:`cupy.random.shuffle` for full documentation

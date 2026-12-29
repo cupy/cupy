@@ -33,7 +33,7 @@ or by using the :meth:`~cupy.cuda.Stream.use` method:
 .. doctest::
 
     >>> s = cp.cuda.Stream()
-    >>> s.use()  # any subsequent operations are done on steam s  # doctest: +ELLIPSIS
+    >>> s.use()  # any subsequent operations are done on stream s  # doctest: +ELLIPSIS
     <Stream ... (device ...)>
     >>> b_np = cp.asnumpy(b_cp)
     >>> assert s == cp.cuda.get_current_stream()

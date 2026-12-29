@@ -321,9 +321,9 @@ def hamming(u, v):
     in both `u` and `v` that are not in the exact same position:
 
     .. math::
-        d(u, v) = \\frac{1}{n} \\sum_{k=0}^n u_i \\neq v_i
+        d(u, v) = \\frac{1}{n} \\sum_{i=0}^{n-1} [u_i \\neq v_i]
 
-    where :math:`x \\neq y` is one if :math:`x` is different from :math:`y`
+    where :math:`[x \\neq y]` is one if :math:`x` is different from :math:`y`
     and zero otherwise.
 
     Args:
@@ -355,7 +355,7 @@ def euclidean(u, v):
     The Euclidean distance is defined as
 
     .. math::
-        d(u, v) = \\left(\\sum_{i} (u_i - v_i)^2\\right)^{\\sfrac{1}{2}}
+        d(u, v) = \\left(\\sum_{i} (u_i - v_i)^2\\right)^{\\frac{1}{2}}
 
     Args:
         u (array_like): Input array of size (N,)
@@ -416,23 +416,24 @@ def jensenshannon(u, v):
 
 
 def russellrao(u, v):
-    """Compute the Russell-Rao distance between two 1-D arrays.
+    """Compute the Russell-Rao dissimilarity between two boolean 1-D arrays.
 
-    The Russell-Rao distance is defined as the proportion of elements
-    in both `u` and `v` that are in the exact same position:
+    The Russell-Rao dissimilarity between two boolean 1-D arrays, `u` and
+    `v`, is defined as
 
     .. math::
-        d(u, v) = \\frac{1}{n} \\sum_{k=0}^n u_i = v_i
+        \\frac{n - c_{TT}}{n}
 
-    where :math:`x = y` is one if :math:`x` is different from :math:`y`
-    and zero otherwise.
+    where :math:`c_{ij}` is the number of occurrences of :math:`u_k = i`
+    and :math:`v_k = j` for :math:`k < n`.
 
     Args:
         u (array_like): Input array of size (N,)
         v (array_like): Input array of size (N,)
 
     Returns:
-        hamming (double): The Hamming distance between vectors `u` and `v`.
+        russellrao (double): The Russell-Rao dissimilarity between vectors
+        `u` and `v`.
     """
     check_soft_dependencies()
 

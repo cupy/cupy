@@ -929,6 +929,142 @@ class TestLanczosThreeTermUpdate:
                                      rtol=0, atol=atol)
 
 
+class TestLanczosGramDecoupleGuard:
+    # gh-10257: the sweep-boundary Gram branch infers a breakdown position
+    # q = j - 1 from the basis row j that lost orthogonality, and then sets
+    # beta[q] = 0. That is only harmless while beta[q] is itself at the
+    # roundoff floor -- decoupling perturbs the spectrum by at most beta[q].
+    # Orthogonality is also lost at perfectly ordinary beta when a Ritz value
+    # converges (Paige), so the position is guarded rather than trusted.
+    #
+    # _lanczos_checked takes the sweep function as an argument, so the state
+    # that reaches the branch is constructed directly instead of searched for.
+
+    @staticmethod
+    def _resweep(V, start, i_end, seed):
+        # A real re-sweep regenerates rows [start, i_end) from the repaired
+        # V[start - 1], so they come back orthonormal to the prefix. The stub
+        # has to do the same: leaving stale rows in place would make the
+        # NEXT row fail the Gram check against the freshly reseeded one, and
+        # the test would be measuring its own scaffolding.
+        b = cupy.asnumpy(V)
+        rs = numpy.random.RandomState(seed)
+        for i in range(start, i_end):
+            w = rs.standard_normal(b.shape[1])
+            for _ in range(2):                   # CGS2
+                w -= b[:i].T @ (b[:i] @ w)
+            b[i] = w / numpy.linalg.norm(w)
+        V[...] = cupy.asarray(b)
+
+    def _call(self, beta_at_q):
+        from cupyx.scipy.sparse.linalg import _eigen
+        n, ncv = 32, 8
+        dtype = numpy.float64
+        rs = numpy.random.RandomState(0)
+        q, _ = numpy.linalg.qr(rs.standard_normal((n, ncv)))
+        basis = numpy.ascontiguousarray(q.T)     # orthonormal rows
+        basis[5] = basis[3]                      # Gram row 5 fails => q = 4
+        beta_np = numpy.full(ncv, 0.5)
+        beta_np[6] = 1e-18        # a coupling at the floor: opens the Gram
+        beta_np[4] = beta_at_q    # the coupling the branch wants to zero
+
+        calls = []
+
+        def lanczos(a, V, u, alpha, beta, start, i_end):
+            calls.append(start)
+            if len(calls) > 1:                   # first sweep: corrupt state
+                self._resweep(V, start, i_end, len(calls))
+
+        return _eigen._lanczos_checked(
+            None, lanczos,
+            cupy.asarray(basis), cupy.zeros(n, dtype=dtype),
+            cupy.ones(ncv, dtype=dtype), cupy.asarray(beta_np),
+            1, ncv, 64.0 * float(numpy.finfo(dtype).eps))
+
+    def test_large_beta_at_gram_position_is_declined(self):
+        # The Gram branch infers position 4, but beta[4] = 0.5 sits far above
+        # ortho_rtol * anorm, so decoupling there would discard a real
+        # coupling. The branch must DECLINE the position -- leave beta[4]
+        # intact and carry on -- not zero it and not abort the solve.
+        anorm, shift, work, _, beta_host = self._call(0.5)
+        assert numpy.isfinite(anorm) and anorm > 0
+        assert beta_host[4] == 0.5
+
+    def test_small_beta_at_gram_position_is_repaired(self):
+        # Same corrupt basis, but the coupling there really is negligible:
+        # the branch may decouple, and the sweep returns a finite ||A||.
+        # 1e-10 is inside the allow window: anorm_run[4] = 2, so
+        # break_rtol * anorm = 2.8e-14 and ortho_rtol * anorm = 3.0e-8.
+        # `hits` therefore leaves p = 6 and only the Gram branch can reach
+        # position 4. A coupling at the floor would be picked up by `hits`
+        # first (p = q = 4, so `q < p` is False) and this branch would
+        # never run.
+        anorm, shift, work, _, beta_host = self._call(1e-10)
+        assert numpy.isfinite(anorm) and anorm > 0
+        assert shift == 0.0
+        assert work > 0
+        assert beta_host[4] == 0.0      # only the Gram branch zeroes this
+
+
+@pytest.mark.thread_unsafe(reason='monkeypatches _lanczos_checked')
+class TestEigshRestartVectorOrtho:
+    # gh-10257: after a thick restart V[k+1] is projected against V[:k] with
+    # beta_k, the coupling row the Ritz arrowhead predicts, which makes it
+    # the only vector in the sweep built without measured overlaps. On a
+    # clustered spectrum the cancellation there leaves it short of
+    # orthogonality to the basis it extends, and the next sweep starts from
+    # it. _lanczos_checked is called with i_start = k + 1 immediately after
+    # that row is formed, so wrapping it reads the restart state at the one
+    # point where it exists.
+    #
+    # float64 only, and the margin is four orders wide on both sides: a
+    # float32 bar this close to sqrt(eps) would be a platform test
+    # (gh-10543).
+
+    @staticmethod
+    def _clustered(n, dtype, seed):
+        # Four clusters of n/4, paired at a separation of 1e-8, so k = 6
+        # with which='LM' asks for 6 vectors out of a near-degenerate block
+        # of n/2 and the solve has to restart to find them.
+        rs = numpy.random.RandomState(seed)
+        q, _ = numpy.linalg.qr(rs.standard_normal((n, n)))
+        d = numpy.repeat([1.0, 1.0 + 1e-8, 5.0, 5.0 + 1e-8], n // 4)
+        a = numpy.asarray((q * d) @ q.T, dtype=dtype)
+        return sparse.csr_matrix(cupy.asarray((a + a.T) / 2))
+
+    @staticmethod
+    def _restart_overlaps(monkeypatch, a, k, ncv, v0):
+        from cupyx.scipy.sparse.linalg import _eigen
+        inner = _eigen._lanczos_checked
+        seen = []
+
+        def spy(a_, lanczos, V, u, alpha, beta, i_start, *args, **kwargs):
+            if i_start > 0:
+                q = i_start - 1
+                c = V[:q + 1].conj() @ V[q + 1]
+                seen.append(float(cupy.abs(c).max()))
+            return inner(a_, lanczos, V, u, alpha, beta, i_start,
+                         *args, **kwargs)
+
+        monkeypatch.setattr(_eigen, '_lanczos_checked', spy)
+        sparse.linalg.eigsh(a, k=k, ncv=ncv, which='LM', v0=v0,
+                            return_eigenvectors=False)
+        return seen
+
+    def test_restart_vector_stays_orthogonal(self, monkeypatch):
+        n, k, ncv, dtype = 128, 6, 14, numpy.float64
+        a = self._clustered(n, dtype, 0)
+        v0 = cupy.asarray(
+            numpy.random.RandomState(7).standard_normal(n).astype(dtype))
+        seen = self._restart_overlaps(monkeypatch, a, k, ncv, v0)
+        # A problem that never restarts would pass vacuously.
+        assert len(seen) > 0
+        # Measured on this matrix: 5.6e-17 with the pass, and 7e-09 to
+        # 2.4e-08 over three seeds without it.
+        bar = 1e4 * float(numpy.finfo(dtype).eps)
+        assert max(seen) < bar, (max(seen), bar)
+
+
 @testing.with_requires('scipy')
 class TestEigshTinyN:
     # n = 2 forces ncv = n - 1 = 1, so the sweep yields a single row and the

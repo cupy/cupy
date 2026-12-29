@@ -6,7 +6,7 @@ subset in SciPy (:mod:`cupyx.scipy.fft`). In addition to those high-level APIs t
 as is, CuPy provides additional features to
 
 1. access advanced routines that `cuFFT`_ offers for NVIDIA GPUs,
-2. control better the performance and behavior of the FFT routines.
+2. better control the performance and behavior of the FFT routines.
 
 Some of these features are *experimental* (subject to change, deprecation, or removal, see :doc:`./compatibility`)
 or may be absent in `hipFFT`_/`rocFFT`_ targeting AMD GPUs.
@@ -170,7 +170,7 @@ FFT callbacks
 
 `cuFFT`_ provides FFT callbacks for merging pre- and/or post- processing kernels with the FFT routines so as to reduce the access to global memory.
 This capability is supported *experimentally* by CuPy. Users need to supply custom load and/or store kernels as strings, and set up a context manager
-via :func:`~cupy.fft::config.set_cufft_callbacks`. Note that the load (store) kernel pointer has to be named as ``d_loadCallbackPtr`` (``d_storeCallbackPtr``).
+via :class:`~cupy.fft.config.set_cufft_callbacks`. Note that the load (store) kernel pointer has to be named as ``d_loadCallbackPtr`` (``d_storeCallbackPtr``).
 
 .. code-block:: python
 
@@ -288,7 +288,7 @@ For this use case, please consult the `cuFFT`_ documentation on multi-GPU transf
 Half-precision FFT
 ------------------
 
-`cuFFT`_ provides ``cufftXtMakePlanMany`` and ``cufftXtExec`` routines to support a wide range of FFT needs, including 64-bit indexing and half-precision FFT. CuPy provides an *experimental* support for this capability via the new (though *private*) :class:`~cupy.cuda.cufft.XtPlanNd` API. For half-precision FFT, on supported hardware it can be twice as fast than its single-precision counterpart. NumPy does not yet provide the necessary infrastructure for half-precision complex numbers (i.e., ``numpy.complex32``), though, so the steps for this feature is currently a bit more involved than common cases.
+`cuFFT`_ provides ``cufftXtMakePlanMany`` and ``cufftXtExec`` routines to support a wide range of FFT needs, including 64-bit indexing and half-precision FFT. CuPy provides *experimental* support for this capability via the new (though *private*) :class:`~cupy.cuda.cufft.XtPlanNd` API. For half-precision FFT, on supported hardware it can be twice as fast as its single-precision counterpart. NumPy does not yet provide the necessary infrastructure for half-precision complex numbers (i.e., ``numpy.complex32``), though, so the steps for this feature are currently a bit more involved than common cases.
 
 .. code-block:: python
 

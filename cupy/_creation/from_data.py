@@ -59,7 +59,7 @@ def array(obj, dtype=None, copy=True, order='K', subok=False, ndmin=0, *,
 def asarray(a, dtype=None, order=None, *, copy=None, blocking=False):
     """Converts an object to array.
 
-    This is equivalent to ``array(a, dtype, copy=False, order=order)``.
+    This is equivalent to ``array(a, dtype, copy=None, order=order)``.
 
     Args:
         a: The source object.

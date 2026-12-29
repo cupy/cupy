@@ -6,8 +6,8 @@ APIs for array and tensor libraries developed by the community to build upon. Th
 issue across the community by offering concrete function signatures, semantics and scopes of coverage, enabling
 writing backend-agnostic codes for better portability.
 
-Like NumPy, CuPy is compatible with the Array API. However, we recommand using the
+Like NumPy, CuPy is compatible with the Array API. However, we recommend using the
 `Array API compatibility library <https://data-apis.org/array-api-compat/>`_
-library when developing applications or libraries using the Array API for interoperability.
+when developing applications or libraries using the Array API for interoperability.
 Similar to NumPy, the CuPy main namespace may have to lag behind changes and the compatibility library is used
 by several downstream projects for this purpose.

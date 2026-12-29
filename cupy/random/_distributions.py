@@ -187,13 +187,14 @@ def gamma(shape, scale=1.0, size=None, dtype=float):
 
     Args:
         shape (array): Parameter of the gamma distribution :math:`k`.
-        scale (array): Parameter of the gamma distribution :math:`\\theta`
+        scale (array): Parameter of the gamma distribution :math:`\\theta`.
         size (int or tuple of ints): The shape of the array. If ``None``, a
             zero-dimensional array is generated.
         dtype: Data type specifier. Only :class:`numpy.float32` and
             :class:`numpy.float64` types are allowed.
 
-    Returns:cupy.ndarray: Samples drawn from the gamma distribution.
+    Returns:
+        cupy.ndarray: Samples drawn from the gamma distribution.
 
     .. seealso::
         :func:`numpy.random.gamma`
@@ -209,7 +210,7 @@ def geometric(p, size=None, dtype='l'):
     probability mass function is defined as
 
     .. math::
-        f(x) = p(1-p)^{k-1}.
+        f(x) = p(1-p)^{x-1}.
 
     Args:
         p (float): Success probability of the geometric distribution.
@@ -268,7 +269,7 @@ def hypergeometric(ngood, nbad, nsample, size=None, dtype='l'):
     probability mass function is defined as
 
     .. math::
-        f(x) = \\frac{\\binom{m}{n}\\binom{N-m}{n-x}}{\\binom{N}{n}}.
+        f(x) = \\frac{\\binom{n}{x}\\binom{m}{N-x}}{\\binom{n+m}{N}}.
 
     Args:
         ngood (int or array_like of ints): Parameter of the hypergeometric
@@ -349,8 +350,8 @@ def laplace(loc=0.0, scale=1.0, size=None, dtype=float):
 def lognormal(mean=0.0, sigma=1.0, size=None, dtype=float):
     """Returns an array of samples drawn from a log normal distribution.
 
-    The samples are natural log of samples drawn from a normal distribution
-    with mean ``mean`` and deviation ``sigma``.
+    The natural logarithm of the samples is normally distributed with mean
+    ``mean`` and standard deviation ``sigma``.
 
     Args:
         mean (float): Mean of the normal distribution.
@@ -431,7 +432,7 @@ def multivariate_normal(mean, cov, size=None, check_valid='ignore',
     distribution. Its probability density function is defined as
 
     .. math::
-       f(x) = \\frac{1}{(2\\pi|\\Sigma|)^(n/2)} \
+       f(x) = \\frac{1}{(2\\pi)^{N/2}|\\Sigma|^{1/2}} \
            \\exp\\left(-\\frac{1}{2} \
            (x-\\mu)^{\\top}\\Sigma^{-1}(x-\\mu)\\right).
 
@@ -447,8 +448,8 @@ def multivariate_normal(mean, cov, size=None, check_valid='ignore',
             matrix is not positive semidefinite.
         tol (float): Tolerance when checking the singular values in
             covariance matrix.
-        method : { 'cholesky', 'eigh', 'svd'}, optional
-            The cov input is used to compute a factor matrix A such that
+        method ({'cholesky', 'eigh', 'svd'}): The ``cov`` input is used to
+            compute a factor matrix A such that
             ``A @ A.T = cov``. This argument is used to select the method
             used to compute the factor matrix A. The default method 'cholesky'
             is the fastest, while 'svd' is the slowest but more robust than
@@ -467,7 +468,7 @@ def multivariate_normal(mean, cov, size=None, check_valid='ignore',
         matrix will raise an exception. Setting `check_valid` to 'raise' will
         replicate numpy behavior by checking the input, but will also force
         device synchronization. If validity of input is unknown, setting
-        `method` to 'einh' or 'svd' and `check_valid` to 'warn' will use
+        `method` to 'eigh' or 'svd' and `check_valid` to 'warn' will use
         cholesky decomposition for positive definite matrices, and fallback to
         the specified `method` for other matrices (i.e., not positive
         semi-definite), and will warn if decomposition is suspect.
@@ -596,7 +597,7 @@ def poisson(lam=1.0, size=None, dtype='l'):
     probability mass function is defined as
 
     .. math::
-        f(x) = \\frac{\\lambda^xe^{-\\lambda}}{k!}.
+        f(x) = \\frac{\\lambda^xe^{-\\lambda}}{x!}.
 
     Args:
         lam (array_like of floats): Parameter of the poisson distribution
@@ -648,7 +649,7 @@ def rayleigh(scale=1.0, size=None, dtype=float):
     Its probability density function is defined as
 
       .. math::
-         f(x) = \\frac{x}{\\sigma^2}e^{\\frac{-x^2}{2-\\sigma^2}}, x \\ge 0.
+         f(x) = \\frac{x}{\\sigma^2}e^{\\frac{-x^2}{2\\sigma^2}}, x \\ge 0.
 
     Args:
         scale (array): Parameter of the rayleigh distribution :math:`\\sigma`.
@@ -852,7 +853,10 @@ def vonmises(mu, kappa, size=None, dtype=float):
     probability density function is defined as
 
     .. math::
-       f(x) = \\frac{e^{\\kappa \\cos(x-\\mu)}}{2\\pi I_0(\\kappa)}.
+       f(x) = \\frac{e^{\\kappa \\cos(x-\\mu)}}{2\\pi I_0(\\kappa)},
+
+    where :math:`I_0` is the modified Bessel function of the first kind of
+    order 0.
 
     Args:
         mu (float): Parameter of the von Mises distribution :math:`\\mu`.
@@ -938,7 +942,7 @@ def zipf(a, size=None, dtype=int):
     where :math:`\\zeta` is the Riemann Zeta function.
 
     Args:
-        a (float): Parameter of the beta distribution :math:`a`.
+        a (float): Parameter of the Zipf distribution :math:`a`.
         size (int or tuple of ints): The shape of the array. If ``None``, a
             zero-dimensional array is generated.
         dtype: Data type specifier. Only :class:`numpy.int32` and

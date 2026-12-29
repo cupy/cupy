@@ -39,7 +39,7 @@ cdef class _ndarray_base:
         self, dtype, order=*, casting=*, subok=*, copy=*)
     cpdef _ndarray_base byteswap(self, inplace=*)
     cpdef _ndarray_base copy(self, order=*)
-    cpdef _ndarray_base view(self, dtype=*, array_class=*)
+    cpdef _ndarray_base view(self, dtype=*, object type=*)
     cpdef fill(self, value)
     cpdef _ndarray_base swapaxes(self, Py_ssize_t axis1, Py_ssize_t axis2)
     cpdef _ndarray_base flatten(self, order=*)
@@ -81,6 +81,7 @@ cdef class _ndarray_base:
     cdef _update_c_contiguity(self)
     cdef _update_f_contiguity(self)
     cdef _update_contiguity(self)
+    cdef _init_impl(self, shape, dtype, memptr, strides, order)
     cpdef _set_shape_and_strides(self, const shape_t& shape,
                                  const strides_t& strides,
                                  bint update_c_contiguity,
@@ -93,6 +94,7 @@ cdef class _ndarray_base:
         self, Py_ssize_t itemsize, bint is_c_contiguous)
     cdef CPointer get_pointer(self)
     cpdef object toDlpack(self)
+    cdef inline _ndarray_base _view_impl(self, dtype, array_class)
 
 
 cpdef _ndarray_base _internal_ascontiguousarray(_ndarray_base a)
@@ -127,6 +129,14 @@ cdef _ndarray_base _create_ndarray_from_shape_strides(
     subtype, const shape_t& shape, const strides_t& strides, dtype, obj)
 
 
+cdef inline bint _is_builtin_scalar(obj) noexcept:
+    tp = type(obj)
+    return tp is float or tp is int or tp is bool or tp is complex
+
+
+cdef bint _is_plain_value(obj) except -1
+
+
 cdef inline _ndarray_base _convert_from_cupy_like(
         obj, error):
     """Inline function to convert cupy array-likes to cupy ndarray.
@@ -141,6 +151,8 @@ cdef inline _ndarray_base _convert_from_cupy_like(
     """
     if isinstance(obj, _ndarray_base):
         return <_ndarray_base>obj
+    elif _is_plain_value(obj):
+        pass
     elif hasattr(obj, "__cuda_array_interface__"):
         return _convert_object_with_cuda_array_interface(obj)
     elif hasattr(obj, "__cupy_get_ndarray__"):

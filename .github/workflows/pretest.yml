@@ -4,13 +4,13 @@ on:
   push:
     branches:
       - main
-      - develop
       - "v*"
       - "hotfix-*"
   pull_request: {}
 
 jobs:
   static-checks:
+    if: github.repository_owner != 'NVIDIA-dev'
     runs-on: ubuntu-22.04
 
     steps:

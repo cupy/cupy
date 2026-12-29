@@ -46,7 +46,7 @@ xlog1py_definition = """
 
 template <typename T>
 static __device__ T xlog1py(T x, T y) {
-    if ((x == (T)0.0) && ~isnan(y)) {
+    if ((x == (T)0.0) && !isnan(y)) {
         return (T)0.0;
     } else {
         return x * log1p(y);

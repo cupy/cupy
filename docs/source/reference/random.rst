@@ -5,7 +5,7 @@ Random sampling (:mod:`cupy.random`)
 
 Differences between :mod:`cupy.random` and :mod:`numpy.random`:
 
-* Most functions under :mod:`cupy.random` support the ``dtype`` option, which do not exist in the corresponding NumPy APIs.
+* Most functions under :mod:`cupy.random` support the ``dtype`` option, which does not exist in the corresponding NumPy APIs.
   This option enables generation of float32 values directly without any space overhead.
 * :func:`cupy.random.default_rng` uses XORWOW bit generator by default.
 * Random states cannot be serialized. See the description below for details.
