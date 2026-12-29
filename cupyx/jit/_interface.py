@@ -242,7 +242,18 @@ class _JitRawKernel:
 
 
 def rawkernel(*, mode='cuda', device=False):
-    """A decorator compiles a Python function into CUDA kernel.
+    """Decorate a Python function for JIT compilation to CUDA code.
+
+    Args:
+        mode (str): Type inference rules for Python scalars. The default
+            ``'cuda'`` mode maps ``float`` and ``complex`` to ``float32``
+            and ``complex64``.
+            Use ``'numpy'`` for ``float64`` and ``complex128``.
+            Python integers use ``int32`` in ``'cuda'`` mode if they fit,
+            and ``int64`` otherwise. In ``'numpy'`` mode they use ``int64``.
+        device (bool): Set to ``True`` to define a device function that
+            other JIT functions can call. The default (``False``) defines
+            a kernel to launch from Python.
     """
     cupy._util.experimental('cupyx.jit.rawkernel')
 
