@@ -356,7 +356,9 @@ def affine_transform(input, matrix, offset=0.0, output_shape=None, output=None,
             transform is applied. If a float, ``offset`` is the same for each
             axis. If a sequence, ``offset`` should contain one value for each
             axis.
-        output_shape (tuple of ints): Shape tuple.
+        output_shape (tuple of ints): Shape of the output. Defaults to the
+            shape of the supplied output array, or the input shape if no
+            output array is supplied.
         output (cupy.ndarray or ~cupy.dtype): The array in which to place the
             output, or the dtype of the returned array.
         order (int): The order of the spline interpolation, default is 3. Must
@@ -394,6 +396,11 @@ def affine_transform(input, matrix, offset=0.0, output_shape=None, output=None,
 
     .. seealso:: :func:`scipy.ndimage.affine_transform`
     """
+
+    if output_shape is None and isinstance(output, cupy.ndarray):
+        if output.ndim != input.ndim:
+            raise RuntimeError('output shape not correct')
+        output_shape = output.shape
 
     if texture_memory:
         if runtime.is_hip:
