@@ -1936,8 +1936,7 @@ def eigs(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None, tol=0,
         ``eps ** (1/m)`` splitting law. To get the behavior of
         :func:`scipy.sparse.linalg.eigs`, which raises
         ``ArpackNoConvergence``, promote it with
-        ``warnings.simplefilter('error', RuntimeWarning)``. :func:`eigsh`
-        does not signal this case at all.
+        ``warnings.simplefilter('error', RuntimeWarning)``.
 
         A second :class:`RuntimeWarning` covers a different stop. A
         breakdown, where the residual direction vanishes into the space
