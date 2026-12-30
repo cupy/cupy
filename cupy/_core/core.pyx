@@ -67,10 +67,20 @@ NUMPY_1x = numpy.__version__ < '2'
 cdef tuple _HANDLED_TYPES
 
 cdef object _null_context = contextlib.nullcontext()
+cdef object _NO_SHAPE = object()
 
 # Supported index types for mdspan - initialized at runtime to avoid
 # circular import.  Maps index type -> itemsize in bytes.
 cdef cached_object _MDSPAN_SUPPORTED_INDEX_TYPES
+
+
+cdef bint _is_plain_value(obj) except -1:
+    return (type(obj) is ndarray
+            or _is_builtin_scalar(obj)
+            or isinstance(obj, cnp.generic)
+            or type(obj) is list
+            or type(obj) is tuple
+            or type(obj) is cnp.ndarray)
 
 
 # If rop of cupy.ndarray is called, cupy's op is the last chance.
@@ -95,6 +105,9 @@ cdef cached_object _MDSPAN_SUPPORTED_INDEX_TYPES
 #   `numpy.ndarray.__array_function__` does not disable `__array_priority__`.
 @cython.profile(False)
 cdef inline _should_use_rop(x, y):
+    if _is_builtin_scalar(y):
+        return getattr(x, '__array_priority__', 0) < 0
+
     # _HANDLED_TYPES is just a random private object as "singleton".
     y_ufunc = getattr(y, "__array_ufunc__", _HANDLED_TYPES)
     if y_ufunc is not _HANDLED_TYPES:
@@ -157,11 +170,14 @@ class ndarray(_ndarray_base):
     __module__ = 'cupy'
     __slots__ = []
 
-    def __new__(cls, *args, _obj=None, _no_init=False, **kwargs):
-        x = super().__new__(cls, *args, **kwargs)
+    def __new__(cls, shape=_NO_SHAPE, dtype=float, memptr=None,
+                strides=None, order='C', *, _obj=None, _no_init=False):
+        cdef _ndarray_base x = _ndarray_base.__new__(cls)
         if _no_init:
             return x
-        x._init(*args, **kwargs)
+        if shape is _NO_SHAPE:
+            x._init()
+        x._init_impl(shape, dtype, memptr, strides, order)
         if cls is not ndarray:
             x.__array_finalize__(_obj)
         return x
@@ -175,28 +191,6 @@ class ndarray(_ndarray_base):
     def __array_finalize__(self, obj):
         pass
 
-    # We provide the Python-level wrapper of `view` method to follow NumPy's
-    # API signature, as it seems that Cython's `cpdef`d methods does not take
-    # an argument named `type`. Cython also does not take starargs
-    # (`*args` and `**kwargs`) for `cpdef`d methods so we can not interpret the
-    # arguments `dtype` and `type` from them.
-    def view(self, dtype=None, type=None):
-        """Returns a view of the array.
-
-        Args:
-            dtype: If this is different from the data type of the array, the
-                returned view reinterpret the memory sequence as an array of
-                this type.
-
-        Returns:
-            cupy.ndarray: A view of the array. A reference to the original
-            array is stored at the :attr:`~ndarray.base` attribute.
-
-        .. seealso:: :meth:`numpy.ndarray.view`
-
-        """
-        return super(ndarray, self).view(dtype=dtype, array_class=type)
-
 
 cdef class _ndarray_base:
 
@@ -208,6 +202,9 @@ cdef class _ndarray_base:
 
     def _init(self, shape, dtype=float, memptr=None, strides=None,
               order='C'):
+        self._init_impl(shape, dtype, memptr, strides, order)
+
+    cdef _init_impl(self, shape, dtype, memptr, strides, order):
         cdef Py_ssize_t x, itemsize, alloc_size, left = 0, right = 0
         cdef tuple s = internal.get_size(shape)
         del shape
@@ -756,7 +753,8 @@ cdef class _ndarray_base:
             # TODO(niboshi): Confirm update_x_contiguity flags
             newarray._set_shape_and_strides(self._shape, strides, True, True)
         else:
-            newarray = ndarray(self.shape, dtype=dtype, order=chr(order_char))
+            newarray = _ndarray_init(
+                ndarray, self._shape, dtype, None, order_char == b'C')
 
         if self.size == 0:
             # skip copy
@@ -912,7 +910,24 @@ cdef class _ndarray_base:
             runtime.setDevice(prev_device)
         return newarray
 
-    cpdef _ndarray_base view(self, dtype=None, array_class=None):
+    cpdef _ndarray_base view(self, dtype=None, object type=None):
+        """Returns a view of the array.
+
+        Args:
+            dtype: If this is different from the data type of the array, the
+                returned view reinterpret the memory sequence as an array of
+                this type.
+
+        Returns:
+            cupy.ndarray: A view of the array. A reference to the original
+            array is stored at the :attr:`~ndarray.base` attribute.
+
+        .. seealso:: :meth:`numpy.ndarray.view`
+
+        """
+        return self._view_impl(dtype, type)
+
+    cdef inline _ndarray_base _view_impl(self, dtype, array_class):
         cdef Py_ssize_t ndim, axis, tmp_size
         cdef int self_is, v_is
 
@@ -2331,9 +2346,9 @@ cdef class _ndarray_base:
                              bint update_c_contiguity,
                              bint update_f_contiguity, obj):
         cdef _ndarray_base v
-        # Use `_no_init=True` to skip recomputation of contiguity. Now
-        # calling `__array_finalize__` is responsibility of this method.`
-        v = ndarray.__new__(subtype, _obj=obj, _no_init=True)
+        # Allocate without initialization to skip recomputing contiguity.
+        # Finalize subclasses after setting their metadata.
+        v = _ndarray_base.__new__(subtype)
         v.data = self.data
         v.base = self.base if self.base is not None else self
         v.dtype = self.dtype
@@ -3146,10 +3161,12 @@ cdef tuple _compute_concat_info_impl(obj):
     if isinstance(obj, (numpy.ndarray, ndarray)):
         return obj.shape, type(obj), obj.dtype
 
-    if hasattr(obj, '__cupy_get_ndarray__'):
+    if not _is_plain_value(obj) and hasattr(obj, '__cupy_get_ndarray__'):
         return obj.shape, ndarray, obj.dtype
 
-    if (cai := getattr(obj, '__cuda_array_interface__', None)) is not None:
+    if (not _is_plain_value(obj)
+            and (cai := getattr(obj, '__cuda_array_interface__', None))
+            is not None):
         # Assume __cuda_array_interface__ is cheap enough to call twice
         return cai['shape'], ndarray, get_cai_dtype(cai)
 
@@ -3360,9 +3377,8 @@ cpdef _ndarray_base _convert_object_with_cuda_array_interface(a):
 
 cdef _ndarray_base _ndarray_init(
         subtype, const shape_t& shape, dtype, obj, bint c_order=True):
-    # Use `_no_init=True` for fast init. Now calling `__array_finalize__` is
-    # responsibility of this function.
-    cdef _ndarray_base ret = ndarray.__new__(subtype, _obj=obj, _no_init=True)
+    # Allocate without initialization; finalize subclasses below.
+    cdef _ndarray_base ret = _ndarray_base.__new__(subtype)
     ret._init_fast(shape, dtype, c_order)
     if subtype is not ndarray:
         ret.__array_finalize__(obj)

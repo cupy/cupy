@@ -342,6 +342,25 @@ class TestFusionComposition:
         return h(x, y)
 
 
+class TestFusionPreamble:
+
+    def test_preamble_without_trailing_newline(self):
+        # Each preamble must start on its own line, or one #define is lost.
+        a = cupy._core.create_ufunc(
+            'cupy_test_preamble_a', ('d->d',), 'out0 = in0 + TEST_A',
+            preamble='#define TEST_A 1.0')
+        b = cupy._core.create_ufunc(
+            'cupy_test_preamble_b', ('d->d',), 'out0 = in0 * TEST_B',
+            preamble='#define TEST_B 2.0')
+
+        @cupy.fuse()
+        def f(x):
+            return a(x) + b(x)
+
+        x = cupy.arange(4, dtype=cupy.float64)
+        testing.assert_array_equal(f(x), a(x) + b(x))
+
+
 class TestFusionCompile:
 
     @testing.for_all_dtypes(no_bool=True)

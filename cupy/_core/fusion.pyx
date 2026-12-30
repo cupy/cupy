@@ -623,7 +623,7 @@ class _FusionHistory(object):
             'Fusion for elementwise-kernel is not implemented yet')
 
     def _emit_submodules_code(self, type_decls):
-        res = ''.join(self.preamble_set)
+        res = '\n'.join(self.preamble_set)
         res += '\n'.join(
             [_.code(type_decls) for _ in self.submodules.values()])
         return res

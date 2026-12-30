@@ -6,7 +6,7 @@ from cpython cimport sequence
 from libc.stdint cimport intptr_t
 
 from cupy_backends.cuda.api cimport runtime
-from cupy._core.core cimport _internal_ascontiguousarray
+from cupy._core.core cimport _internal_ascontiguousarray, _ndarray_init
 from cupy._core.internal cimport _contig_axes, is_in, safe_int_len
 from cupy.cuda cimport common
 from cupy.cuda cimport device
@@ -176,7 +176,7 @@ def device_reduce(_ndarray_base x, op, tuple reduce_axis, tuple out_axis,
     x = _internal_ascontiguousarray(x)
 
     if op in (CUPY_CUB_SUM, CUPY_CUB_PROD, CUPY_CUB_MIN, CUPY_CUB_MAX):
-        y = _core.ndarray((), x.dtype)
+        y = _ndarray_init(_core.ndarray, (), x.dtype, None)
     else:  # argmin and argmax
         # cub::KeyValuePair has 1 int + 1 arbitrary type
         # Note that:
@@ -187,7 +187,7 @@ def device_reduce(_ndarray_base x, op, tuple reduce_axis, tuple out_axis,
             kv_bytes = x.dtype.alignment * 2 + x.dtype.itemsize
         else:
             kv_bytes = max(4, x.dtype.alignment) + x.dtype.itemsize
-        y = _core.ndarray((kv_bytes,), numpy.int8)
+        y = _ndarray_init(_core.ndarray, (kv_bytes,), numpy.int8, None)
     x_ptr = <void *>x.data.ptr
     y_ptr = <void *>y.data.ptr
     dtype_id = _get_dtype_id(x.dtype)
