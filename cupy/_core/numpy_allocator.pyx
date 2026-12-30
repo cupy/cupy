@@ -90,7 +90,8 @@ cdef public void* _realloc(void *ptr, size_t size) noexcept nogil:
                 if buf != NULL:
                     aligned_free(buf)
                     buf = NULL
-                stdlib.free(tmp)
+                if tmp != ptr:
+                    stdlib.free(tmp)
 
         return buf
 
