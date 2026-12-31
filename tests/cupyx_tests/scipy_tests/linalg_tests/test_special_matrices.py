@@ -5,6 +5,7 @@ import warnings
 
 import pytest
 
+import cupy
 from cupy import testing
 import cupyx.scipy.linalg  # NOQA
 
@@ -109,6 +110,14 @@ class TestSpecialMatrices_1_3_0(TestSpecialMatricesBase):
 
         # Otherwise just pass the arg back
         return arg
+
+
+@pytest.mark.parametrize('dtype', ['complex64', 'complex128'])
+def test_fiedler_complex(dtype):
+    a = cupy.array([0, 3 + 4j], dtype=dtype)
+    result = cupyx.scipy.linalg.fiedler(a)
+    assert result.dtype == a.real.dtype
+    testing.assert_array_equal(result, [[0, 5], [5, 0]])
 
 
 class TestFiedlerDegenerate:
