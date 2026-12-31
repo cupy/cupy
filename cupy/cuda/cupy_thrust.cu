@@ -8,6 +8,7 @@
 #include <thrust/sort.h>
 #include <thrust/transform.h>
 #include <thrust/tuple.h>
+#include <thrust/unique.h>
 #include <thrust/execution_policy.h>
 #include <new>
 #include <memory>
@@ -665,6 +666,22 @@ struct _argsort {
 };
 
 
+struct _unique {
+    template <typename T>
+    void operator()(void* data, size_t size, intptr_t stream, void* memory,
+                    size_t& count) {
+        if constexpr (std::is_integral_v<T>) {
+            cupy_allocator alloc(memory);
+            auto policy = cuda::par_nosync(alloc).on((cudaStream_t)stream);
+            auto first = thrust::device_pointer_cast(static_cast<T*>(data));
+            count = thrust::unique(policy, first, first + size) - first;
+        } else {
+            throw std::invalid_argument("Expected an integer dtype");
+        }
+    }
+};
+
+
 //
 // APIs exposed to CuPy
 //
@@ -679,6 +696,14 @@ void thrust_sort(int dtype_id, void *data_start, size_t *keys_start,
         return thrust_dtype_dispatcher(dtype_id, _sort<true>{}, data_start, keys_start, shape, stream, memory);
     }
     return thrust_dtype_dispatcher(dtype_id, _sort<false>{}, data_start, keys_start, shape, stream, memory);
+}
+
+
+/* -------- unique -------- */
+size_t thrust_unique(int dtype_id, void* data, size_t size, intptr_t stream, void* memory) {
+    size_t count;
+    dtype_dispatcher(dtype_id, _unique{}, data, size, stream, memory, count);
+    return count;
 }
 
 

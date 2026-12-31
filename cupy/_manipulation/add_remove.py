@@ -388,6 +388,13 @@ def _unique_1d(ar, return_index=False, return_inverse=False,
         aux = ar[perm]
     else:
         ar.sort()
+        if (not return_counts and ar.dtype.kind in 'iu'
+                and cupy.cuda.thrust.available):
+            if ar.size < 2:
+                return ar
+            count = cupy.cuda.thrust.unique(ar.dtype, ar.data.ptr, ar.size)
+            # Avoid retaining the entire flattened buffer for a short result.
+            return ar if count == ar.size else ar[:count].copy()
         aux = ar
     mask = cupy.empty(aux.shape, dtype=cupy.bool_)
     mask[:1] = True
