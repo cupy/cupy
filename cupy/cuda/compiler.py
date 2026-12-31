@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import math
 import os
 import platform
@@ -1008,6 +1009,42 @@ def _convert_to_hip_source(source, is_hiprtc):
     return source
 
 
+@functools.cache
+def _get_hiprtc_include_dirs():
+    """Return the include directories to pass to hiprtc.
+
+    These are the ones used by hipcc, except that clang's ``cuda_wrappers``
+    directory is left out if hiprtc already finds these headers by itself.
+
+    As of ROCm 10.2 hiprtc adds this directory itself, from the ROCm
+    installation it was loaded from, which may not be the one hipcc belongs to
+    (e.g. ``_rocm_sdk_core`` and ``_rocm_sdk_devel`` of the ROCm wheels). The
+    wrappers include the libstdc++ header of the same name through
+    ``#include_next``. With two copies on the search path, this finds the other
+    copy, which is skipped by its include guard, so that the libstdc++ header
+    is never included. Older versions need the directory to be passed.
+    """
+    include_dirs = _environment._get_hipcc_include_dirs()
+    without_wrappers = tuple(
+        include_dir for include_dir in include_dirs
+        if os.path.basename(os.path.normpath(include_dir)) != 'cuda_wrappers')
+    if without_wrappers == include_dirs:
+        return include_dirs
+
+    # The macro is the include guard of cuda_wrappers/bits/c++config.h.
+    prog = _NVRTCProgram('''
+#include <bits/c++config.h>
+#ifndef __CLANG_CUDA_WRAPPERS_BITS_CPP_CONFIG
+#error "hiprtc does not provide cuda_wrappers"
+#endif
+''')
+    try:
+        prog.compile(tuple(f"-I{d}" for d in without_wrappers))
+    except CompileException:
+        return include_dirs
+    return without_wrappers
+
+
 # TODO(leofang): evaluate if this can be merged with _compile_with_cache_cuda()
 def _compile_with_cache_hip(source, options, arch,
                             backend='hiprtc', name_expressions=None,
@@ -1035,10 +1072,11 @@ def _compile_with_cache_hip(source, options, arch,
 
     # hiprtc doesn't always include the correct include dirs, so we always
     # query hipcc to get them
-    options += tuple(
-        f"-I{include_dir}"
-        for include_dir in _environment._get_hipcc_include_dirs()
-    )
+    if backend == 'hiprtc':
+        include_dirs = _get_hiprtc_include_dirs()
+    else:
+        include_dirs = _environment._get_hipcc_include_dirs()
+    options += tuple(f"-I{include_dir}" for include_dir in include_dirs)
 
     # As of ROCm 3.5.0 hiprtc/hipcc can automatically pick up the
     # right arch without setting HCC_AMDGPU_TARGET, so we don't need
