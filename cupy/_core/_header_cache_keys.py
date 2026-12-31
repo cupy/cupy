@@ -134,8 +134,9 @@ def build_header_cache_keys(hip=None):
     include_dir = Path(__file__).parent / 'include'
     files = {}
     headers = {}
-    for filename in sorted(glob.glob(str(include_dir / '**'), recursive=True)):
-        path = Path(filename)
+    for filename in sorted(glob.glob('**', root_dir=include_dir,
+                                     recursive=True)):
+        path = include_dir / filename
         if (not path.is_file() or path.suffix in {'.md', '.rst'}
                 or path.name.startswith(('LICENSE', 'README', '.'))):
             continue
