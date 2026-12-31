@@ -4,6 +4,7 @@ import numpy
 import pytest
 import cupy
 from cupy import testing
+from cupy.exceptions import AxisError
 
 
 class TestPacking:
@@ -43,6 +44,26 @@ class TestPacking:
         # Note packbits of numpy <= 1.11 has a bug against empty arrays.
         # See https://github.com/numpy/numpy/issues/8324
         self.check_packbits([])
+
+    @pytest.mark.parametrize('axis', [0, 1, -1])
+    @pytest.mark.parametrize('bitorder', ['big', 'little'])
+    @testing.numpy_cupy_array_equal()
+    def test_packbits_axis(self, axis, bitorder, xp):
+        a = xp.arange(7 * 8 * 9).reshape(7, 8, 9) % 3
+        return xp.packbits(a[::-1, :, ::-1], axis=axis, bitorder=bitorder)
+
+    @pytest.mark.parametrize(
+        'shape, axis', [((), 0), ((2, 0), 1), ((0, 9), 1)])
+    @testing.numpy_cupy_array_equal()
+    def test_packbits_axis_edge_cases(self, shape, axis, xp):
+        return xp.packbits(xp.ones(shape, dtype=bool), axis=axis)
+
+    def test_packbits_invalid_axis(self):
+        a = cupy.array([1, 0])
+        with pytest.raises(AxisError):
+            cupy.packbits(a, axis=1)
+        with pytest.raises(TypeError):
+            cupy.packbits(a, axis=0.5)
 
     def test_pack_invalid_order(self):
         a = cupy.array([10, 20, 30])

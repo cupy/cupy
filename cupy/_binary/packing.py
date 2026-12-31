@@ -1,60 +1,41 @@
 from __future__ import annotations
 
+import operator
+
 import cupy
 from cupy import _core
 
 
-_packbits_kernel = {
-    'big': _core.ElementwiseKernel(
-        'raw T a, int64 a_size_', 'uint8 packed',
-        '''
-        using index_t = decltype(a)::index_t;
-        index_t a_size = static_cast<index_t>(a_size_);
-
-        for (int j = 0; j < 8; ++j) {
-            index_t k = static_cast<index_t>(i) * 8 + j;
-            int bit = k < a_size && a[k] != 0;
-            packed |= bit << (7 - j);
+_packbits_kernel = _core.ElementwiseKernel(
+    'raw T a, int64 width, int64 row_bytes, bool little', 'uint8 packed',
+    """
+    // Each row is padded independently at the end of the selected axis.
+    const long long row = i < row_bytes ? 0 : i / row_bytes;
+    const long long col = (i - row * row_bytes) * 8;
+    unsigned char value = 0;
+    for (int j = 0; j < 8; ++j) {
+        if (col + j < width && a[row * width + col + j] != 0) {
+            value |= 1 << (little ? j : 7 - j);
         }
-        ''',
-        'cupy_packbits_big'
-    ),
-    'little': _core.ElementwiseKernel(
-        'raw T a, int64 a_size_', 'uint8 packed',
-        '''
-        using index_t = decltype(a)::index_t;
-        index_t a_size = static_cast<index_t>(a_size_);
-
-        for (int j = 0; j < 8; ++j) {
-            index_t k = static_cast<index_t>(i) * 8 + j;
-            int bit = k < a_size && a[k] != 0;
-            packed |= bit << j;
-        }
-        ''',
-        'cupy_packbits_little'
-    )
-}
+    }
+    packed = value;
+    """,
+    'cupy_packbits'
+)
 
 
 def packbits(a, axis=None, bitorder='big'):
     """Packs the elements of a binary-valued array into bits in a uint8 array.
 
-    This function currently does not support ``axis`` option.
-
     Args:
         a (cupy.ndarray): Input array.
-        axis (int, optional): Not supported yet.
+        axis (int, optional): Axis along which to pack the bits. By default
+            the input is flattened.
         bitorder (str, optional): bit order to use when packing the array,
             allowed values are `'little'` and `'big'`. Defaults to `'big'`.
 
     Returns:
         cupy.ndarray: The packed array.
-
-    .. note::
-        When the input array is empty, this function returns a copy of it,
-        i.e., the type of the output array is not necessarily always uint8.
-        This exactly follows the NumPy's behaviour (as of version 1.11),
-        alghough this is inconsistent to the documentation.
 
     .. seealso:: :func:`numpy.packbits`
     """
@@ -62,16 +43,26 @@ def packbits(a, axis=None, bitorder='big'):
         raise TypeError(
             'Expected an input array of integer or boolean data type')
 
-    if axis is not None:
-        raise NotImplementedError('axis option is not supported yet')
-
     if bitorder not in ('big', 'little'):
         raise ValueError("bitorder must be either 'big' or 'little'")
 
-    a = a.ravel()
-    packed_size = (a.size + 7) // 8
-    packed = cupy.zeros((packed_size,), dtype=cupy.uint8)
-    return _packbits_kernel[bitorder](a, a.size, packed)
+    if axis is None:
+        a = a.ravel()
+    else:
+        if isinstance(axis, bool):
+            raise TypeError('an integer is required for the axis')
+        a = cupy.atleast_1d(a)
+        axis = _core.internal._normalize_axis_index(
+            operator.index(axis), a.ndim)
+        a = cupy.moveaxis(a, axis, -1)
+
+    width = a.shape[-1]
+    row_bytes = (width + 7) // 8
+    packed = cupy.empty(a.shape[:-1] + (row_bytes,), dtype=cupy.uint8)
+    _packbits_kernel(a, width, row_bytes, bitorder == 'little', packed)
+    if axis is None:
+        return packed
+    return cupy.moveaxis(packed, -1, axis)
 
 
 _unpackbits_kernel = {
