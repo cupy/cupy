@@ -138,10 +138,11 @@ def intersect1d(arr1, arr2, assume_unique=False, return_indices=False):
     arr1, arr2 : cupy.ndarray
         Input arrays. Arrays will be flattened if they are not in 1D.
     assume_unique : bool
-        By default, False. If set True, the input arrays will be
-        assumed to be unique, which speeds up the calculation. If set True,
-        but the arrays are not unique, incorrect results and out-of-bounds
-        indices could result.
+        By default, False. If True, both input arrays are assumed to contain
+        unique values sorted in ascending order, which speeds up the
+        calculation. If these assumptions are violated, incorrect results
+        may occur, and non-unique inputs may lead to out-of-bounds indices.
+        Use False if the inputs are not known to be unique and sorted.
     return_indices : bool
        By default, False. If True, the indices which correspond to the
        intersection of the two arrays are returned.
