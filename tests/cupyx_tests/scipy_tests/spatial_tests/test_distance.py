@@ -233,3 +233,20 @@ class TestDistanceFunction(unittest.TestCase):
         a = self._make_matrix(xp, self.dtype, self.order)
         out = scp.spatial.distance.sqeuclidean(a, a)
         return out
+
+
+@testing.with_requires("scipy")
+@testing.parameterize(*testing.product({
+    'dtype': ['float32', 'float64'],
+    'metric': ['cosine', 'euclidean'],
+}))
+@pytest.mark.skipif(cupy.cuda.runtime.is_hip, reason="tests for CUDA only")
+@pytest.mark.skipif(not scipy_available or not cuvs_available,
+                    reason='requires scipy and cuvs')
+class TestDistanceFunctionVector(unittest.TestCase):
+
+    @testing.numpy_cupy_allclose(rtol=1e-6, scipy_name='scp', type_check=False)
+    def test_vector(self, xp, scp):
+        a = xp.array([3., 4.], dtype=self.dtype)
+        b = xp.array([6., 0.], dtype=self.dtype)
+        return xp.asarray(getattr(scp.spatial.distance, self.metric)(a, b))

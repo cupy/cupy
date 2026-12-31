@@ -300,6 +300,11 @@ def cosine(u, v):
     """
     check_soft_dependencies()
 
+    if u.ndim == 1:
+        u = u.reshape(1, -1)
+    if v.ndim == 1:
+        v = v.reshape(1, -1)
+
     u_order = "F" if u.flags.fnc else "C"
     v_order = "F" if v.flags.fnc else "C"
 
@@ -365,6 +370,11 @@ def euclidean(u, v):
         euclidean (double): The Euclidean distance between vectors `u` and `v`.
     """
     check_soft_dependencies()
+
+    if u.ndim == 1:
+        u = u.reshape(1, -1)
+    if v.ndim == 1:
+        v = v.reshape(1, -1)
 
     u_order = "F" if u.flags.fnc else "C"
     v_order = "F" if v.flags.fnc else "C"
