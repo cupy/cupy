@@ -2,6 +2,8 @@ from __future__ import annotations
 
 
 import cupy
+from cupy._core import internal
+from cupy_backends.cuda.libs import cusparse
 from cupy.linalg import solve
 from cupyx.scipy.interpolate._interpolate import PPoly
 from cupyx.scipy.interpolate._bspline2 import make_interp_spline
@@ -512,6 +514,47 @@ def _from_spline(spl):
     return pp
 
 
+def _not_a_knot_derivatives(x, dx, y):
+    """Solve for all first derivatives on a shared grid with cuSPARSE."""
+    n = len(x)
+    dxr = dx.reshape((-1,) + (1,) * (y.ndim - 1))
+    slope = cupy.diff(y, axis=0) / dxr
+
+    # Continuity of the second derivative gives the interior equations.
+    lower, diag, upper = cupy.zeros((3, n), dtype=y.dtype)
+    lower[1:-1] = dx[1:]
+    diag[1:-1] = 2 * (dx[:-1] + dx[1:])
+    upper[1:-1] = dx[:-1]
+    rhs = cupy.empty(y.shape, dtype=y.dtype, order='F')
+    rhs[1:-1] = 3 * (dxr[1:] * slope[:-1] + dxr[:-1] * slope[1:])
+
+    # Not-a-knot end equations as in scipy.interpolate.CubicSpline.
+    left = x[2] - x[0]
+    diag[0] = dx[1]
+    upper[0] = left
+    rhs[0] = ((dx[0] + 2 * left) * dx[1] * slope[0]
+              + dx[0]**2 * slope[1]) / left
+    right = x[-1] - x[-3]
+    lower[-1] = right
+    diag[-1] = dx[-2]
+    rhs[-1] = ((dx[-1] + 2 * right) * dx[-2] * slope[-1]
+               + dx[-1]**2 * slope[-2]) / right
+
+    # gtsv2 overwrites the column-major right-hand sides in place.
+    handle = cupy.cuda.device.get_cusparse_handle()
+    args = (handle, n, y.size // n, lower.data.ptr, diag.data.ptr,
+            upper.data.ptr, rhs.data.ptr, n)
+    if cupy.iscomplexobj(y):
+        size = cusparse.zgtsv2_bufferSizeExt(*args)
+        buffer = cupy.cuda.memory.alloc(size)
+        cusparse.zgtsv2(*args, buffer.ptr)
+    else:
+        size = cusparse.dgtsv2_bufferSizeExt(*args)
+        buffer = cupy.cuda.memory.alloc(size)
+        cusparse.dgtsv2(*args, buffer.ptr)
+    return rhs
+
+
 class CubicSpline(CubicHermiteSpline):
     """Cubic spline data interpolator.
 
@@ -665,6 +708,13 @@ class CubicSpline(CubicHermiteSpline):
                 s = cupy.broadcast_to(t, (n,) + y.shape[1:])
 
             # finally, construct the object
+            super().__init__(x, y, s, axis=0, extrapolate=extrapolate)
+            self.axis = axis
+        elif (bc_type == 'not-a-knot' and y.size > len(x)
+              and not cupy.cuda.runtime.is_hip):
+            axis = internal._normalize_axis_index(axis, y.ndim)
+            x, dx, y, axis, _ = prepare_input(x, y, axis)
+            s = _not_a_knot_derivatives(x, dx, y)
             super().__init__(x, y, s, axis=0, extrapolate=extrapolate)
             self.axis = axis
         else:
