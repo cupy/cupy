@@ -323,9 +323,6 @@ def _csr_sample_values(n_row, n_col,
         Bx : data array for output sparse matrix
     """
 
-    Bi[Bi < 0] += n_row
-    Bj[Bj < 0] += n_col
-
     return _csr_sample_values_kern(n_row, n_col,
                                    Ap, Aj, Ax,
                                    Bi, Bj,
@@ -337,8 +334,10 @@ _csr_sample_values_kern = _core.ElementwiseKernel(
     '''I n_row, I n_col, raw I Ap, raw I Aj, raw T Ax,
     raw I Bi, raw I Bj, I not_found_val''',
     'raw T Bx', '''
-    const I j = Bi[i]; // sample row
-    const I k = Bj[i]; // sample column
+    const I row = Bi[i];
+    const I col = Bj[i];
+    const I j = row < 0 ? row + n_row : row;
+    const I k = col < 0 ? col + n_col : col;
     const I row_start = Ap[j];
     const I row_end   = Ap[j+1];
     T x = 0;
