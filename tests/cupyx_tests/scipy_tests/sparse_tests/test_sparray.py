@@ -1319,6 +1319,17 @@ class TestCrossFormatMultiply:
         return result.toarray()
 
 
+@pytest.mark.parametrize('dtype, expected', [
+    (cupy.float64, [2**23 + 0.5, 1.5]),
+    (cupy.int64, [2**23, 1]),
+])
+def test_mean_dtype_with_out(dtype, expected):
+    a = sparse.csr_array(cupy.array([[2**24, 1], [1, 2]], dtype=cupy.float32))
+    out = cupy.empty(2, dtype=cupy.float64)
+    assert a.mean(axis=1, dtype=dtype, out=out) is out
+    testing.assert_array_equal(out, expected)
+
+
 # Reduction 1D shaping
 
 @pytest.mark.parametrize('dtype', [numpy.float32, numpy.float64])
