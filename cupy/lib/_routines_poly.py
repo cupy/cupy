@@ -269,6 +269,7 @@ def polyfit(x, y, deg, rcond=None, full=False, w=None, cov=False):
         lhs *= w[:, None]
         if rhs.ndim == 2:
             w = w[:, None]
+        rhs = rhs.copy()  # may share memory with the caller's y
         rhs *= w
 
     if rcond is None:
