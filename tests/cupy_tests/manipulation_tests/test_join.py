@@ -108,6 +108,20 @@ class TestJoin:
         b = testing.shaped_reverse_arange((2, 3, 4), xp, 'i')
         return xp.concatenate((a, b) * 10, axis=-1)
 
+    @testing.for_all_dtypes(name='dtype')
+    @testing.numpy_cupy_array_equal()
+    def test_concatenate_different_lengths(self, xp, dtype):
+        a = testing.shaped_arange((5, 3), xp, dtype)
+        b = testing.shaped_reverse_arange((7, 3), xp, dtype)
+        return xp.concatenate([a[1:], b, a[:1]] * 4, axis=0)
+
+    @testing.numpy_cupy_array_equal()
+    def test_concatenate_different_lengths_out(self, xp):
+        arrays = [xp.arange(i, dtype=xp.int32) for i in range(1, 11)]
+        out = xp.full(110, -1, dtype=xp.int32)
+        xp.concatenate(arrays, out=out[::2])
+        return out
+
     @testing.multi_gpu(2)
     def test_concatenate_large_different_devices(self):
         arrs = []

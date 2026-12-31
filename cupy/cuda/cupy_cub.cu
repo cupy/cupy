@@ -8,6 +8,7 @@
 #include <cub/device/device_segmented_reduce.cuh>
 #include <cub/device/device_scan.cuh>
 #include <cub/device/device_histogram.cuh>
+#include <cub/device/device_memcpy.cuh>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
 #include <cuda/functional>
@@ -1099,6 +1100,20 @@ struct _cub_histogram_even {
 //
 // APIs exposed to CuPy
 //
+
+/* -------- batched memcpy -------- */
+
+int cub_device_memcpy_batched(void* workspace, size_t& workspace_size,
+                              void* buffers, int n, cudaStream_t stream) {
+#ifndef CUPY_USE_HIP
+    auto ptrs = static_cast<unsigned char**>(buffers);
+    auto sizes = reinterpret_cast<size_t*>(ptrs + 2 * n);
+    return cub::DeviceMemcpy::Batched(workspace, workspace_size, ptrs, ptrs + n,
+                                      sizes, n, stream);
+#else
+    return hipErrorNotSupported;
+#endif
+}
 
 /* -------- device reduce -------- */
 
