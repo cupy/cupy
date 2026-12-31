@@ -752,6 +752,7 @@ class TestLinalgMatrixTranspose:
         a = testing.shaped_arange((10,), xp, dtype)
         return xp.linalg.matrix_transpose(a)
 
+
 class TestLinalgDiagonal:
 
     @testing.for_all_dtypes()

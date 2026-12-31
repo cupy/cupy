@@ -126,6 +126,8 @@ def diagonal(a, offset=0, axis1=0, axis2=1):
     """
     # TODO(okuta): check type
     return a.diagonal(offset, axis1, axis2)
+
+
 def linalg_diagonal(x, /, *, offset=0):
     """Returns the specified diagonals of a matrix (or a stack of matrices).
 
