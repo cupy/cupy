@@ -919,6 +919,13 @@ cpdef int streamGetPriority(intptr_t stream) except? 0:
     return priority
 
 
+cpdef unsigned long long streamGetId(intptr_t stream) except? 0:
+    cdef unsigned long long stream_id
+    status = cudaStreamGetId(<driver.Stream>stream, &stream_id)
+    check_status(status)
+    return stream_id
+
+
 cpdef streamDestroy(intptr_t stream):
     with nogil:
         status = cudaStreamDestroy(<driver.Stream>stream)

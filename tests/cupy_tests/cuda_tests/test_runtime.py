@@ -18,6 +18,13 @@ class TestExceptionPicklable:
         assert str(e1) == str(e2)
 
 
+def test_stream_get_id():
+    stream = cupy.cuda.Stream()
+    stream_id = runtime.streamGetId(stream.ptr)
+    assert isinstance(stream_id, int)
+    assert runtime.streamGetId(stream.ptr) == stream_id
+
+
 class TestMemPool:
 
     @pytest.mark.skipif(runtime.is_hip,

@@ -4,6 +4,11 @@
 #include <hip/hip_runtime_api.h>
 #include "cupy_hip_common.h"
 
+#if HIP_VERSION < 70100000
+#include <atomic>
+#include <cstdint>
+#endif
+
 extern "C" {
 
 bool hip_environment = true;
@@ -373,6 +378,31 @@ cudaError_t cudaStreamGetFlags(cudaStream_t stream, unsigned int *flags) {
 
 cudaError_t cudaStreamGetPriority(cudaStream_t stream, int *priority) {
     return hipStreamGetPriority(stream, priority);
+}
+
+cudaError_t cudaStreamGetId(cudaStream_t stream,
+                          unsigned long long *streamId) {
+#if HIP_VERSION >= 70100000
+    return hipStreamGetId(stream, streamId);
+#else
+    // Older HIP has no stream IDs. Preserve handle-based identification for
+    // explicit streams; handle reuse cannot be distinguished on this path.
+    // PTDS IDs occupy the upper half of the ID space and are never recycled
+    // when a thread exits, unlike Python object addresses or OS thread IDs.
+    if (stream == hipStreamPerThread) {
+        static std::atomic<unsigned long long> next_id(1ULL << 63);
+        thread_local const unsigned long long id = next_id.fetch_add(
+            1, std::memory_order_relaxed);
+        *streamId = id;
+#ifdef hipStreamLegacy
+    } else if (stream == hipStreamLegacy) {
+        *streamId = 0;
+#endif
+    } else {
+        *streamId = reinterpret_cast<uintptr_t>(stream);
+    }
+    return hipSuccess;
+#endif
 }
 
 cudaError_t cudaStreamDestroy(cudaStream_t stream) {
