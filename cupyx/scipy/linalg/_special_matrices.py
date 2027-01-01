@@ -31,7 +31,7 @@ def toeplitz(c, r=None):
 
     .. seealso:: :func:`cupyx.scipy.linalg.circulant`
     .. seealso:: :func:`cupyx.scipy.linalg.hankel`
-    .. seealso:: :func:`cupyx.scipy.linalg.solve_toeplitz`
+    .. seealso:: :func:`scipy.linalg.solve_toeplitz`
     .. seealso:: :func:`cupyx.scipy.linalg.fiedler`
     .. seealso:: :func:`scipy.linalg.toeplitz`
     """
@@ -52,7 +52,7 @@ def circulant(c):
 
     .. seealso:: :func:`cupyx.scipy.linalg.toeplitz`
     .. seealso:: :func:`cupyx.scipy.linalg.hankel`
-    .. seealso:: :func:`cupyx.scipy.linalg.solve_circulant`
+    .. seealso:: :func:`scipy.linalg.solve_circulant`
     .. seealso:: :func:`cupyx.scipy.linalg.fiedler`
     .. seealso:: :func:`scipy.linalg.circulant`
     """
@@ -100,7 +100,7 @@ def _create_toeplitz_matrix(c, r, hankel=False):
 
 @_uarray.implements('hadamard')
 def hadamard(n, dtype=int):
-    """Construct an Hadamard matrix.
+    """Construct a Hadamard matrix.
 
     Constructs an n-by-n Hadamard matrix, using Sylvester's construction. ``n``
     must be a power of 2.
@@ -116,7 +116,7 @@ def hadamard(n, dtype=int):
     """
     lg2 = 0 if n < 1 else (int(n).bit_length() - 1)
     if 2 ** lg2 != n:
-        raise ValueError('n must be an positive a power of 2 integer')
+        raise ValueError('n must be a positive integer that is a power of 2')
     H = cupy.empty((n, n), dtype)
     return _hadamard_kernel(H, H)
 
@@ -167,6 +167,7 @@ def kron(a, b):
     """Kronecker product.
 
     The result is the block matrix::
+
         a[0,0]*b    a[0,1]*b  ... a[0,-1]*b
         a[1,0]*b    a[1,1]*b  ... a[1,-1]*b
         ...
@@ -179,7 +180,7 @@ def kron(a, b):
     Returns:
         cupy.ndarray: Kronecker product of ``a`` and ``b``.
 
-    .. seealso:: :func:`scipy.linalg.kron`
+    .. seealso:: :func:`cupy.kron`
     """
     warnings.warn(
         '`cupyx.scipy.linalg.kron` has been deprecated in CuPy v14 and will '
@@ -209,7 +210,7 @@ def block_diag(*arrs):
 
     Returns:
         (cupy.ndarray): Array with ``A``, ``B``, ``C``, ... on the diagonal.
-        Output has the same dtype as ``A``.
+        The output dtype is determined by ``cupy.result_type(*arrs)``.
 
     .. seealso:: :func:`scipy.linalg.block_diag`
     """
@@ -262,8 +263,8 @@ def companion(a):
         raise ValueError('`a` must be one-dimensional.')
     if n < 2:
         raise ValueError('The length of `a` must be at least 2.')
-    # Following check requires device-to-host synchronization so will we not
-    # raise an error this situation
+    # Following check requires device-to-host synchronization so we will not
+    # raise an error in this situation
     # if a[0] == 0:
     #     raise ValueError('The first coefficient in `a` must not be zero.')
     first_row = -a[1:] / a[0]
@@ -275,7 +276,7 @@ def companion(a):
 
 @_uarray.implements('helmert')
 def helmert(n, full=False):
-    """Create an Helmert matrix of order ``n``.
+    """Create a Helmert matrix of order ``n``.
 
     This has applications in statistics, compositional or simplicial analysis,
     and in Aitchison geometry.
@@ -335,7 +336,7 @@ def dft(n, scale=None):
     exp(-2*pi*i/n), where i = sqrt(-1).
 
     Args:
-        n (int): Size the matrix to create.
+        n (int): Size of the matrix to create.
         scale (str, optional): Must be None, 'sqrtn', or 'n'.
             If ``scale`` is 'sqrtn', the matrix is divided by ``sqrt(n)``.
             If ``scale`` is 'n', the matrix is divided by ``n``.
@@ -369,7 +370,7 @@ def dft(n, scale=None):
 def fiedler(a):
     """Returns a symmetric Fiedler matrix
 
-    Given an sequence of numbers ``a``, Fiedler matrices have the structure
+    Given a sequence of numbers ``a``, Fiedler matrices have the structure
     ``F[i, j] = np.abs(a[i] - a[j])``, and hence zero diagonals and nonnegative
     entries. A Fiedler matrix has a dominant positive eigenvalue and other
     eigenvalues are negative. Although not valid generally, for certain inputs,
@@ -400,7 +401,7 @@ def fiedler_companion(a):
     """Returns a Fiedler companion matrix
 
     Given a polynomial coefficient array ``a``, this function forms a
-    pentadiagonal matrix with a special structure whose eigenvalues coincides
+    pentadiagonal matrix with a special structure whose eigenvalues coincide
     with the roots of ``a``.
 
     Args:
@@ -429,8 +430,8 @@ def fiedler_companion(a):
         return cupy.zeros((0, 0), a.dtype)
     if a.size == 2:
         return (-a[1]/a[0])[None, None]
-    # Following check requires device-to-host synchronization so will we not
-    # raise an error this situation
+    # Following check requires device-to-host synchronization so we will not
+    # raise an error in this situation
     # if a[0] == 0.:
     #     raise ValueError('Leading coefficient is zero.')
     a = a/a[0]
@@ -454,7 +455,7 @@ def convolution_matrix(a, n, mode='full'):
     Constructs the Toeplitz matrix representing one-dimensional convolution.
 
     Args:
-        a (cupy.ndarray): The 1-D array to convolve.
+        a (cupy.ndarray): The 1-D array of length ``m`` to convolve.
         n (int): The number of columns in the resulting matrix. It gives the
             length of the input to be convolved with ``a``. This is analogous
             to the length of ``v`` in ``numpy.convolve(a, v)``.

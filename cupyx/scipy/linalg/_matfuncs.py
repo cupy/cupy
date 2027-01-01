@@ -9,26 +9,25 @@ from cupy.linalg import _util
 
 def khatri_rao(a, b):
     r"""
-    Khatri-rao product
+    Khatri-Rao product
 
     A column-wise Kronecker product of two matrices
 
     Parameters
     ----------
-    a : (n, k) array_like
+    a : (n, k) ndarray
         Input array
-    b : (m, k) array_like
+    b : (m, k) ndarray
         Input array
 
     Returns
     -------
     c:  (n*m, k) ndarray
-        Khatri-rao product of `a` and `b`.
+        Khatri-Rao product of `a` and `b`.
 
     See Also
     --------
-    .. seealso:: :func:`scipy.linalg.khatri_rao`
-
+    scipy.linalg.khatri_rao
     """
 
     _util._assert_2d(a)
@@ -98,7 +97,8 @@ def expm(a):
 
     Parameters
     ----------
-    a : ndarray, 2D
+    a : (n, n) ndarray
+        Square input matrix.
 
     Returns
     -------

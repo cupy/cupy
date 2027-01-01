@@ -16,9 +16,9 @@ from cupyx.scipy.linalg import _uarray
 def lu_factor(a, overwrite_a=False, check_finite=True):
     """LU decomposition.
 
-    Decompose a given two-dimensional square matrix into ``P * L * U``,
-    where ``P`` is a permutation matrix,  ``L`` lower-triangular with
-    unit diagonal elements, and ``U`` upper-triangular matrix.
+    Decompose a two-dimensional matrix into ``P @ L @ U``, where ``P`` is
+    a permutation matrix, ``L`` is a lower triangular or trapezoidal matrix
+    with unit diagonal, and ``U`` is an upper triangular or trapezoidal matrix.
 
     Args:
         a (cupy.ndarray): The input matrix with dimension ``(M, N)``
@@ -49,7 +49,7 @@ def lu(a, permute_l=False, overwrite_a=False, check_finite=True):
 
     Decomposes a given two-dimensional matrix into ``P @ L @ U``, where ``P``
     is a permutation matrix, ``L`` is a lower triangular or trapezoidal matrix
-    with unit diagonal, and ``U`` is a upper triangular or trapezoidal matrix.
+    with unit diagonal, and ``U`` is an upper triangular or trapezoidal matrix.
 
     Args:
         a (cupy.ndarray): The input matrix with dimension ``(M, N)``.

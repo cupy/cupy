@@ -23,9 +23,9 @@ def solve_triangular(a, b, trans=0, lower=False, unit_diagonal=False,
             Default is to use upper triangle.
         trans (0, 1, 2, 'N', 'T' or 'C'): Type of system to solve:
 
-            - *'0'* or *'N'* -- :math:`a x  = b`
-            - *'1'* or *'T'* -- :math:`a^T x = b`
-            - *'2'* or *'C'* -- :math:`a^H x = b`
+            - ``0`` or ``'N'`` -- :math:`a x  = b`
+            - ``1`` or ``'T'`` -- :math:`a^T x = b`
+            - ``2`` or ``'C'`` -- :math:`a^H x = b`
 
         unit_diagonal (bool): If ``True``, diagonal elements of ``a`` are
             assumed to be 1 and will not be referenced.
@@ -41,8 +41,8 @@ def solve_triangular(a, b, trans=0, lower=False, unit_diagonal=False,
             The matrix with dimension ``(..., M,)`` or ``(..., M, N)``.
 
     .. note::
-       Unlike the SciPy counterpart, the CuPy implementation supports batches
-       of matrices.
+       For batched inputs, the batch dimensions of ``a`` and ``b`` must match.
+
     .. seealso:: :func:`scipy.linalg.solve_triangular`
     """
 
