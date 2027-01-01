@@ -24,6 +24,7 @@ Bessel functions
    i0e
    i1
    i1e
+   besselpoly
    spherical_yn
    wright_bessel
 
@@ -121,7 +122,7 @@ Elliptic functions and integrals
    ellipk
    ellipkm1
    ellipkinc
-   # ellipe
+   ellipe
    ellipeinc
    # elliprc
    # elliprd
@@ -187,7 +188,7 @@ Other special functions
    sici
    softmax
    log_softmax
-   # spence
+   spence
    zeta
    zetac
    # softplus

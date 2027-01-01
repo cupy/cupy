@@ -236,6 +236,17 @@ ellipj = _core.create_ufunc(
     """
 )
 
+ellipe = _core.create_ufunc(
+    'cupyx_scipy_special_ellipe', ('f->f', 'd->d'),
+    'out0 = xsf::cephes::ellpe(in0)',
+    preamble='#include <cupy/xsf/cephes/ellpe.h>',
+    doc="""Complete elliptic integral of the second kind.
+
+    .. seealso:: :func:`scipy.special.ellipe`
+
+    """)
+
+
 ellipkinc_preamble = "#include <cupy/xsf/cephes/ellik.h>"
 ellipeinc_preamble = "#include <cupy/xsf/cephes/ellie.h>"
 
