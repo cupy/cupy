@@ -2,6 +2,8 @@ from __future__ import annotations
 
 
 import math
+import operator
+import sys
 
 
 _next_fast_len_cache: dict[tuple[int, list[int]], int] = {}
@@ -50,3 +52,49 @@ def next_fast_len(target, real=False):
 
     primes = (2, 3, 5, 7)
     return _next_fast_len_impl(target, primes)
+
+
+def _prev_fast_len_impl(target: int, primes: tuple[int, ...]) -> int:
+    if not primes:
+        # Only powers of two remain.
+        return 1 << (target.bit_length() - 1)
+
+    # Try each power of this factor with the best remaining cofactor.
+    best = 1
+    power = 1
+    while power <= target:
+        rest = _prev_fast_len_impl(target // power, primes[1:])
+        best = max(best, power * rest)
+        if best == target:
+            break
+        power *= primes[0]
+    return best
+
+
+def prev_fast_len(target, real=False):
+    """Find the largest fast FFT length no greater than the target.
+
+    Args:
+        target (int): Maximum transform length.
+        real (bool): Accepted for SciPy compatibility. As with
+            :func:`next_fast_len`, cuFFT uses the same factors for
+            real and complex transforms.
+
+    Returns:
+        int: The largest length at most ``target`` whose prime factors
+        are all in (2, 3, 5, 7), or zero if the target is zero.
+
+    .. note::
+        The result can differ from SciPy because cuFFT and pocketfft
+        favor different factors.
+
+    .. seealso:: :func:`scipy.fft.prev_fast_len`, :func:`next_fast_len`
+    """
+    target = operator.index(target)
+    if not -sys.maxsize - 1 <= target <= sys.maxsize:
+        raise OverflowError('Target length does not fit in Py_ssize_t')
+    if target < 0:
+        raise ValueError('Target length must be positive')
+    if target == 0:
+        return 0
+    return _prev_fast_len_impl(target, (7, 5, 3))
