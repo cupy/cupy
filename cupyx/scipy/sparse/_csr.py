@@ -15,6 +15,7 @@ import cupy
 from cupy.cuda import runtime
 from cupyx.scipy.sparse import _base
 from cupyx.scipy.sparse import _compressed
+from cupyx.scipy.sparse import _index
 from cupyx.scipy.sparse import SparseEfficiencyWarning
 from cupyx.scipy.sparse import _sputils
 from cupyx.scipy.sparse import _util
@@ -687,10 +688,12 @@ class _csr_base(_compressed._compressed_sparse_matrix):
 
     def _getrow(self, i):
         """Return a copy of row i as a (1 x n) CSR row vector."""
+        i = _index._normalize_index(i, self.shape[0], 'index')
         return self._major_slice(slice(i, i + 1), copy=True)
 
     def _getcol(self, i):
         """Return a copy of column i as an (m x 1) CSR column vector."""
+        i = _index._normalize_index(i, self.shape[1], 'index')
         return self._minor_slice(slice(i, i + 1), copy=True)
 
     def _get_intXarray(self, row, col):

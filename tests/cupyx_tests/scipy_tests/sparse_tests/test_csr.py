@@ -1740,10 +1740,11 @@ class TestCsrMatrixGetitem:
         X[X > 0.7] = 0
         Xcsr = sparse.csr_matrix(X)
 
-        for i in range(N):
-            arr_row = X[i:i + 1, :]
+        for i in range(-N, N):
+            arr_row = X[[i], :]
             csr_row = Xcsr.getrow(i)
             assert sparse.isspmatrix_csr(csr_row)
+            assert csr_row.shape == arr_row.shape
             assert (arr_row == csr_row.toarray()).all()
 
     def test_getcol(self):
@@ -1753,12 +1754,24 @@ class TestCsrMatrixGetitem:
         X[X > 0.7] = 0
         Xcsr = sparse.csr_matrix(X)
 
-        for i in range(N):
-            arr_col = X[:, i:i + 1]
+        for i in range(-N, N):
+            arr_col = X[:, [i]]
             csr_col = Xcsr.getcol(i)
 
             assert sparse.isspmatrix_csr(csr_col)
+            assert csr_col.shape == arr_col.shape
             assert (arr_col == csr_col.toarray()).all()
+
+    def test_getrow_getcol_out_of_range(self):
+        # _make() is 3 x 4, so rows are valid in [-3, 2] and cols in [-4, 3]
+        for xp, sp in ((numpy, scipy.sparse), (cupy, sparse)):
+            m = _make(xp, sp, self.dtype)
+            for i in (3, -4):
+                with pytest.raises(IndexError):
+                    m.getrow(i)
+            for i in (4, -5):
+                with pytest.raises(IndexError):
+                    m.getcol(i)
 
 
 @testing.parameterize(*testing.product({
