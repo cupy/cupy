@@ -400,12 +400,12 @@ class TestRandomStateThreadSafe(unittest.TestCase):
         threads = [
             threading.Thread(
                 target=_f, args=(cupy.random.default_rng, (seed,))),
-            threading.Thread(target=_f, args=(cupy.random.default_rng)),
-            threading.Thread(target=_f, args=(cupy.random.default_rng)),
-            threading.Thread(target=_f, args=(cupy.random.default_rng)),
-            threading.Thread(target=_f, args=(cupy.random.default_rng)),
-            threading.Thread(target=_f, args=(cupy.random.default_rng)),
-            threading.Thread(target=_f, args=(cupy.random.default_rng)),
+            threading.Thread(target=_f, args=(cupy.random.default_rng,)),
+            threading.Thread(target=_f, args=(cupy.random.default_rng,)),
+            threading.Thread(target=_f, args=(cupy.random.default_rng,)),
+            threading.Thread(target=_f, args=(cupy.random.default_rng,)),
+            threading.Thread(target=_f, args=(cupy.random.default_rng,)),
+            threading.Thread(target=_f, args=(cupy.random.default_rng,)),
         ]
 
         for t in threads:

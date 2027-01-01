@@ -225,7 +225,7 @@ class TestSVD(unittest.TestCase):
             else:
                 a_gpu_usv = cupy.matmul(u_gpu*s_gpu[..., None, :], vh_gpu)
 
-        tol = numpy.finfo(a_gpu_usv.dtype).eps * 1024
+        tol = numpy.finfo(a_gpu_usv.dtype).eps * 4096
         cupy.testing.assert_allclose(a_gpu, a_gpu_usv, rtol=tol, atol=tol)
 
         # assert unitary

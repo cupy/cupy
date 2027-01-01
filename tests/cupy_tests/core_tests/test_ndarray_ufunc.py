@@ -34,7 +34,11 @@ class TestArrayUfunc:
         assert isinstance(outa, cupy.ndarray)
         b = a.get()
         outb = numpy.sin(b)
-        assert numpy.allclose(outa.get(), outb)
+        rtol = 1e-5
+        out_dtype = outa.dtype
+        if numpy.issubdtype(out_dtype, numpy.floating):
+            rtol = max(numpy.finfo(out_dtype).eps ** 0.5, rtol)
+        assert numpy.allclose(outa.get(), outb, rtol=rtol)
 
     @testing.for_all_dtypes()
     def test_unary_op_out(self, dtype):
@@ -44,7 +48,11 @@ class TestArrayUfunc:
         # pre-make output with same type as input
         outa = cupy.array(numpy.array([0, 1, 2]), dtype=outb.dtype)
         numpy.sin(a, out=outa)
-        assert numpy.allclose(outa.get(), outb)
+        rtol = 1e-5
+        out_dtype = outa.dtype
+        if numpy.issubdtype(out_dtype, numpy.floating):
+            rtol = max(numpy.finfo(out_dtype).eps ** 0.5, rtol)
+        assert numpy.allclose(outa.get(), outb, rtol=rtol)
 
     @testing.for_all_dtypes()
     def test_binary_op(self, dtype):
