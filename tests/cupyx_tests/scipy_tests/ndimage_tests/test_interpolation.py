@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import unittest
+
 import numpy
 import pytest
 
@@ -300,6 +302,41 @@ class TestAffineTransform:
         half = xp.full_like(float_out, 0.5)
         out[xp.isclose(float_out, half, atol=1e-5)] = 0
         return out
+
+
+@testing.with_requires('scipy>=1.7')
+class TestAffineOutputShape(unittest.TestCase):
+
+    def _check_output(self, texture_memory):
+        a = numpy.arange(20, dtype=numpy.float32).reshape(4, 5)
+        matrix = numpy.eye(3, dtype=numpy.float32)
+        expected = numpy.empty((2, 3), dtype=a.dtype)
+        scipy.ndimage.affine_transform(a, matrix, output=expected, order=0)
+        output = cupy.empty(expected.shape, dtype=a.dtype)
+        result = cupyx.scipy.ndimage.affine_transform(
+            cupy.asarray(a), cupy.asarray(matrix), output=output, order=0,
+            texture_memory=texture_memory)
+        assert result is output
+        testing.assert_array_equal(output, expected)
+
+    def test_infer_output_shape(self):
+        self._check_output(False)
+
+    @pytest.mark.skipif(runtime.is_hip, reason='texture memory not supported')
+    def test_infer_texture_output_shape(self):
+        self._check_output(True)
+
+    def test_explicit_shape_mismatch(self):
+        a = cupy.ones((4, 5))
+        with pytest.raises(RuntimeError):
+            cupyx.scipy.ndimage.affine_transform(
+                a, cupy.eye(2), output_shape=a.shape,
+                output=cupy.empty((2, 3)))
+
+    def test_output_rank_mismatch(self):
+        with pytest.raises(RuntimeError):
+            cupyx.scipy.ndimage.affine_transform(
+                cupy.ones((4, 5)), cupy.eye(2), output=cupy.empty(6))
 
 
 @testing.with_requires('scipy')
