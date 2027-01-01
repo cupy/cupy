@@ -1,10 +1,14 @@
 from libc.stdint cimport intptr_t, uint64_t, uint32_t
 from libc.string cimport memcpy
 
+import math
+import operator
+
 import numpy
 
 import cupy
-from cupy._core.internal cimport cached_object
+from cupy._core.internal cimport (
+    cached_object, _normalize_axis_index, get_size)
 from cupy import _core
 from cupy.cuda cimport stream
 from cupy.cuda.function cimport CPointer
@@ -12,6 +16,7 @@ from cupy._core.core cimport _ndarray_base
 from cupy_backends.cuda.api import runtime
 
 _UINT32_MAX = 0xffffffff
+_INT64_MAX = 0x7fffffffffffffff
 _UINT64_MAX = 0xffffffffffffffff
 
 
@@ -308,6 +313,209 @@ class Generator:
         else:
             _launch_dist(self.bit_generator, interval_64, y, (diff, mask))
         return cupy.add(lo, y, dtype=dtype)
+
+    def choice(self, a, size=None, replace=True, p=None, axis=0,
+               shuffle=True):
+        """Generates a random sample from a given array.
+
+        Args:
+            a (int or array_like): If an int, the sample is drawn from
+                ``cupy.arange(a)``. Otherwise, it is drawn from the entries
+                of ``a`` along ``axis``.
+            size (None or int or tuple of ints): The shape of the sample. If
+                ``None``, a single entry is drawn and the result has no
+                sampled dimension.
+            replace (bool): Whether an entry can be drawn more than once.
+            p (array_like): The probability of each entry. If ``None``, the
+                entries are equally likely.
+            axis (int): The axis of ``a`` along which entries are drawn.
+            shuffle (bool): Accepted for compatibility with NumPy. A sample
+                drawn without replacement is always in random order.
+
+        Returns:
+            cupy.ndarray: The drawn sample.
+
+        .. note::
+            When ``a`` is a 0-dimensional array on the device, ``p`` is
+            given, or ``replace`` is ``False``, this method synchronizes with
+            the device, for example to validate ``p``, so it cannot be
+            captured in a CUDA graph.
+
+        .. seealso::
+            - :meth:`numpy.random.Generator.choice`
+        """
+        if isinstance(a, cupy.ndarray):
+            arr = a
+        elif (a is None or numpy.isscalar(a)
+              or isinstance(a, numpy.ndarray) and a.ndim == 0):
+            arr = None
+        else:
+            try:
+                arr = cupy.asarray(a)
+            except (TypeError, ValueError):
+                # Not an array, such as an object with ``__index__``.
+                arr = None
+        if arr is None or arr.ndim == 0:
+            value = a if arr is None else arr
+            if isinstance(value, (cupy.ndarray, numpy.ndarray, numpy.generic)):
+                value = value.item()
+            try:
+                pop_size = operator.index(value)
+            except TypeError:
+                raise ValueError(
+                    f'a must be a sequence or an integer, not {type(a)}'
+                ) from None
+            arr = None
+        else:
+            axis = _normalize_axis_index(axis, arr.ndim)
+            pop_size = arr.shape[axis]
+
+        shape = () if size is None else tuple(
+            [operator.index(d) for d in get_size(size)])
+        if any(d < 0 for d in shape):
+            raise ValueError('negative dimensions are not allowed')
+        # A Python int, which cannot overflow.
+        n = math.prod(shape)
+        if pop_size <= 0 and (size is None or n != 0):
+            if arr is None:
+                raise ValueError('a must be a positive integer unless no '
+                                 'samples are taken')
+            raise ValueError('a cannot be empty unless no samples are taken')
+
+        if p is not None:
+            # As in NumPy, only an array p widens the tolerance of its sum.
+            atol = numpy.sqrt(numpy.finfo(numpy.float64).eps)
+            if (isinstance(p, (cupy.ndarray, numpy.ndarray))
+                    and p.dtype.kind == 'f'):
+                atol = max(atol, numpy.sqrt(numpy.finfo(p.dtype).eps))
+            p = cupy.asarray(p)
+            if not numpy.can_cast(p.dtype, numpy.float64):
+                raise TypeError(
+                    f'Cannot cast array data from {p.dtype!r} to '
+                    "dtype('float64') according to the rule 'safe'")
+            p = p.astype(numpy.float64, copy=False)
+            if p.ndim != 1:
+                raise ValueError('p must be 1-dimensional')
+            if p.size != pop_size:
+                raise ValueError('a and p must have same size')
+            p_sum = float(p.sum())
+            if numpy.isnan(p_sum):
+                raise ValueError('Probabilities contain NaN')
+            if bool((p < 0).any()):
+                raise ValueError('Probabilities are not non-negative')
+            if abs(p_sum - 1.) > atol:
+                raise ValueError('Probabilities do not sum to 1')
+
+        if not replace:
+            if pop_size > _INT64_MAX:
+                raise OverflowError(
+                    f'a must be less than 2**63 when replace is False, '
+                    f'got {pop_size}')
+            if n > pop_size:
+                raise ValueError('Cannot take a larger sample than '
+                                 'population when replace is False')
+            if p is not None and int(cupy.count_nonzero(p)) < n:
+                raise ValueError('Fewer non-zero entries in p than size')
+
+        if n == 0:
+            idx = cupy.empty(shape, dtype=numpy.int64)
+        elif replace and p is None:
+            idx = self.integers(0, pop_size, size=shape)
+        elif replace:
+            cdf = p.cumsum()
+            cdf /= cdf[-1]
+            idx = cdf.searchsorted(self._uniform(n).reshape(shape),
+                                   side='right')
+        elif p is None and n < pop_size - 1:
+            # Takes memory in proportion to the sample, not the population.
+            idx = self._feistel_bijection(pop_size)(n).reshape(shape)
+        elif p is None:
+            # The parity of Feistel permutations is biased, and it decides
+            # the order of the last two entries of the population.
+            idx = self._permutation(pop_size)[:n].reshape(shape)
+        else:
+            # Give each entry an exponential arrival time -log(u) / p, with u
+            # uniform on (0, 1). The n earliest arrivals, in order, are
+            # distributed as n successive draws, each in proportion to the p
+            # of the entries not drawn yet. The times are compared in log
+            # space, where a tiny p cannot overflow to the infinite time of a
+            # zero p.
+            keys = cupy.where(
+                p > 0,
+                cupy.log(-cupy.log(self._uniform(pop_size))) - cupy.log(p),
+                cupy.inf)
+            # Copy, so that the sample does not keep the whole argsort alive.
+            idx = cupy.argsort(keys)[:n].copy().reshape(shape)
+
+        if arr is None:
+            return idx
+        return cupy.take(arr, idx, axis=axis)
+
+    def shuffle(self, x, axis=0):
+        """Shuffles an array in place along an axis.
+
+        Args:
+            x (cupy.ndarray): The array to shuffle.
+            axis (int): The axis of ``x`` along which it is shuffled.
+
+        .. seealso::
+            - :meth:`numpy.random.Generator.shuffle`
+        """
+        if not isinstance(x, cupy.ndarray):
+            raise TypeError('x must be a cupy.ndarray')
+        if x.ndim == 0:
+            raise TypeError('An array whose ndim is 0 is not supported')
+        axis = _normalize_axis_index(axis, x.ndim)
+        if x.size == 0 or x.shape[axis] == 1:
+            return
+        x[...] = cupy.take(x, self._permutation(x.shape[axis]), axis=axis)
+
+    def permutation(self, x, axis=0):
+        """Returns a permuted range, or a permuted copy of an array.
+
+        Args:
+            x (int or array_like): If an int, ``cupy.arange(x)`` is
+                permuted. Otherwise, a copy of ``x`` is permuted along
+                ``axis``.
+            axis (int): The axis of ``x`` along which it is permuted.
+
+        Returns:
+            cupy.ndarray: The permuted range or array.
+
+        .. seealso::
+            - :meth:`numpy.random.Generator.permutation`
+        """
+        if isinstance(x, (int, numpy.integer)):
+            return self._permutation(max(int(x), 0))
+        arr = cupy.asarray(x)
+        axis = _normalize_axis_index(axis, arr.ndim)
+        if arr.size == 0:
+            return arr.copy()
+        return cupy.take(arr, self._permutation(arr.shape[axis]), axis=axis)
+
+    def _permutation(self, n):
+        # A random permutation of ``range(n)`` as int64: the order of n
+        # random 64-bit keys, which tie with negligible probability. A
+        # Feistel bijection is not used, because the parity of its
+        # permutations is biased.
+        if n == 0:
+            return cupy.empty(0, dtype=numpy.int64)
+        return cupy.argsort(self._random_bits(n))
+
+    def _random_bits(self, n):
+        # n random 64-bit integers from this generator's bit generator.
+        return self.bit_generator.random_raw(2 * n).view(numpy.uint64)
+
+    def _uniform(self, n):
+        # n float64 values uniform on (0, 1), each built from 52 random bits.
+        # Unlike ``random``, they are never 0 and have the same resolution
+        # with every bit generator and on HIP.
+        return ((self._random_bits(n) >> 12) + 0.5) * 2.0 ** -52
+
+    def _feistel_bijection(self, n):
+        # A random bijection on ``range(n)``, keyed from this generator.
+        keys = self.bit_generator.random_raw(FeistelBijection.num_rounds)
+        return FeistelBijection(n, keys.get().view(numpy.uint32))
 
     def beta(self, a, b, size=None, dtype=numpy.float64):
         """Beta distribution.
@@ -1136,6 +1344,12 @@ cdef class FeistelBijection:
         cdef uint64_t total_bits
         cdef _FeistelBijection *params_struct
 
+        # The kernel compares and returns indices as signed 64-bit integers.
+        if num_elements > _INT64_MAX:
+            raise OverflowError(
+                f'num_elements must be at most {_INT64_MAX}, '
+                f'got {num_elements}')
+
         self.params = _FeistelBijectionParam()
         params_struct = &self.params.struct
 
@@ -1146,11 +1360,11 @@ cdef class FeistelBijection:
 
         # Half bits rounded down
         params_struct.__L_bits_ = total_bits // 2
-        params_struct.__L_mask_ = (1 << params_struct.__L_bits_) - 1
+        params_struct.__L_mask_ = (<uint64_t>1 << params_struct.__L_bits_) - 1
 
         # Half the bits rounded up
         params_struct.__R_bits_ = total_bits - params_struct.__L_bits_
-        params_struct.__R_mask_ = (1 << params_struct.__R_bits_) - 1
+        params_struct.__R_mask_ = (<uint64_t>1 << params_struct.__R_bits_) - 1
 
         # Copy keys from the input array
         assert len(keys_array) == _FEISTEL_NUM_ROUNDS
