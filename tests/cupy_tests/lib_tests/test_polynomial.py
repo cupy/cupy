@@ -594,6 +594,18 @@ class TestPolyfit:
             with pytest.warns(RankWarning):
                 xp.polyfit(x, y, 6)
 
+    @testing.for_dtypes('dD')
+    def test_polyfit_weighted_inputs_unchanged(self, dtype):
+        for y_shape in ((5,), (5, 2)):
+            x = testing.shaped_arange((5,), cupy, dtype)
+            y = testing.shaped_arange(y_shape, cupy, dtype)
+            w = testing.shaped_arange((5,), cupy, dtype)
+            x_orig, y_orig, w_orig = x.copy(), y.copy(), w.copy()
+            cupy.polyfit(x, y, 1, w=w)
+            testing.assert_array_equal(x, x_orig)
+            testing.assert_array_equal(y, y_orig)
+            testing.assert_array_equal(w, w_orig)
+
 
 @testing.parameterize(*testing.product({
     'shape': [(), (0,), (5, 3, 3)],
