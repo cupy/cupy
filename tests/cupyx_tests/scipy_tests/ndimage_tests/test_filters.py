@@ -1111,3 +1111,176 @@ class TestSequenceModeRegression:
     def test_prewitt_sequence_mode(self, xp, scp):
         arr = xp.asarray([[1., 0., 0], [1, 1, 0], [0, 0, 0]])
         return scp.ndimage.prewitt(arr, mode=['reflect', 'reflect'])
+
+
+@testing.with_requires('scipy')
+class TestUniformFilterRoundoff:
+    # Regression tests for cupy/cupy#8401: avoid pre-multiplying by 1 / size,
+    # which caused integer uniform filters to round down (e.g. ones -> zeros).
+
+    @pytest.mark.parametrize('dtype', [
+        numpy.uint8, numpy.int8, numpy.uint16, numpy.int16,
+        numpy.int32, numpy.int64,
+    ])
+    @pytest.mark.parametrize('size', [3, 6, 7])
+    @testing.numpy_cupy_allclose(atol=0, rtol=0, scipy_name='scp')
+    def test_uniform_filter1d_constant_integer(self, xp, scp, dtype, size):
+        a = xp.ones(20, dtype=dtype)
+        return scp.ndimage.uniform_filter1d(a, size)
+
+    @pytest.mark.parametrize('size', [3, 6, 7, 13])
+    @testing.numpy_cupy_allclose(atol=0, rtol=0, scipy_name='scp')
+    def test_uniform_filter1d_arange_integer(self, xp, scp, size):
+        a = xp.arange(40, dtype=xp.int64)
+        return scp.ndimage.uniform_filter1d(a, size)
+
+    @pytest.mark.parametrize('dtype', [
+        numpy.uint8, numpy.int16, numpy.int32, numpy.int64,
+    ])
+    @testing.numpy_cupy_allclose(atol=0, rtol=0, scipy_name='scp')
+    def test_uniform_filter_nd_integer(self, xp, scp, dtype):
+        a = xp.ones((12, 12), dtype=dtype)
+        return scp.ndimage.uniform_filter(a, (6, 7))
+
+    @pytest.mark.parametrize('dtype,val,size', [
+        (numpy.uint16, 65535, 257),
+        (numpy.int16, 32767, 513),
+        (numpy.int64, 10**9 + 7, 501),
+    ])
+    @testing.numpy_cupy_allclose(atol=0, rtol=0, scipy_name='scp')
+    def test_uniform_filter1d_large_size_integer(
+        self, xp, scp, dtype, val, size
+    ):
+        a = xp.full(600, val, dtype=dtype)
+        return scp.ndimage.uniform_filter1d(a, size)
+
+
+@testing.with_requires('scipy')
+class TestUniformFilter:
+
+    @pytest.mark.parametrize('mode', [
+        'reflect', 'constant', 'nearest', 'mirror', 'wrap',
+    ])
+    @pytest.mark.parametrize('origin', [-3, 0, 2])
+    @testing.numpy_cupy_allclose(atol=1e-12, rtol=1e-12, scipy_name='scp')
+    def test_uniform_filter1d_modes_and_origins(self, xp, scp, mode, origin):
+        a = testing.shaped_random((6, 9), xp, numpy.float64)
+        return scp.ndimage.uniform_filter1d(
+            a, 6, axis=-1, mode=mode, cval=-2.5, origin=origin)
+
+    @pytest.mark.parametrize('dtype,output,tol', [
+        (numpy.uint8, None, 0),
+        (numpy.uint8, numpy.float64, 1e-12),
+        (numpy.uint8, numpy.int32, 0),
+        (numpy.int32, None, 0),
+        (numpy.float32, None, 1e-5),
+        (numpy.float32, numpy.float64, 1e-12),
+        (numpy.float64, None, 1e-12),
+        (numpy.bool_, numpy.float64, 1e-12),
+        (numpy.complex64, None, 1e-5),
+        (numpy.complex64, numpy.complex128, 1e-12),
+        (numpy.complex128, None, 1e-12),
+    ])
+    def test_uniform_filter1d_dtypes_and_outputs(self, dtype, output, tol):
+        a_np = testing.shaped_random((8, 10), numpy, dtype)
+        a_cp = cupy.asarray(a_np)
+        expected = scipy.ndimage.uniform_filter1d(
+            a_np, 6, output=output, mode='constant', cval=2.5)
+        actual = cupyx.scipy.ndimage.uniform_filter1d(
+            a_cp, 6, output=output, mode='constant', cval=2.5)
+        assert actual.dtype == expected.dtype
+        testing.assert_allclose(actual, expected, atol=tol, rtol=tol)
+
+    @pytest.mark.parametrize('dtype,output,tol', [
+        (numpy.complex64, None, 1e-5),
+        (numpy.complex64, numpy.complex128, 1e-12),
+        (numpy.complex128, None, 1e-12),
+    ])
+    def test_uniform_filter1d_complex_cval(self, dtype, output, tol):
+        a_np = testing.shaped_random((6, 8), numpy, dtype)
+        a_cp = cupy.asarray(a_np)
+        expected = scipy.ndimage.uniform_filter1d(
+            a_np, 6, output=output, mode='constant', cval=1.5 - 2.25j)
+        actual = cupyx.scipy.ndimage.uniform_filter1d(
+            a_cp, 6, output=output, mode='constant', cval=1.5 - 2.25j)
+        assert actual.dtype == expected.dtype
+        testing.assert_allclose(actual, expected, atol=tol, rtol=tol)
+
+    @pytest.mark.parametrize('cval', [
+        numpy.nan, float('nan'), numpy.inf, -numpy.inf,
+    ])
+    def test_uniform_filter1d_nonfinite_cval(self, cval):
+        a_np = testing.shaped_random((6, 8), numpy, numpy.float64)
+        a_cp = cupy.asarray(a_np)
+        actual = cupyx.scipy.ndimage.uniform_filter1d(
+            a_cp, 6, mode='constant', cval=cval)
+        expected = scipy.ndimage.correlate1d(
+            a_np, numpy.full(6, 1.0 / 6.0), mode='constant', cval=cval)
+        testing.assert_allclose(actual, expected, atol=1e-12, rtol=1e-12)
+
+    def test_uniform_filter1d_nonfinite_cval_int_output_error(self):
+        a = cupy.ones(10, dtype=cupy.int32)
+        with pytest.raises(NotImplementedError):
+            cupyx.scipy.ndimage.uniform_filter1d(
+                a, 3, mode='constant', cval=numpy.nan)
+
+    @pytest.mark.parametrize('size', [0, -1])
+    @testing.numpy_cupy_allclose(
+        scipy_name='scp', accept_error=RuntimeError)
+    def test_uniform_filter1d_invalid_size(self, xp, scp, size):
+        a = xp.arange(10, dtype=xp.float64)
+        return scp.ndimage.uniform_filter1d(a, size)
+
+    @pytest.mark.parametrize('size', [0, -1, 1])
+    @testing.numpy_cupy_allclose(atol=0, rtol=0, scipy_name='scp')
+    def test_uniform_filter_trivial_sizes(self, xp, scp, size):
+        a = xp.arange(12, dtype=xp.int64).reshape(3, 4)
+        return scp.ndimage.uniform_filter(a, size)
+
+    @testing.numpy_cupy_allclose(atol=1e-12, rtol=1e-12, scipy_name='scp')
+    def test_uniform_filter1d_size_one(self, xp, scp):
+        a = testing.shaped_random((4, 5), xp, numpy.float64)
+        return scp.ndimage.uniform_filter1d(a, 1)
+
+    @testing.numpy_cupy_allclose(atol=1e-12, rtol=1e-12, scipy_name='scp')
+    def test_uniform_filter_output_aliases_input(self, xp, scp):
+        a = testing.shaped_random((6, 7), xp, numpy.float64)
+        return scp.ndimage.uniform_filter(a, (6, 5), output=a)
+
+    @testing.numpy_cupy_allclose(atol=1e-12, rtol=1e-12, scipy_name='scp')
+    def test_uniform_filter1d_output_aliases_input(self, xp, scp):
+        a = testing.shaped_random((6, 7), xp, numpy.float64)
+        return scp.ndimage.uniform_filter1d(a, 6, output=a)
+
+    @pytest.mark.parametrize('view_kind', [
+        'fortran', 'transpose', 'strided', 'neg_stride',
+    ])
+    @testing.numpy_cupy_allclose(atol=1e-12, rtol=1e-12, scipy_name='scp')
+    def test_uniform_filter_noncontiguous(self, xp, scp, view_kind):
+        a = testing.shaped_random((10, 12), xp, numpy.float64)
+        if view_kind == 'fortran':
+            v = xp.asfortranarray(a)
+        elif view_kind == 'transpose':
+            v = a.T
+        elif view_kind == 'strided':
+            v = a[::2, ::3]
+        else:
+            v = a[::-1, ::-2]
+        return scp.ndimage.uniform_filter(v, (6, 5))
+
+    @pytest.mark.parametrize('shape', [(0,), (0, 5), (5, 0)])
+    @testing.numpy_cupy_allclose(atol=0, rtol=0, scipy_name='scp')
+    def test_uniform_filter_zero_size(self, xp, scp, shape):
+        a = xp.empty(shape, dtype=xp.float64)
+        return scp.ndimage.uniform_filter(a, 6)
+
+    def test_uniform_filter_complex_output_promotion(self):
+        a = testing.shaped_random((6, 7), cupy, numpy.complex64)
+        with pytest.warns(UserWarning):
+            out1 = cupyx.scipy.ndimage.uniform_filter1d(
+                a, 6, output=numpy.float64)
+        assert out1.dtype == numpy.complex128
+        with pytest.warns(UserWarning):
+            out2 = cupyx.scipy.ndimage.uniform_filter(
+                a, 1, output=numpy.float64)
+        assert out2.dtype == numpy.complex128

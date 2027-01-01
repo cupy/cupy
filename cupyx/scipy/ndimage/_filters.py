@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import operator
+
 import numpy
 
 import cupy
@@ -226,6 +228,69 @@ def _run_1d_correlates(input, axes, params, get_weights, output, modes, cval,
         input, axes, wghts, output, modes, cval, origin)
 
 
+def _format_scalar_cval(cval):
+    if numpy.isnan(cval):
+        return 'CUDART_NAN'
+    if cval == numpy.inf:
+        return 'CUDART_INF'
+    if cval == -numpy.inf:
+        return '-CUDART_INF'
+    return repr(float(cval))
+
+
+def _normalize_uniform_cval(cval, mode, is_complex, accum_type):
+    if mode != 'constant':
+        return 0.0
+    if is_complex:
+        cval = complex(cval)
+        if cval.imag != 0.0 or numpy.isnan(cval.imag):
+            re = _format_scalar_cval(cval.real)
+            im = _format_scalar_cval(cval.imag)
+            return f'{accum_type}({re}, {im})'
+        cval = cval.real
+    cval = float(cval)
+    return numpy.nan if numpy.isnan(cval) else cval
+
+
+def _get_uniform_accum_dtype(input, output, size):
+    accum_dtype = _util._init_weights_dtype(input)
+    if output is not None:
+        out_dtype = (
+            output.dtype if isinstance(output, cupy.ndarray)
+            else cupy.dtype(output)
+        )
+        out_real = (
+            numpy.finfo(out_dtype).dtype if out_dtype.kind == 'c'
+            else out_dtype
+        )
+        accum_dtype = cupy.promote_types(
+            accum_dtype, cupy.promote_types(out_real, cupy.float32))
+    if input.dtype.kind in 'iu' and accum_dtype == cupy.float32:
+        info = numpy.iinfo(input.dtype)
+        max_abs = max(abs(info.min), abs(info.max))
+        # float32 represents integers exactly up to 2**24; promote to float64
+        # whenever the window sum could exceed exact float32 precision.
+        if max_abs * size > (1 << 24):
+            accum_dtype = cupy.dtype(cupy.float64)
+    return accum_dtype
+
+
+@cupy._util.memoize(for_each_device=True)
+def _get_uniform_filter1d_kernel(
+    modes, w_shape, int_type, offsets, cval, accum_dtype, size
+):
+    accum_type = cupy._core._scalar.get_typename(accum_dtype)
+    div_type = cupy._core._scalar.get_typename(
+        numpy.finfo(accum_dtype).dtype)
+    return _filters_core._generate_nd_kernel(
+        f'uniform1d_{accum_dtype.name}',
+        f'{accum_type} sum = ({accum_type})0;',
+        f'sum += cast<{accum_type}>({{value}});',
+        f'y = cast<Y>(sum / ({div_type}){size});',
+        modes, w_shape, int_type, offsets, cval, ctype=accum_type,
+        has_weights=False)
+
+
 def uniform_filter1d(input, size, axis=-1, output=None, mode="reflect",
                      cval=0.0, origin=0):
     """One-dimensional uniform filter along the given axis.
@@ -258,9 +323,32 @@ def uniform_filter1d(input, size, axis=-1, output=None, mode="reflect",
         and input is integral) the results may not perfectly match the results
         from SciPy due to floating-point rounding of intermediate results.
     """
-    weights_dtype = _util._init_weights_dtype(input)
-    weights = cupy.full(size, 1 / size, dtype=weights_dtype)
-    return correlate1d(input, weights, axis, output, mode, cval, origin)
+    size = operator.index(size)
+    if size < 1:
+        raise RuntimeError('incorrect filter size')
+    axis = internal._normalize_axis_index(axis, input.ndim)
+    origin = _util._check_origin(origin, size)
+    mode = _util._check_mode(mode)
+    _util._check_cval(mode, cval, _util._is_integer_output(output, input))
+    mode = 'grid-wrap' if mode == 'wrap' else mode
+
+    w_shape = [1] * input.ndim
+    w_shape[axis] = size
+    w_shape = tuple(w_shape)
+    origins = [0] * input.ndim
+    origins[axis] = origin
+    offsets = _filters_core._origins_to_offsets(origins, w_shape)
+    modes = (mode,) * input.ndim
+    int_type = _util._get_inttype(input)
+
+    accum_dtype = _get_uniform_accum_dtype(input, output, size)
+    accum_type = cupy._core._scalar.get_typename(accum_dtype)
+    cval = _normalize_uniform_cval(
+        cval, mode, input.dtype.kind == 'c', accum_type)
+
+    kernel = _get_uniform_filter1d_kernel(
+        modes, w_shape, int_type, offsets, cval, accum_dtype, size)
+    return _filters_core._call_kernel(kernel, input, None, output)
 
 
 def uniform_filter(input, size=3, output=None, mode="reflect", cval=0.0,
@@ -308,14 +396,11 @@ def uniform_filter(input, size=3, output=None, mode="reflect", cval=0.0,
     sizes = _util._fix_sequence_arg(size, num_axes, 'size', int)
     origins = _util._fix_sequence_arg(origin, num_axes, 'origin', int)
     modes = _util._fix_sequence_arg(mode, num_axes, 'mode', str)
-
-    weights_dtype = _util._init_weights_dtype(input)
-
-    def get(size, dtype=weights_dtype):
-        return None if size <= 1 else cupy.full(size, 1 / size, dtype=dtype)
-
-    return _run_1d_correlates(input, axes, sizes, get, output, modes, cval,
-                              origins)
+    output = _util._get_output(
+        output, input, complex_output=input.dtype.kind == 'c')
+    return _filters_core._run_1d_filters(
+        [uniform_filter1d if s > 1 else None for s in sizes],
+        input, axes, sizes, output, modes, cval, origins)
 
 
 def gaussian_filter1d(input, sigma, axis=-1, order=0, output=None,
