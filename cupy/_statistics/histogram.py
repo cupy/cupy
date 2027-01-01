@@ -252,7 +252,10 @@ def histogram(x, bins=10, range=None, density=False, weights=None):
                     acc_bin_edge[-1] += 1
                 elif x.dtype.kind == 'f':
                     last = acc_bin_edge[-1]
-                    acc_bin_edge[-1] = cupy.nextafter(last, last + 1)
+                    acc_bin_edge[-1] = cupy.where(
+                        cupy.isfinite(last),
+                        cupy.nextafter(last, cupy.full_like(last, numpy.inf)),
+                        last)
                 if runtime.is_hip:
                     y = y.astype(cupy.uint64, copy=False)
                 out = cub.cub_histogram(x, y, acc_bin_edge)

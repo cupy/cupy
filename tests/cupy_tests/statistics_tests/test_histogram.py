@@ -43,6 +43,21 @@ def for_all_dtypes_combination_bincount(names):
 
 class TestHistogram(unittest.TestCase):
 
+    def test_histogram_large_float_upper_edge(self):
+        for dtype, top in ((numpy.float16, 4096), (numpy.float32, 1e8)):
+            x = cupy.array([0, top], dtype=dtype)
+            hist, edges = cupy.histogram(x, 2)
+            testing.assert_array_equal(hist, [1, 1])
+            testing.assert_array_equal(edges, [0, top / 2, top])
+
+            outlier = numpy.nextafter(dtype(top), dtype(numpy.inf))
+            x = cupy.array([0, top, top, outlier], dtype=dtype)
+            bins = cupy.array([0, top / 2, top], dtype=dtype)
+            hist, edges = cupy.histogram(x, bins)
+            testing.assert_array_equal(hist, [1, 2])
+            testing.assert_array_equal(edges, [0, top / 2, top])
+            testing.assert_array_equal(bins, [0, top / 2, top])
+
     # Number of bins that makes the searched index exceed 2**31.
     _n_bins = 2**31 + 1
 
