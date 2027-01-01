@@ -614,8 +614,7 @@ class _spbase:
             axis (int or ``None``): Axis along which the sum is computed.
                 If it is ``None``, it computes the sum of all the elements.
                 Select from ``{None, 0, 1, -2, -1}``.
-            dtype: The type of returned matrix. If it is not specified, type
-                of the array is used.
+            dtype: Data type to use for the accumulator and result.
             out (cupy.ndarray): Output matrix.
 
         Returns:
@@ -658,30 +657,38 @@ class _spbase:
         _sputils.validateaxis(axis)
 
         if axis is None:
+            # DIA data includes padding; use COO values to exclude it.
+            values = (self.data if self.format in ('csr', 'csc', 'coo')
+                      else self.tocoo().data)
+            result = values.sum(dtype=dtype, out=out)
             # Preserve out identity even with the cuTENSOR reduction backend.
-            if self.dtype.kind in 'iu':
-                # DIA data includes padding; use COO values to exclude it.
-                values = (self.data if self.format in ('csr', 'csc', 'coo')
-                          else self.tocoo().data)
-                result = values.sum(dtype=dtype, out=out)
-            else:
-                result = self.dot(cupy.ones(n, dtype=self.dtype)).sum(
-                    dtype=dtype, out=out)
             return out if out is not None else result
 
         if axis < 0:
             axis += 2
 
-        if self.dtype.kind in 'iu':
+        dtype = (_sputils.get_sum_dtype(self.dtype) if dtype is None
+                 else numpy.dtype(dtype))
+        use_dot = dtype.kind not in 'iu'
+        if use_dot:
+            # Cast before the matvec so partial sums use the requested
+            # precision when cuSPARSE supports the target dtype.
+            mat = self
+            if dtype != self.dtype and dtype in _sputils.supported_dtypes:
+                mat = self.astype(dtype)
+            if axis == 0:
+                mat = mat.T
+            ret = mat.dot(cupy.ones(mat.shape[1], dtype=mat.dtype))
+        else:
             # Keep integer sums exact. Use prefix sums for contiguous segments
             # and scatter-add for the other axis.
-            acc_dtype = _sputils.get_sum_dtype(self.dtype)
+            acc_dtype = _sputils.get_sum_dtype(dtype)
             fmt = self.format
             if (fmt == 'csr' and axis == 1) or (fmt == 'csc' and axis == 0):
                 csum = cupy.empty(self.data.size + 1, dtype=acc_dtype)
                 csum[0] = 0
                 cupy.cumsum(self.data, dtype=acc_dtype, out=csum[1:])
-                acc = csum[self.indptr[1:]] - csum[self.indptr[:-1]]
+                ret = csum[self.indptr[1:]] - csum[self.indptr[:-1]]
             else:
                 if fmt in ('csr', 'csc'):
                     # Minor coordinates are already available without
@@ -692,37 +699,20 @@ class _spbase:
                     coord = coo.col if axis == 0 else coo.row
                     data = coo.data
                 dim = n if axis == 0 else m
-                acc = cupy.zeros(dim, dtype=acc_dtype)
+                ret = cupy.zeros(dim, dtype=acc_dtype)
                 cupy.add.at(
-                    acc, coord, data.astype(acc_dtype, copy=False))
-            if isinstance(self, sparray):
-                ret = acc
-            else:
-                ret = acc.reshape(1, n) if axis == 0 else acc.reshape(m, 1)
-        elif isinstance(self, sparray):
-            # Arrays: reduction along an axis returns 1D
-            if axis == 0:
-                ret = self.T.dot(cupy.ones(m, dtype=self.dtype))
-            else:
-                ret = self.dot(cupy.ones(n, dtype=self.dtype))
-        else:
-            # Matrices: keep 2D shape
-            if axis == 0:
-                ret = self.T.dot(
-                    cupy.ones(m, dtype=self.dtype)).reshape(1, n)
-            else:
-                ret = self.dot(
-                    cupy.ones(n, dtype=self.dtype)).reshape(m, 1)
+                    ret, coord, data.astype(acc_dtype, copy=False))
+
+        ret = ret.astype(dtype, copy=False)
+        if not isinstance(self, sparray):
+            ret = ret.reshape(1, n) if axis == 0 else ret.reshape(m, 1)
 
         if out is not None:
             if out.shape != ret.shape:
                 raise ValueError('dimensions do not match')
             _core.elementwise_copy(ret, out)
             return out
-        elif dtype is not None:
-            return ret.astype(dtype, copy=False)
-        else:
-            return ret
+        return ret
 
     def toarray(self, order=None, out=None):
         """Return a dense ndarray representation of this matrix."""
