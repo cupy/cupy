@@ -571,10 +571,11 @@ def _inclusive_batch_scan_kernel(
             // widen before multiplying by block_size.
             unsigned int block_in_row = blockIdx.x % blocks_per_batch;
             n_batches_block = 1;  // pad_batch_size == block_size
-            must_copy = (block_in_row + 1 != blocks_per_batch)
-                        || (thid < remaining);
             col = static_cast<index_t>(block_in_row) * ${block_size} + thid;
             row = blockIdx.x / blocks_per_batch;
+            must_copy = ((block_in_row + 1 != blocks_per_batch)
+                         || (thid < remaining))
+                        && row < src.shape()[0];
         } else {
             // Multiple rows per block and `pad_batch_size` is a power of two
             // so col is lower bits while the row is the higher.
@@ -648,7 +649,8 @@ def _add_scan_batch_blocked_sum_kernel(
                         || (thid < remaining);
         // The first block of a row has nothing to add and the last thread of
         // a block already holds the sum of its block.
-        if (in_range && block_in_row != 0 && thid != ${block_size} - 1){
+        if (in_range && row < src_dst.shape()[0]
+            && block_in_row != 0 && thid != ${block_size} - 1){
             const index_t dst_idx[] = {
                 row, block_start + static_cast<index_t>(thid)};
             const index_t src_idx[] = {row, block_start - 1};
@@ -665,6 +667,8 @@ def _add_scan_batch_blocked_sum_kernel(
 
 cdef _ndarray_base _batch_scan_op(
         _ndarray_base a, scan_op op, _ndarray_base out):
+    if a.size == 0:
+        return out
     batch_size = a.shape[1]
     # TODO(ecastill) replace this with "_reduction._block_size" once it is
     # properly exposed
@@ -709,8 +713,8 @@ cdef _ndarray_base _batch_scan_op(
 
 
 cdef _proc_as_batch(_ndarray_base x, int axis, scan_op op):
-    if x.shape[axis] == 0:
-        return cupy.empty_like(x)
+    if x.size == 0:
+        return x
     t = cupy.rollaxis(x, axis, x.ndim)
     s = t.shape
     r = t.reshape(-1, x.shape[axis])
