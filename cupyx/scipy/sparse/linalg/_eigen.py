@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import warnings
+
 import numpy
 import cupy
 
@@ -119,6 +121,11 @@ def eigsh(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None,
             If ``return_eigenvectors is True``, it returns ``w`` and ``x``
             where ``w`` is eigenvalues and ``x`` is eigenvectors. Otherwise,
             it returns only ``w``.
+
+    Warns:
+        RuntimeWarning: If the Ritz convergence criterion is not met when
+            the iteration limit is reached or there is no room to restart.
+            The current approximations are still returned.
 
     Raises:
         RuntimeError: If the Lanczos basis loses numerical orthogonality
@@ -275,7 +282,7 @@ def eigsh(a, k=6, *, which='LM', v0=None, ncv=None, maxiter=None,
 
 
 def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
-                return_eigenvectors, rng, bias_op):
+                return_eigenvectors, rng, bias_op, solver='eigsh'):
     # The thick-restart driver. Callers have already validated their
     # arguments and resolved which operator to iterate on; the shift-invert
     # branch of eigsh enters here directly with OPinv.
@@ -345,7 +352,8 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         la_shift, ortho_rtol=ortho_rtol, norm_bound=norm_bound)
 
     iter = work
-    w, s, converged = _eigsh_solve_ritz(a_h, b_h, None, k, which, tol)
+    w, s, converged, bounds, thresholds = _eigsh_solve_ritz(
+        a_h, b_h, None, k, which, tol)
     x = V.T @ s
 
     uu = cupy.empty((k + 1,), dtype=a.dtype)
@@ -407,8 +415,24 @@ def _eigsh_impl(a, k, *, which, v0, ncv, maxiter, tol,
         # +1 for the u = a @ V[k] above; equals the former ncv - k when no
         # repair re-sweep ran.
         iter += work + 1
-        w, s, converged = _eigsh_solve_ritz(a_h, b_h, beta_k, k, which, tol)
+        w, s, converged, bounds, thresholds = _eigsh_solve_ritz(
+            a_h, b_h, beta_k, k, which, tol)
         x = V.T @ s
+
+    if not converged:
+        if k + 1 >= ncv:
+            reason = f'no room to restart with k={k} and ncv={ncv}'
+        else:
+            reason = f'maxiter={maxiter} reached'
+        # Report both quantities for the pair with the largest excess.
+        i = numpy.argmax(bounds - thresholds)
+        warnings.warn(
+            f'{solver} did not converge after {iter} Lanczos steps '
+            f'({reason}, tol={tol:g}). '
+            f'Estimated Ritz residual {bounds[i]:.6g} '
+            f'(threshold {thresholds[i]:.6g}). '
+            'Returning the current approximations.',
+            RuntimeWarning, stacklevel=3)
 
     if return_eigenvectors:
         idx = cupy.argsort(w)
@@ -954,8 +978,9 @@ def _eigsh_solve_ritz(alpha, beta, beta_k, k, which, tol):
     # Use the same machine epsilon as the default tol and SciPy's ARPACK.
     floor = numpy.finfo(wk.dtype).eps ** (2.0 / 3.0)
     bounds = numpy.abs(beta[-1] * sk[-1, :])
-    converged = numpy.all(bounds <= tol * numpy.maximum(floor, numpy.abs(wk)))
-    return cupy.array(wk), cupy.array(sk), converged
+    thresholds = tol * numpy.maximum(floor, numpy.abs(wk))
+    converged = numpy.all(bounds <= thresholds)
+    return cupy.array(wk), cupy.array(sk), converged, bounds, thresholds
 
 
 def svds(a, k=6, *, ncv=None, tol=0, which='LM', v0=None,
@@ -997,18 +1022,21 @@ def svds(a, k=6, *, ncv=None, tol=0, which='LM', v0=None,
             values and ``vt`` is right singular vectors. Otherwise, it returns
             only ``s``.
 
+    Warns:
+        RuntimeWarning: If the eigensolver for the normal equations stops
+            before convergence. The current approximations are still returned.
+
     Raises:
-        RuntimeError: Propagated from :func:`eigsh` when the Lanczos basis
-            loses numerical orthogonality beyond repair on ``a.H @ a``;
-            see the ``Raises`` section of :func:`eigsh` for the causes and
-            remedies. Rank-deficient inputs in single precision are the
-            usual trigger.
+        RuntimeError: If the Lanczos basis for the normal equations loses
+            numerical orthogonality beyond repair. See the ``Raises`` section
+            of :func:`eigsh` for the causes and remedies. Rank-deficient
+            inputs in single precision are the usual trigger.
 
     .. seealso:: :func:`scipy.sparse.linalg.svds`
 
     .. note::
-        This is a naive implementation using cupyx.scipy.sparse.linalg.eigsh as
-        an eigensolver on ``a.H @ a`` or ``a @ a.H``.
+        This uses the same Lanczos solver as :func:`eigsh` on
+        ``a.H @ a`` or ``a @ a.H``.
 
     """
     if a.ndim != 2:
@@ -1035,12 +1063,14 @@ def svds(a, k=6, *, ncv=None, tol=0, which='LM', v0=None,
         aH, a = a, a.H
 
     rs = _resolve_rng(rng)
-    if return_singular_vectors:
-        w, x = eigsh(aH @ a, k=k, which=which, ncv=ncv, maxiter=maxiter,
-                     tol=tol, v0=v0, return_eigenvectors=True, rng=rs)
-    else:
-        w = eigsh(aH @ a, k=k, which=which, ncv=ncv, maxiter=maxiter, tol=tol,
-                  v0=v0, return_eigenvectors=False, rng=rs)
+    # Call the same driver as eigsh so warnings point to the svds caller.
+    normal = aH @ a
+    result = _eigsh_impl(
+        normal, k, which=which, v0=v0, ncv=ncv, maxiter=maxiter, tol=tol,
+        return_eigenvectors=return_singular_vectors, rng=rs, bias_op=normal,
+        solver='svds (normal equations)')
+    w, x = result if return_singular_vectors else (result, None)
+    del result  # Do not retain the full basis after filtering x below.
 
     w = cupy.maximum(w, 0)
     t = w.dtype.char.lower()
