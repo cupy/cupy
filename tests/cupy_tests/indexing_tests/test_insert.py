@@ -6,6 +6,7 @@ import numpy
 import pytest
 
 import cupy
+import cupyx
 from cupy import testing
 
 
@@ -185,6 +186,20 @@ class TestPutmaskDifferentShapes(unittest.TestCase):
 
 
 class TestPutmask(unittest.TestCase):
+
+    def test_putmask_same_shape_no_sync(self):
+        a = cupy.arange(6)
+        mask = a % 2 == 0
+        values = a + 10
+        with cupyx.allow_synchronize(False):
+            cupy.putmask(a, mask, values)
+        testing.assert_array_equal(a, [10, 1, 12, 3, 14, 5])
+
+    @testing.numpy_cupy_array_equal()
+    def test_putmask_overlapping_values(self, xp):
+        a = xp.arange(8)
+        xp.putmask(a[1:], a[1:] % 3 != 0, a[:-1])
+        return a
 
     @testing.numpy_cupy_array_equal()
     def test_putmask_scalar_values(self, xp):

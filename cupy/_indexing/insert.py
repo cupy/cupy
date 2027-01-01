@@ -123,6 +123,12 @@ def putmask(a, mask, values):
     if not a.shape == mask.shape:
         raise ValueError('mask and data must be the same size')
 
+    if isinstance(values, cupy.ndarray) and a.shape == values.shape:
+        # Boolean indexing would synchronize to count the selected elements.
+        mask = mask.astype(numpy.bool_, copy=False)
+        cupy.copyto(a, values, casting='safe', where=mask)
+        return
+
     mask = mask.astype(numpy.bool_)
 
     if cupy.isscalar(values):
@@ -132,9 +138,6 @@ def putmask(a, mask, values):
         raise TypeError('Cannot cast array data from'
                         ' {} to {} according to the rule \'safe\''
                         .format(values.dtype, a.dtype))
-
-    elif a.shape == values.shape:
-        a[mask] = values[mask]
 
     else:
         values = values.ravel()
