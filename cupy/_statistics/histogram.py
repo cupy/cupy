@@ -26,7 +26,7 @@ _histogram_kernel = _core.ElementwiseKernel(
     using index_t = decltype(bins)::index_t;
     index_t n_bins = static_cast<index_t>(n_bins_);
 
-    if (x < bins[0] or bins[n_bins - 1] < x) {
+    if (x != x or x < bins[0] or bins[n_bins - 1] < x) {
         return;
     }
     index_t high = n_bins - 1;
@@ -52,7 +52,7 @@ _weighted_histogram_kernel = _core.ElementwiseKernel(
     using index_t = decltype(bins)::index_t;
     index_t n_bins = static_cast<index_t>(n_bins_);
 
-    if (x < bins[0] or bins[n_bins - 1] < x) {
+    if (x != x or x < bins[0] or bins[n_bins - 1] < x) {
         return;
     }
     index_t high = n_bins - 1;
