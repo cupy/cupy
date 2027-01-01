@@ -56,13 +56,9 @@ __constant__ double MAXLOG = 7.09782712893383996732E2;
 #define NPY_SQRT1_2   0.707106781186547524400844362104849039  /* 1/sqrt(2) */
 
 // from /scipy/special/cephes/mconf.h
-#ifdef MAXITER
-#undef MAXITER
-#endif
-
-#define MAXITER 2000
-#define IGAM 1
-#define IGAMC 0
+#define CUPY_MAXITER 2000
+#define CUPY_IGAM 1
+#define CUPY_IGAMC 0
 #define SMALL 20
 #define LARGE 200
 #define SMALLRATIO 0.3
@@ -129,7 +125,7 @@ __noinline__ __device__ double log1pmx(double x)
         double term;
         double res = 0;
 
-        for(n = 2; n < MAXITER; n++) {
+        for(n = 2; n < CUPY_MAXITER; n++) {
             xfac *= -x;
             term = xfac / n;
             res += term;
@@ -458,7 +454,7 @@ __noinline__ __device__ double  asymptotic_series(double a, double x, int func)
     double sum = 0;
     double afac = 1;
 
-    if (func == IGAM) {
+    if (func == CUPY_IGAM) {
         sgn = -1;
     } else {
         sgn = 1;
@@ -514,7 +510,7 @@ __noinline__ __device__ double  igamc_series(double a, double x)
     double sum = 0;
     double term, logx;
 
-    for (n = 1; n < MAXITER; n++) {
+    for (n = 1; n < CUPY_MAXITER; n++) {
         fac *= -x / n;
         term = fac / (a + n);
         sum += term;
@@ -585,7 +581,7 @@ __noinline__ __device__ double  igamc_continued_fraction(double a, double x)
     qkm1 = z * x;
     ans = pkm1 / qkm1;
 
-    for (i = 0; i < MAXITER; i++) {
+    for (i = 0; i < CUPY_MAXITER; i++) {
         c += 1.0;
         y += 1.0;
         z += 2.0;
@@ -634,7 +630,7 @@ __noinline__ __device__ double  igam_series(double a, double x)
     c = 1.0;
     ans = 1.0;
 
-    for (i = 0; i < MAXITER; i++) {
+    for (i = 0; i < CUPY_MAXITER; i++) {
         r += 1.0;
         c *= x / r;
         ans += c;
@@ -673,9 +669,9 @@ __noinline__ __device__ double igamc(double a, double x)
     /* Asymptotic regime where a ~ x; see [2]. */
     absxma_a = fabs(x - a) / a;
     if ((a > SMALL) && (a < LARGE) && (absxma_a < SMALLRATIO)) {
-        return asymptotic_series(a, x, IGAMC);
+        return asymptotic_series(a, x, CUPY_IGAMC);
     } else if ((a > LARGE) && (absxma_a < LARGERATIO / sqrt(a))) {
-        return asymptotic_series(a, x, IGAMC);
+        return asymptotic_series(a, x, CUPY_IGAMC);
     }
 
     /* Everywhere else; see [2]. */
@@ -729,9 +725,9 @@ __noinline__ __device__ double igam(double a, double x)
     /* Asymptotic regime where a ~ x; see [2]. */
     absxma_a = fabs(x - a) / a;
     if ((a > SMALL) && (a < LARGE) && (absxma_a < SMALLRATIO)) {
-        return asymptotic_series(a, x, IGAM);
+        return asymptotic_series(a, x, CUPY_IGAM);
     } else if ((a > LARGE) && (absxma_a < LARGERATIO / sqrt(a))) {
-        return asymptotic_series(a, x, IGAM);
+        return asymptotic_series(a, x, CUPY_IGAM);
     }
 
     if ((x > 1.0) && (x > a)) {

@@ -122,7 +122,7 @@ ellipk = _core.create_ufunc(
 ellipj_preamble = """
 #include <cupy/math_constants.h>
 
-__constant__ double M_PI_2 = 1.57079632679489661923;
+__constant__ double CUPY_PI_2 = 1.57079632679489661923;
 
 static __device__ double ellipj(double u, double m, double* sn,
                                 double* cn, double *dn, double *ph)
@@ -159,7 +159,7 @@ static __device__ double ellipj(double u, double m, double* sn,
         phi = 1.0 / b;
         twon = b * sinh(u);
         *sn = t + ai * (twon - u) / (b * b);
-        *ph = 2.0 * atan(exp(u)) - M_PI_2 + ai * (twon - u) / b;
+        *ph = 2.0 * atan(exp(u)) - CUPY_PI_2 + ai * (twon - u) / b;
         ai *= t * phi;
         *cn = phi - ai * (twon - u);
         *dn = phi + ai * (twon + u);

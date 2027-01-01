@@ -102,7 +102,7 @@ rgamma_implementation = chbevl_implementation + """
 
 #include <cupy/math_constants.h>
 
-#define MAXLOG 7.09782712893383996732E2
+#define CUPY_MAXLOG 7.09782712893383996732E2
 #define NPY_PI 3.141592653589793238462643383279502884
 
 
@@ -157,10 +157,10 @@ __device__ double rgamma(double x)
             sign = -1;
         }
         y = log(w * z) - log(NPY_PI) + lgamma(w);
-        if (y < -MAXLOG) {
+        if (y < -CUPY_MAXLOG) {
             return sign * 0.0;
         }
-        if (y > MAXLOG) {
+        if (y > CUPY_MAXLOG) {
             return sign * CUDART_INF;
         }
         return sign * exp(y);

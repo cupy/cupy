@@ -34,7 +34,7 @@ __constant__ double MACHEP = 1.11022302462515654042E-16;  // 2**-53
 // defines from npy_math.h
 #define NPY_PI        3.141592653589793238462643383279502884  /* pi */
 
-#define MAXGAM 171.624376956302725
+#define CUPY_MAXGAM 171.624376956302725
 #define ASYMP_FACTOR 1e6
 """
 
@@ -77,7 +77,7 @@ __constant__ double LS2PI = 0.91893853320467274178;
 
 __constant__ double LOGPI = 1.14472988584940017414;
 
-#define MAXLGM 2.556348e305
+#define CUPY_MAXLGM 2.556348e305
 
 
 __noinline__ __device__ static double lgam_sgn(double x, int *sign)
@@ -150,7 +150,7 @@ __noinline__ __device__ static double lgam_sgn(double x, int *sign)
         return (log(z) + p);
     }
 
-    if (x > MAXLGM) {
+    if (x > CUPY_MAXLGM) {
         return (*sign * CUDART_INF);
     }
 
@@ -256,7 +256,8 @@ __noinline__ __device__ double beta(double a, double b)
     }
 
     y = a + b;
-    if (fabs(y) > MAXGAM || fabs(a) > MAXGAM || fabs(b) > MAXGAM) {
+    if (fabs(y) > CUPY_MAXGAM || fabs(a) > CUPY_MAXGAM
+        || fabs(b) > CUPY_MAXGAM) {
         int sgngam;
         y = lgam_sgn(y, &sgngam);
         sign *= sgngam;     /* keep track of the sign */
@@ -354,7 +355,8 @@ __noinline__ __device__ double lbeta(double a, double b)
     }
 
     y = a + b;
-    if (fabs(y) > MAXGAM || fabs(a) > MAXGAM || fabs(b) > MAXGAM) {
+    if (fabs(y) > CUPY_MAXGAM || fabs(a) > CUPY_MAXGAM
+        || fabs(b) > CUPY_MAXGAM) {
         int sgngam;
         y = lgam_sgn(y, &sgngam);
         sign *= sgngam;     /* keep track of the sign */
@@ -540,7 +542,7 @@ __noinline__ __device__ double incbet(double aa, double bb, double xx)
 
     y = a * log(x);
     t = b * log(xc);
-    if ((a + b) < MAXGAM && fabs(y) < MAXLOG && fabs(t) < MAXLOG) {
+    if ((a + b) < CUPY_MAXGAM && fabs(y) < MAXLOG && fabs(t) < MAXLOG) {
         t = pow(xc, b);
         t *= pow(x, a);
         t /= a;
@@ -773,7 +775,7 @@ __noinline__ __device__ static double pseries(double a, double b, double x)
     s += ai;
 
     u = a * log(x);
-    if ((a + b) < MAXGAM && fabs(u) < MAXLOG) {
+    if ((a + b) < CUPY_MAXGAM && fabs(u) < MAXLOG) {
         t = 1.0 / beta(a, b);
     s = s * t * pow(x, a);
     } else {
