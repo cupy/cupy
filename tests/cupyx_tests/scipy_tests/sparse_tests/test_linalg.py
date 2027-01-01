@@ -2434,7 +2434,8 @@ class TestLOBPCG:
         # This triggers the dense path because 8 < 2*5.
         A = self._generate_A_for_fiedler(8, 2, xp)
         X = self._generate_large_X_for_fiedler(8, 2, xp)
-        lobpcg_w, lobpcg_V = sp.linalg.lobpcg(A, X, largest=False)
+        lobpcg_w, lobpcg_V = sp.linalg.lobpcg(A, X, largest=True)
+        testing.assert_allclose(lobpcg_w, xp.linalg.eigvalsh(A)[-2:][::-1])
         return lobpcg_w, _eigen_vec_transform(lobpcg_V, xp)
 
     @testing.numpy_cupy_allclose(rtol=1e-5, atol=1e-5, sp_name='sp',
@@ -2468,7 +2469,8 @@ class TestLOBPCG:
         """
         A = self._generate_A_for_fiedler(12, 2, xp)
         X = self._generate_large_X_for_fiedler(12, 2, xp)
-        lobpcg_w, lobpcg_V = sp.linalg.lobpcg(A, X, largest=False)
+        lobpcg_w, lobpcg_V = sp.linalg.lobpcg(A, X, largest=True)
+        testing.assert_allclose(lobpcg_w, xp.linalg.eigvalsh(A)[-2:][::-1])
         return lobpcg_w, _eigen_vec_transform(lobpcg_V, xp)
 
     @testing.numpy_cupy_allclose(rtol=1e-5, atol=1e-5, sp_name='sp',
