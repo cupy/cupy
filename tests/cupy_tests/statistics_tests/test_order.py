@@ -462,6 +462,18 @@ class TestOrder:
         a = testing.shaped_random((2, 3), xp, dtype)
         return xp.ptp(a)
 
+    @pytest.mark.thread_unsafe(reason='Allocation too large.')
+    @testing.slow
+    def test_ptp_large_array(self):
+        # cuTENSOR 2.8.1 rejects min/max reductions at 2**29 elements.
+        try:
+            x = cupy.zeros(2**29, dtype=cupy.float32)
+        except MemoryError:
+            pytest.skip('Not enough GPU memory for the large array')
+        x[0] = -3
+        x[-1] = 8
+        assert cupy.ptp(x).item() == 11
+
     @testing.for_all_dtypes(no_bool=True)
     @testing.numpy_cupy_allclose()
     def test_ptp_axis_large(self, xp, dtype):
