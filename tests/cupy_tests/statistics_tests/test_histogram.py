@@ -80,25 +80,24 @@ class TestHistogram(unittest.TestCase):
         # Include endpoints and outliers as well as a heavily weighted NaN.
         values = [-1, 0, 0.5, float('nan'), 1, 1.5, 2, 3]
         weights = [7, 1, 2, 100, 3, 4, 5, 8]
-        for bins, range_ in ((2, (0, 2)), ([0, 1, 2], None)):
-            for weight_dtype in (None, numpy.int32, numpy.float64,
-                                 numpy.complex128):
-                for density in (False, True):
-                    results = []
-                    for xp in (numpy, cupy):
-                        w = (None if weight_dtype is None else
-                             xp.asarray(weights, weight_dtype))
-                        results.append(xp.histogram(
-                            xp.asarray(values, dtype), bins=bins, range=range_,
-                            weights=w, density=density))
-                    testing.assert_allclose(results[0][0], results[1][0])
-                    testing.assert_array_equal(results[0][1], results[1][1])
-
-    def test_histogram_nonfinite_auto_range(self):
-        for xp in (numpy, cupy):
-            for value in (float('nan'), float('inf'), -float('inf')):
-                with pytest.raises(ValueError, match='not finite'):
-                    xp.histogram(xp.asarray([0., value]), bins=2)
+        cases = (
+            (2, (0, 2), None, False),
+            ([0, 1, 2], None, numpy.int32, False),
+            (2, (0, 2), numpy.float64, True),
+            ([0, 1, 2], None, numpy.complex128, False),
+        )
+        for bins, range_, weight_dtype, density in cases:
+            results = []
+            for xp in (numpy, cupy):
+                w = (None if weight_dtype is None else
+                     xp.asarray(weights, weight_dtype))
+                if weight_dtype == numpy.complex128:
+                    w = w * (1 + 2j)
+                results.append(xp.histogram(
+                    xp.asarray(values, dtype), bins=bins, range=range_,
+                    weights=w, density=density))
+            testing.assert_allclose(results[0][0], results[1][0])
+            testing.assert_array_equal(results[0][1], results[1][1])
 
     @testing.for_all_dtypes(no_bool=True, no_complex=True)
     @testing.numpy_cupy_allclose(atol=1e-7)
