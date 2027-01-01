@@ -26,6 +26,7 @@ Bessel functions
    i1e
    spherical_yn
    wright_bessel
+   log_wright_bessel
 
 
 Raw statistical functions
