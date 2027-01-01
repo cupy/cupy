@@ -181,7 +181,7 @@ jobs:
 
       - name: Restore CuPy kernel cache
         id: kernel-cache
-        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/cupy_kernel_cache
           key: cupy-kernel-cache-v1-${{ inputs.host-platform }}-${{ matrix.GPU }}-cu${{ env.TEST_CUDA_MAJOR }}.${{ env.TEST_CUDA_MINOR }}-${{ github.run_id }}-${{ github.run_attempt }}-py${{ matrix.PY_VER }}
@@ -259,7 +259,7 @@ jobs:
 
       - name: Save CuPy kernel cache
         if: ${{ always() && steps.kernel-cache.outcome == 'success' && steps.kernel-cache-trim.outputs.changed == 'true' }}
-        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7  # v5.0.4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/cupy_kernel_cache
