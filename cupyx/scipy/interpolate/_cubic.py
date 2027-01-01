@@ -491,15 +491,20 @@ def _validate_bc(bc_type, y, expected_deriv_shape, axis):
 # XXX: upstream to scipy? (careful with splPrep)
 
 
-def _from_spline(spl):
-    """PPoly.from_spline replacement which handles y.ndim > 1."""
+def _from_spline(spl, x):
+    """PPoly.from_spline replacement which handles y.ndim > 1.
+
+    The breakpoints are ``x``, which must contain all the interior knots of
+    ``spl``, so that the spline is one polynomial between consecutive points.
+    """
     t, c, k = spl.tck
     axis = spl.axis
-    cvals = cupy.empty((k+1, len(t)-1) + c.shape[1:], dtype=c.dtype)
+    x = x.astype(t.dtype, copy=False)
+    cvals = cupy.empty((k+1, len(x)-1) + c.shape[1:], dtype=c.dtype)
 
     # convert: here axis=0 because spl(x) rolls the interpolation axis back
     for m in range(k, -1, -1):
-        ym = spl(t[:-1], nu=m)
+        ym = spl(x[:-1], nu=m)
         ym = cupy.moveaxis(ym, axis, 0)
         cvals[k - m, ...] = ym / spec.gamma(m+1)
 
@@ -508,7 +513,7 @@ def _from_spline(spl):
     cvals_ = cupy.moveaxis(cvals, 0, axis+1)
     cvals_ = cupy.moveaxis(cvals_, 0, axis+1)
 
-    pp = PPoly(cvals_, t, axis=axis)
+    pp = PPoly(cvals_, x, axis=axis)
     return pp
 
 
@@ -688,11 +693,14 @@ class CubicSpline(CubicHermiteSpline):
 
             # actually do the work
             spl = make_interp_spline(x, y, k=3, axis=axis, bc_type=bc_type)
-            pp = _from_spline(spl)
+            pp = _from_spline(spl, x)
             self.x = pp.x
             self.c = pp.c
             self.axis = pp.axis
 
             if extrapolate is None:
-                extrapolate = True
+                if isinstance(bc_type, str) and bc_type == 'periodic':
+                    extrapolate = 'periodic'
+                else:
+                    extrapolate = True
             self.extrapolate = extrapolate
