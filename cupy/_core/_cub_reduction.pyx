@@ -284,13 +284,14 @@ cdef str _get_cub_header_include():
 
 # make it cpdef'd for unit tests
 cpdef inline tuple _can_use_cub_block_reduction(
-        list in_args, list out_args, tuple reduce_axis, tuple out_axis):
+        list in_args, list out_args, tuple reduce_axis, tuple out_axis,
+        bint out_from_user=False):
     '''
     If CUB BlockReduce can be used, this function returns a tuple of the needed
     parameters, otherwise returns None.
     '''
     cdef tuple axis_permutes_cub
-    cdef _ndarray_base in_arr
+    cdef _ndarray_base in_arr, out_arr
     cdef Py_ssize_t contiguous_size = 1
     cdef str order
 
@@ -305,6 +306,7 @@ cpdef inline tuple _can_use_cub_block_reduction(
         return None
 
     in_arr = in_args[0]
+    out_arr = out_args[0]
 
     # the axes might not be sorted when we arrive here...
     reduce_axis = tuple(sorted(reduce_axis))
@@ -330,6 +332,16 @@ cpdef inline tuple _can_use_cub_block_reduction(
 
     # full-reduction of N-D array: need to invoke the kernel twice
     cdef bint full_reduction = True if len(out_axis) == 0 else False
+
+    # The CUB block kernel writes results linearly to out0[blockIdx.x], so
+    # partial reductions require out_arr to match the segment order (unless
+    # out_arr was freshly allocated and can have its strides set to F-order).
+    if not full_reduction:
+        if order == 'C':
+            if not out_arr._c_contiguous:
+                return None
+        elif out_from_user and not out_arr._f_contiguous:
+            return None
 
     # check if the number of elements is too large
     # (ref: cupy/cupy#3309 for CUB limit)
@@ -612,7 +624,7 @@ cdef bint _try_to_call_cub_reduction(
         map_expr, reduce_expr, post_map_expr,
         reduce_type, _kernel._TypeMap type_map,
         tuple reduce_axis, tuple out_axis, const shape_t& out_shape,
-        _ndarray_base ret) except *:
+        _ndarray_base ret, bint out_from_user=False) except *:
     """Try to use cub.
 
     Updates `ret` and returns a boolean value whether cub is used.
@@ -628,7 +640,7 @@ cdef bint _try_to_call_cub_reduction(
 
     # decide to use CUB or not
     can_use_cub = _can_use_cub_block_reduction(
-        in_args, out_args, reduce_axis, out_axis)
+        in_args, out_args, reduce_axis, out_axis, out_from_user)
 
     if can_use_cub is None:
         return False
@@ -638,7 +650,7 @@ cdef bint _try_to_call_cub_reduction(
     in_shape = _reduction._set_permuted_args(
         in_args, axis_permutes, a_shape, self.in_params)
 
-    if in_args[0]._f_contiguous:
+    if not out_from_user and not full_reduction and in_args[0]._f_contiguous:
         ret._set_contiguous_strides(ret.dtype.itemsize, False)
         out_args[0] = ret
 
