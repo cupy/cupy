@@ -198,6 +198,21 @@ class TestResize(unittest.TestCase):
 
 class TestUnique:
 
+    @testing.for_int_dtypes(no_bool=True)
+    @testing.numpy_cupy_array_equal()
+    def test_unique_integer_strided(self, xp, dtype):
+        info = xp.iinfo(dtype)
+        a = xp.array([info.max, 1, info.min, 2, info.max, 3, 1], dtype)
+        return xp.unique(a[::-2]), a
+
+    @pytest.mark.parametrize('values', [[3], [2, 0, 1], [7] * 4096])
+    def test_unique_integer_owns_result(self, values):
+        a = cupy.array(values, dtype=cupy.int32)
+        result = cupy.unique(a)
+        assert result.base is None
+        testing.assert_array_equal(result, sorted(set(values)))
+        testing.assert_array_equal(a, values)
+
     @testing.for_all_dtypes(no_float16=True, no_bool=True, no_complex=True)
     @testing.numpy_cupy_array_equal()
     def test_unique_no_axis(self, xp, dtype):

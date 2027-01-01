@@ -61,6 +61,7 @@ cdef extern from 'cupy_thrust.h' nogil:
     # letting thrust silently operate on garbage memory.  See cupy/cupy#9894.
     void thrust_sort(int, void *, size_t *, const vector.vector[ptrdiff_t]&,
                      intptr_t, void *, bint) except +
+    size_t thrust_unique(int, void *, size_t, intptr_t, void *) except +
     void thrust_lexsort(
         int, size_t *, void *, size_t, size_t, intptr_t, void *) except +
     void thrust_argsort(
@@ -104,6 +105,16 @@ cpdef sort(dtype, intptr_t data_start, intptr_t keys_start,
     with nogil:
         thrust_sort(
             dtype_id, _data_start, _keys_start, shape, _strm, mem, descending)
+
+
+cpdef size_t unique(dtype, intptr_t data_start, size_t size) except? -1:
+    """Compact sorted integers in place and return the number of values."""
+    cdef int dtype_id = common._get_dtype_id(dtype)
+    cdef intptr_t _strm = stream.get_current_stream_ptr()
+    cdef _MemoryManager mem_obj = _MemoryManager()
+    with nogil:
+        return thrust_unique(
+            dtype_id, <void*>data_start, size, _strm, <void*>mem_obj)
 
 
 cpdef lexsort(dtype, intptr_t idx_start, intptr_t keys_start,
