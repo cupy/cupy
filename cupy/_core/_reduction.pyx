@@ -343,6 +343,7 @@ cdef class _AbstractReductionKernel:
             out_axis = _sort_axis(out_axis, strides)
 
         out_shape = _get_out_shape(in_shape, reduce_axis, out_axis, keepdims)
+        user_outs = kargs.out_args
         self._create_out_args(kargs, out_types, out_shape)
         ret = kargs.get_out(0)  # result(), always one argument
         if ret.size == 0:
@@ -387,7 +388,7 @@ cdef class _AbstractReductionKernel:
                     self, in_args, out_args, in_shape, stream,
                     optimize_context, key, map_expr, reduce_expr,
                     post_map_expr, reduce_type, type_map, reduce_axis,
-                    out_axis, out_shape, ret)
+                    out_axis, out_shape, ret, user_outs)
                 if cub_success:
                     return ret
 
