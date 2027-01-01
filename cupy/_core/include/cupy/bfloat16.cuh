@@ -19,6 +19,7 @@ class bfloat16 {
 private:
   __nv_bfloat16 data_;
 public:
+  typedef __nv_bfloat16 native_type;
   // Default constructor
   __device__ bfloat16() : data_() {}
   __device__ bfloat16(const __nv_bfloat16 &v) : data_(v) {}
@@ -53,6 +54,7 @@ public:
 #endif
 
   __device__ operator float() const {return float(data_);}
+  __device__ native_type _as_native() const { return data_; }
 
   // From float16: using template so it's ok if float16 is undefined
   template<typename T,

@@ -30,7 +30,7 @@ def _set_dtype_to_astype_dict():
     for t in dtype_list:
         name = 'astype_{}'.format(t)
         rules = tuple(['{}->{}'.format(s.char, t.char) for s in dtype_list])
-        command = 'out0 = static_cast< {} >(in0)'.format(get_typename(t))
+        command = 'out0 = cupy::cast< {} >(in0)'.format(get_typename(t))
         dtype_to_astype_dict[t] = core.create_ufunc(name, rules, command)
 
     # Update the global variable after dict is fully populated:

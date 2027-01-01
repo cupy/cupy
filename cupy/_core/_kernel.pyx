@@ -21,7 +21,7 @@ from cupy.cuda cimport texture
 from cupy._core cimport _accelerator
 from cupy._core cimport _carray
 from cupy._core cimport _scalar
-from cupy._core._dtype cimport get_dtype, _raise_if_invalid_cast
+from cupy._core._dtype cimport get_dtype, get_kind, _raise_if_invalid_cast
 from cupy._core._memory_range cimport may_share_bounds
 from cupy._core._scalar import get_typename as _get_typename
 from cupy._core cimport core
@@ -1480,10 +1480,11 @@ cdef class ElementwiseKernel:
 
 
 cdef str fix_cast_expr(src_type, dst_type, str expr):
-    src_kind = get_dtype(src_type).kind
-    dst_kind = get_dtype(dst_type).kind
+    cdef char src_kind = get_kind(src_type)
+    cdef char dst_kind = get_kind(dst_type)
+    cdef str dst_name = _scalar.get_typename(dst_type, set())
     if src_kind == dst_kind:
-        return expr
+        return f'cupy::cast<{dst_name}>({expr})'
     if src_kind == 'b':
         # HIP has an issue with bool conversions detailed below
         if runtime._is_hip_environment:
@@ -1494,8 +1495,8 @@ cdef str fix_cast_expr(src_type, dst_type, str expr):
         if dst_kind == 'b':
             return f'({expr}) != {_scalar.get_typename(src_type)}()'
         else:  # dst_kind in 'iuf' (int, uint, float)
-            return f'({expr}).real()'
-    return expr
+            return f'cupy::cast<{dst_name}>(({expr}).real())'
+    return f'cupy::cast<{dst_name}>({expr})'
 
 
 cdef function.Function _get_ufunc_kernel(

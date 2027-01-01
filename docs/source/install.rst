@@ -452,6 +452,11 @@ The following ROCm libraries are required:
 
   $ sudo apt install hipblas hipsparse rocsparse rocrand hiprand rocthrust rocsolver rocfft hipfft hipcub rocprim rccl roctracer-dev
 
+Using ``complex32`` or ``bcomplex32`` on ROCm additionally requires installed
+libhipcxx headers for runtime compilation. These headers are not bundled
+with CuPy. They are searched for under ``ROCM_HOME/include``, including its
+``hipccl`` and ``libhipcxx`` subdirectories.
+
 Environment Variables
 ~~~~~~~~~~~~~~~~~~~~~
 

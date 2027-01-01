@@ -155,10 +155,10 @@ class _FusionOp(object):
         ctypes = [get_typename(t, type_decls) for t in self.dtypes]
         args_list = list(zip(self.args, args_sub, ctypes))
         code = '// op  # {}\n'.format(self.index)
-        code += ''.join('{} = static_cast< {} >(v{});\n'.format(s, t, v.index)
+        code += ''.join('{} = cupy::cast< {} >(v{});\n'.format(s, t, v.index)
                         for v, s, t in args_list)
         code += self.submodule.fcall(args_sub)
-        code += ''.join('v{} = static_cast< {} >({});\n'.format(
+        code += ''.join('v{} = cupy::cast< {} >({});\n'.format(
             v.index, get_typename(v.dtype, type_decls), s)
             for v, s, _ in
             args_list[len(self.submodule.in_params):])
@@ -987,7 +987,7 @@ def _create_astype_ufunc(dtype):
     name = 'astype_{}'.format(dtype)
     rules = tuple(['{}->{}'.format(cast_from.char, dtype.char)
                    for cast_from in _dtype_list])
-    command = 'out0 = static_cast< {} >(in0)'.format(get_typename(dtype))
+    command = 'out0 = cupy::cast< {} >(in0)'.format(get_typename(dtype))
     return core.create_ufunc(name, rules, command)
 
 
