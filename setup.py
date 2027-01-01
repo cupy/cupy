@@ -98,7 +98,7 @@ optional_dependencies = {
 }
 setup_requires = []
 if not ctx.use_hip:
-    dependencies.append("cuda-pathfinder>=1.3.4,==1.*")
+    dependencies.append("cuda-pathfinder>=1.7.0,==1.*")
     if ctx.use_cuda_python:
         with open(os.path.join(source_root, 'pyproject.toml'), 'rb') as f:
             cuda_python_floors = tomllib.load(f)['tool']['cupy']['cuda-python']

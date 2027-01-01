@@ -98,6 +98,9 @@ if [[ "${LOCAL_CTK}" == "1" ]]; then
   python -m pip install -v "${pip_wheel}[all,test]" "${test_pkgs[@]}"
 else
   ctk_extras="cudart,nvrtc,nvcc,cublas,cufft,cusolver,cusparse,curand,nvjitlink"
+  if [[ "${TEST_CUDA_MAJOR}" -ge 13 ]]; then
+    ctk_extras+=",crt"
+  fi
   python -m pip install -v "${pip_wheel}[all,test,ctk]" "cuda-toolkit[${ctk_extras}]==${CUDA_VER}" "${test_pkgs[@]}"
 fi
 

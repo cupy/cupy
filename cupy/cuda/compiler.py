@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import math
 import os
 import platform
@@ -241,6 +242,15 @@ def _get_cudadevrt_path():
     if _cudadevrt is not None:
         return _cudadevrt
 
+    from cuda.pathfinder import StaticLibNotFoundError, find_static_lib
+
+    try:
+        _cudadevrt = find_static_lib('cudadevrt')
+        return _cudadevrt
+    except StaticLibNotFoundError:
+        pass
+
+    # Fallback for system /usr/local/cuda when CUDA_PATH/CUDA_HOME is unset.
     # defer import to here to avoid circular dependency
     from cupy.cuda import get_cuda_path
     global _win32
@@ -266,7 +276,42 @@ def _get_cudadevrt_path():
         raise RuntimeError(
             'Relocatable PTX code is requested, but cudadevrt '
             'is not found.')
+    _cudadevrt = cudadevrt
     return cudadevrt
+
+
+@functools.cache
+def _get_toolkit_header_key(include_dirs):
+    """Fingerprint toolkit header directories by content, not path.
+
+    Hashes a small set of representative headers (version/math/type defs) so
+    identical CTK headers in different locations (e.g. different Python venvs'
+    site-packages) share kernel cache keys while header updates still
+    invalidate the cache.
+    """
+    sample_headers = (
+        'cuda.h',
+        'cuda_runtime_api.h',
+        'cuda_fp16.h',
+        'cuda_bf16.h',
+    )
+    parts = []
+    for inc_dir in include_dirs:
+        found_any = False
+        for rel in sample_headers:
+            path = os.path.join(inc_dir, rel)
+            try:
+                with open(path, 'rb') as f:
+                    data = f.read()
+            except OSError:
+                continue
+            found_any = True
+            parts.append(rel.encode('ascii'))
+            parts.append(data)
+        if not found_any:
+            # Unknown/synthetic include directory: fall back to the path.
+            parts.append(inc_dir.encode('utf-8'))
+    return _hash_hexdigest(*parts) if parts else ''
 
 
 def _remove_rdc_option(options):
@@ -684,8 +729,15 @@ def _compile_with_cache_cuda(
 
     header_cache_key = _header_cache_keys.get_cache_key(
         source, options, jitify=jitify)
+
+    toolkit_include_options = ()
+    toolkit_header_key = ''
     if use_toolkit_headers:
-        options = _core.add_runtime_include_dirs(options)
+        toolkit_include_options = _core.add_runtime_include_dirs(())
+        toolkit_dirs = tuple(
+            opt[2:] for opt in toolkit_include_options if opt.startswith('-I')
+        )
+        toolkit_header_key = _get_toolkit_header_key(toolkit_dirs)
 
     options += ('-ftz=true',)
     if to_ltoir:
@@ -695,9 +747,13 @@ def _compile_with_cache_cuda(
 
     # TODO(leofang): technically we shouldn't use _get_nvrtc_version here if
     # the backend is not nvrtc
-    env = ((arch, options, _get_nvrtc_version(), backend, use_bundled_headers)
+    # Toolkit and bundled headers are content-hashed independently of their
+    # install path so kernel caches can be shared across Python versions/venvs.
+    env = ((arch, options, _get_nvrtc_version(), backend, use_bundled_headers,
+            toolkit_header_key)
            + _get_arch_for_options_for_nvrtc(arch))
-    # Bundled headers are content-hashed independently of their install path.
+    if toolkit_include_options:
+        options += toolkit_include_options
     if use_bundled_headers:
         options = _core.add_cupy_include_dirs(options)
     base = _empty_file_preprocess_cache.get(env, None)

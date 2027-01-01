@@ -206,7 +206,8 @@ class TestHeaderCache:
         return cache, save
 
     @pytest.mark.parametrize('bundled', [False, True])
-    def test_injected_options_and_cache_paths(self, bundled, monkeypatch):
+    def test_injected_options_and_cache_paths(
+            self, bundled, tmp_path, monkeypatch):
         from cupy._core import core
 
         # A cached LTO payload exercises the compiler's key construction and
@@ -220,7 +221,20 @@ class TestHeaderCache:
         monkeypatch.setattr(compiler, '_get_nvrtc_version', lambda: (13, 0))
         monkeypatch.setattr(compiler, '_get_arch_for_options_for_nvrtc',
                             lambda arch: ('-arch=compute_80', 'ptx'))
-        paths = {'bundled': '/first/cupy', 'runtime': '/cuda/include'}
+        compiler._get_toolkit_header_key.cache_clear()
+
+        rt_a = tmp_path / 'py312' / 'include'
+        rt_b = tmp_path / 'py314' / 'include'
+        rt_c = tmp_path / 'other_ver' / 'include'
+        for d, content in (
+            (rt_a, b'#define CUDA_VERSION 13050\n'),
+            (rt_b, b'#define CUDA_VERSION 13050\n'),
+            (rt_c, b'#define CUDA_VERSION 13000\n'),
+        ):
+            d.mkdir(parents=True)
+            (d / 'cuda.h').write_bytes(content)
+
+        paths = {'bundled': '/first/cupy', 'runtime': str(rt_a)}
         monkeypatch.setattr(core, 'add_cupy_include_dirs',
                             lambda opts: (f'-I{paths["bundled"]}',) + opts)
         monkeypatch.setattr(core, 'add_runtime_include_dirs',
@@ -233,14 +247,20 @@ class TestHeaderCache:
 
         assert compile() == b'cached LTO'
         injected = preprocess.call_args.args[1]
-        assert '-I/cuda/include' in injected
+        assert f'-I{rt_a}' in injected
         assert ('-I/first/cupy' in injected) == bundled
         paths['bundled'] = '/second/cupy'
         compile()
         assert backend.load.call_args_list[0] == backend.load.call_args_list[1]
-        paths['runtime'] = '/other/cuda/include'
+        # Identical toolkit headers at a different path (e.g. another Python
+        # venv's site-packages) must produce the same kernel cache key.
+        paths['runtime'] = str(rt_b)
         compile()
-        assert backend.load.call_args_list[1] != backend.load.call_args_list[2]
+        assert backend.load.call_args_list[1] == backend.load.call_args_list[2]
+        # Different toolkit header contents must invalidate the key.
+        paths['runtime'] = str(rt_c)
+        compile()
+        assert backend.load.call_args_list[2] != backend.load.call_args_list[3]
 
     @pytest.mark.parametrize('header,group', [
         ('cupy/float16.cuh', 'float16'),
@@ -297,12 +317,26 @@ class TestHeaderCache:
 
 
 @pytest.mark.thread_unsafe(reason="Patches compiler globals and platform.")
+def test_get_cudadevrt_path_uses_pathfinder(monkeypatch):
+    import cuda.pathfinder
+
+    monkeypatch.setattr(compiler, '_cudadevrt', None)
+    monkeypatch.setattr(
+        cuda.pathfinder, 'find_static_lib',
+        lambda name: f'/wheel/lib/{name}.a',
+    )
+    assert compiler._get_cudadevrt_path() == '/wheel/lib/cudadevrt.a'
+
+
+@pytest.mark.thread_unsafe(reason="Patches compiler globals and platform.")
 @pytest.mark.parametrize('machine,expected_arch', [
     ('AMD64', 'x64'),
     ('ARM64', 'arm64'),
 ])
 def test_get_cudadevrt_path_windows(
         monkeypatch, tmp_path, machine, expected_arch):
+    import cuda.pathfinder
+
     expected = tmp_path / 'lib' / expected_arch / 'cudadevrt.lib'
     expected.parent.mkdir(parents=True)
     expected.write_bytes(b'')
@@ -310,6 +344,10 @@ def test_get_cudadevrt_path_windows(
     monkeypatch.setattr(compiler, '_win32', True)
     monkeypatch.setattr(compiler.platform, 'machine', lambda: machine)
     monkeypatch.setattr(cupy.cuda, 'get_cuda_path', lambda: str(tmp_path))
+    monkeypatch.setattr(
+        cuda.pathfinder, 'find_static_lib',
+        mock.Mock(side_effect=cuda.pathfinder.StaticLibNotFoundError('miss')),
+    )
     assert compiler._get_cudadevrt_path() == (
         f'{tmp_path}/lib/{expected_arch}/cudadevrt.lib'
     )
