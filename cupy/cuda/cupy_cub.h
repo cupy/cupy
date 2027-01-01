@@ -23,6 +23,7 @@
 #define cudaStream_t hipStream_t
 #endif
 
+int cub_device_memcpy_batched(void*, size_t&, void*, int, cudaStream_t);
 void cub_device_reduce(void*, size_t&, void*, void*, int, cudaStream_t, int, int);
 void cub_device_segmented_reduce(void*, size_t&, void*, void*, int, int, cudaStream_t, int, int);
 void cub_device_scan(void*, size_t&, void*, void*, int, cudaStream_t, int, int);

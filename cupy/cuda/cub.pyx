@@ -3,6 +3,7 @@
 """Wrapper of CUB functions for CuPy API."""
 
 from cpython cimport sequence
+from libc.limits cimport INT_MAX
 from libc.stdint cimport intptr_t
 
 from cupy_backends.cuda.api cimport runtime
@@ -50,6 +51,7 @@ CUB_sum_support_dtype = {}
 
 cdef extern from 'cupy_cub.h' nogil:
     ctypedef void* Stream_t 'cudaStream_t'
+    int cub_device_memcpy_batched(void*, size_t&, void*, int, Stream_t)
 
     void cub_device_reduce(void*, size_t&, void*, void*, int, Stream_t,
                            int, int)
@@ -83,6 +85,52 @@ available = True
 
 # Expose enum members under this namespace
 globals().update(getattr(cupy_cub_op, '__members__'))
+
+
+cdef bint _try_batched_copy(list arrays, _ndarray_base out) except -1:
+    cdef int device_id = device.get_device_id()
+    cdef Py_ssize_t i, n = len(arrays)
+    if (runtime._is_hip_environment or not out._c_contiguous or
+            out.size == 0 or out.data.device_id != device_id or
+            n > INT_MAX // 2):
+        return False
+
+    cdef size_t start = out.data.ptr
+    cdef size_t dst = start
+    cdef size_t itemsize = out.dtype.itemsize
+    cdef size_t end = start + out.size * itemsize
+    cdef size_t src, size
+    cdef _ndarray_base a, buffers
+    # Transfer the input pointers, output pointers and byte counts together.
+    cdef size_t[::1] batch = numpy.empty(3 * n, dtype=numpy.uintp)
+    for i, a in enumerate(arrays):
+        if (not a._c_contiguous or a.size == 0 or
+                a.data.device_id != device_id):
+            return False
+        src = a.data.ptr
+        size = a.size * itemsize
+        if src < end and src + size > start:
+            return False
+        batch[i] = src
+        batch[n + i] = dst
+        batch[2 * n + i] = size
+        dst += size
+
+    if dst != end:
+        return False
+    buffers = _core.array(batch)
+    cdef Stream_t s = <Stream_t>stream.get_current_stream_ptr()
+    cdef void* ptr = <void*>buffers.data.ptr
+    cdef size_t ws_size = 0
+    cdef int status
+    runtime.check_status(cub_device_memcpy_batched(
+        NULL, ws_size, ptr, <int>n, s))
+    cdef memory.MemoryPointer ws = memory.alloc(ws_size)
+    with nogil:
+        status = cub_device_memcpy_batched(
+            <void*>ws.ptr, ws_size, ptr, <int>n, s)
+    runtime.check_status(status)
+    return True
 
 
 def get_build_version():

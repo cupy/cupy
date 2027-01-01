@@ -17,5 +17,7 @@ cpdef cub_reduction(_ndarray_base arr, op,
                     axis=*, dtype=*, _ndarray_base out=*, keepdims=*)
 cpdef cub_scan(_ndarray_base arr, op)
 
+cdef bint _try_batched_copy(list arrays, _ndarray_base out) except -1
+
 cpdef bint _cub_device_segmented_reduce_axis_compatible(
         tuple, Py_ssize_t, str) except -1

@@ -15,12 +15,13 @@ cimport cython  # NOQA
 from libcpp cimport vector
 
 from cupy._core._dtype cimport get_dtype, _raise_if_invalid_cast
-from cupy._core cimport core
+from cupy._core cimport _accelerator, core
 from cupy._core.core cimport _ndarray_base
 from cupy._core.core cimport _convert_from_cupy_like
 from cupy._core cimport internal
 from cupy._core._kernel cimport _check_peer_access
 
+from cupy.cuda cimport cub
 from cupy.cuda import device
 
 
@@ -758,6 +759,12 @@ cpdef _ndarray_base _concatenate(
             total_bytes += a.size * itemsize
 
         if all_same_type and total_bytes < threshold_size * len(arrays):
+            # A contiguous axis-0 input maps to one output byte range.
+            if (axis == 0 and not same_shape_and_contiguous and
+                    _accelerator.ACCELERATOR_CUB in
+                    _accelerator._routine_accelerators and
+                    cub._try_batched_copy(arrays, out)):
+                return out
             return _concatenate_single_kernel(
                 arrays, axis, shape, dtype, same_shape_and_contiguous, out)
 
