@@ -528,8 +528,10 @@ def spsolve(A, b):
 
     cusparse._check_int32_indices(A, 'spsolve')
 
+    dtype = cupy.result_type(A.dtype, b.dtype, numpy.float32)
+    A = A.astype(dtype, copy=False)
     A.sum_duplicates()
-    b = b.astype(A.dtype, copy=False)
+    b = b.astype(dtype, copy=False)
 
     if b.ndim > 1:
         res = cupy.empty_like(b)
