@@ -35,6 +35,28 @@ cdef extern from "Python.h":
     int PyGC_IsEnabled()
 
 
+cdef extern from *:
+    # PyWeakref_GetRef is only in the limited API from 3.13.
+    """
+    #if defined(Py_LIMITED_API) && Py_LIMITED_API+0 < 0x030D0000
+    static int cupy_PyWeakref_GetRef(PyObject *ref, PyObject **pobj)
+    {
+        PyObject *obj = PyObject_CallNoArgs(ref);
+        if (obj == Py_None) {
+            Py_DECREF(obj);
+            *pobj = NULL;
+            return 0;
+        }
+        *pobj = obj;
+        return obj == NULL ? -1 : 1;
+    }
+    #else
+    #define cupy_PyWeakref_GetRef PyWeakref_GetRef
+    #endif
+    """
+    int cupy_PyWeakref_GetRef(object ref, cpython.PyObject** pobj)
+
+
 # cudaMalloc() is aligned to at least 512 bytes
 # cf. https://gist.github.com/sonots/41daaa6432b1c8b27ef782cd14064269
 cdef const int ALLOCATION_UNIT_SIZE = 512
@@ -1003,7 +1025,7 @@ cdef class PooledMemory(BaseMemory):
         if ptr == 0:
             return
         self.ptr = 0
-        if cpython.PyWeakref_GetRef(self.pool, &pool_ref) == 1:
+        if cupy_PyWeakref_GetRef(self.pool, &pool_ref) == 1:
             pool = <object>pool_ref
             cpython.Py_DECREF(pool)  # pool_ref owned a reference
         else:
@@ -1286,7 +1308,7 @@ cdef class SingleDeviceMemoryPool:
         cdef _Arena arena
         ref = self._arenas.get(stream_ident, None)
         if ref is not None:
-            if cpython.PyWeakref_GetRef(ref, &ret) == 1:
+            if cupy_PyWeakref_GetRef(ref, &ret) == 1:
                 arena = <_Arena>ret
                 cpython.Py_DECREF(arena)  # ret owned a reference
                 return arena

@@ -570,7 +570,7 @@ cdef class Plan1d:
 
         try:
             dev = runtime.getDevice()
-        except Exception as e:
+        except Exception:
             # hack: the runtime module is purged at interpreter shutdown,
             # since this is not a __del__ method, we can't use
             # cupy._util.is_shutting_down()...

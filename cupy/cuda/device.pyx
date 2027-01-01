@@ -1,5 +1,7 @@
 # distutils: language = c++
 
+cimport cython
+
 import threading
 
 from cupy._core import syncdetect
@@ -154,6 +156,7 @@ cdef class Device:
         else:
             self.id = int(device)
 
+    @cython.binding(True)
     @classmethod
     def from_pci_bus_id(cls, pci_bus_id):
         """Returns a new device instance based on a PCI Bus ID
