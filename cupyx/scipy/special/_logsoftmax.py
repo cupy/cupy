@@ -10,7 +10,12 @@ _log_softmax_kernel = cp._core.ReductionKernel(
     'a + b',
     'y = log(a)',
     '0',
-    name='log_softmax'
+    name='log_softmax',
+    # Sum in float32 to avoid overflow before taking the log for float16.
+    reduce_type=(
+        'cupy::type_traits::conditional<'
+        'cupy::type_traits::is_same<T, float16>::value, float, T>::type'
+    ),
 )
 
 

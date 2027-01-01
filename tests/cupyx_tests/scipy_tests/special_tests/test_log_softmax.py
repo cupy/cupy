@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import pytest
 
 import cupy
@@ -38,7 +40,7 @@ class TestLogSoftmax:
         return scp.special.log_softmax(a)
 
     @testing.for_all_dtypes(no_bool=True)
-    @testing.numpy_cupy_allclose(scipy_name='scp', atol=atol, rtol=rtol)
+    @testing.numpy_cupy_allclose(scipy_name='scp', atol=atol, rtol=rtol_low)
     def test_log_softmax_2d(self, xp, scp, dtype):
         if xp.dtype(dtype).kind == 'u':
             # Unsigned integers make underflows in numpy (eventually seen as
@@ -66,3 +68,13 @@ class TestLogSoftmax:
             pytest.skip()
         a = testing.shaped_random((2, 3, 4), xp, dtype)
         return scp.special.log_softmax(a, axis=1)
+
+
+@pytest.mark.parametrize('shape, axis', [((65536,), None), ((2, 128256), -1)])
+@testing.for_dtypes([cupy.float16, cupy.int8, cupy.uint8])
+def test_log_softmax_large_reduction(shape, axis, dtype):
+    x = cupy.zeros(shape, dtype=dtype)
+    result = cupyx.scipy.special.log_softmax(x, axis=axis)
+    assert result.shape == x.shape
+    assert result.dtype == cupy.float16
+    testing.assert_allclose(result, -math.log(shape[-1]), rtol=1e-3)
