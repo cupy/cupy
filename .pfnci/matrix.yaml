@@ -744,7 +744,8 @@
   cutensor: "2.4"
   cusparselt: null
   python: "3.14"
-  numpy: "2.4"
+  # NumPy 2.5 runs the descending sort tests with cuda_compute.
+  numpy: "2.5"
   scipy: "1.16"
   optuna: "4"
   mpi4py: null

@@ -272,13 +272,8 @@ def _run_merge_sort(compute, family, key, keys_in, keys_out, comparator,
     sorter = cached_algorithm(
         family, key, None,
         lambda: compute.make_merge_sort(**build_arguments))
-    # Reuse the bound comparator when it has no runtime state. Lexsort must
-    # supply the current input pointer and shape on every call.
-    op = comparator
-    if not comparator.get_state():
-        op = getattr(compute.op, 'UNCHANGED', comparator)
     execution_arguments = dict(
-        build_arguments, op=op, num_items=num_items,
+        build_arguments, num_items=num_items,
         stream=cupy.cuda.get_current_stream())
     tmp_size = sorter(temp_storage=None, **execution_arguments)
     workspace = _allocate_workspace(tmp_size)
