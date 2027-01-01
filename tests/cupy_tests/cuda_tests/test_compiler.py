@@ -189,6 +189,45 @@ def test_hip_headers_loaded_lazily(version, needs_headers, monkeypatch):
     assert getter.call_count == int(needs_headers)
 
 
+@pytest.mark.thread_unsafe(reason='Patches HIP compiler state')
+@pytest.mark.parametrize('provided', [False, True])
+def test_hiprtc_include_dirs_cuda_wrappers(provided, monkeypatch):
+    wrappers = '/llvm/lib/clang/24/include/cuda_wrappers'
+    dirs = (wrappers, '/usr/include/c++/13', '/usr/include')
+    program = mock.Mock()
+    if not provided:
+        program.return_value.compile.side_effect = compiler.CompileException(
+            'error', '', 'probe', ())
+    monkeypatch.setattr(
+        compiler._environment, '_get_hipcc_include_dirs', lambda: dirs)
+    monkeypatch.setattr(compiler, '_NVRTCProgram', program)
+
+    # Bypass functools.cache
+    actual = compiler._get_hiprtc_include_dirs.__wrapped__()
+    assert actual == (dirs[1:] if provided else dirs)
+    program.return_value.compile.assert_called_once_with(
+        ('-I/usr/include/c++/13', '-I/usr/include'))
+
+
+@pytest.mark.skipif(
+    not cupy.cuda.runtime.is_hip, reason='HIP specific test')
+@pytest.mark.parametrize('source,options', [
+    ('#include <tuple>\n#include <utility>\n', ()),
+    ('#include <new>\n'
+     '__device__ void f(void* p) { new (p) float(1); }\n', ()),
+    ('#include <array>\n'
+     '__device__ float g(int i) { std::array<float, 4> a{}; return a[i]; }\n',
+     ('-D_GLIBCXX_ASSERTIONS',)),
+])
+def test_hiprtc_std_headers(source, options, monkeypatch):
+    from cupy._core import core
+
+    # Do not reuse a cached binary
+    monkeypatch.setenv('CUPY_CACHE_IN_MEMORY', '1')
+    source += 'extern "C" __global__ void std_headers_test() {}'
+    core.compile_with_cache(source, options)
+
+
 @pytest.mark.thread_unsafe(reason='Patches compiler cache state')
 class TestHeaderCache:
     @pytest.fixture
