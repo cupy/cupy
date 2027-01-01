@@ -2296,12 +2296,13 @@ int          newTriNum
 }
 
 __global__ void
-kerUpdateVertIdx
+kerFinalizeTris
 (
 Tri*        triVec,
 int         nTri,
 char*       triInfoArr,
-int*        orgPointIdx
+int*        orgPointIdx,
+int*        neighbors
 )
 {
     for ( int idx = getCurThreadIdx(); idx < nTri; idx += getThreadNum() )
@@ -2310,8 +2311,13 @@ int*        orgPointIdx
 
         Tri tri = triVec[ idx ];
 
+        // Compaction is the last operation that needs packed opposite edges.
         for ( int i = 0; i < DEG; ++i )
+        {
             tri._v[ i ] = orgPointIdx[ tri._v[i] ];
+            int& opp = neighbors[ DEG * idx + i ];
+            opp = getOppValTri( opp );
+        }
 
         triVec[ idx ] = tri;
     }
@@ -2804,7 +2810,7 @@ Point2*             queries,
 int                 nQueries,
 Tri*                tri,
 int                 nTri,
-TriOpp*             triOpp,
+const int*          neighbors,
 long long*          encIdx,
 unsigned int*       triEnc,
 Point2*             triPoints,
@@ -2905,7 +2911,6 @@ RealType*           coords
         if(!isInTri && nTri > 1) {
             // Find the nearest opposite triangle to the query point from
             // the nearest center found.
-            TriOpp nearest = triOpp[encIdx[startingPos]];
             int maxSkips = 9;
 
             int nextNearest = encIdx[startingPos];
@@ -2919,7 +2924,7 @@ RealType*           coords
                 minDist = CUDART_INF;
                 minCenterDist = CUDART_INF;
                 for(int i = 0; i < DEG && !isInTri; i++) {
-                    int oppTriIdx = nearest.getOppTri(i);
+                    int oppTriIdx = neighbors[DEG * prevNearest + i];
 
                     if(oppTriIdx == -1) {
                         continue;
@@ -2956,7 +2961,6 @@ RealType*           coords
 
                 if(!isInTri) {
                     if (nextNearest == -1) break;
-                    nearest = triOpp[nextNearest];
                     visited[off + 1] = nextNearest;
                 }
                 off++;
@@ -2995,7 +2999,7 @@ DELAUNAY_MODULE = cupy.RawModule(
                       'kerRelocatePointsFast', 'kerRelocatePointsExact',
                       'kerMarkInfinityTri', 'kerCollectFreeSlots',
                       'kerMakeCompactMap', 'kerCompactTris',
-                      'kerUpdateVertIdx', 'getMortonNumber',
+                      'kerFinalizeTris', 'getMortonNumber',
                       'computeDistance2D', 'kerInitPredicate',
                       'makeKeyFromTriHasVert', 'kerCheckIfCoplanarPoints',
                       'kerEncodeEdges', 'kerEncBarycenters',
@@ -3216,10 +3220,10 @@ def compact_tris(tri_info, prefix, tri, tri_opp, new_tri_num):
         tri_info, tri_info.shape[0], prefix, tri, tri_opp, new_tri_num))
 
 
-def update_vert_idx(tri, tri_info, org_point_idx):
-    ker_map_tri = DELAUNAY_MODULE.get_function('kerUpdateVertIdx')
-    ker_map_tri((N_BLOCKS,), (BLOCK_SZ,), (
-        tri, tri.shape[0], tri_info, org_point_idx))
+def finalize_tris(tri, tri_info, org_point_idx, neighbors):
+    ker_finalize = DELAUNAY_MODULE.get_function('kerFinalizeTris')
+    ker_finalize((N_BLOCKS,), (BLOCK_SZ,), (
+        tri, tri.shape[0], tri_info, org_point_idx, neighbors))
 
 
 def get_morton_number(points, n_points, min_val, range_val, values):

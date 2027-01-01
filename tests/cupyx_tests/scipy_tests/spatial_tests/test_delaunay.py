@@ -67,6 +67,21 @@ class TestDelaunay:
         tri = scp.spatial.Delaunay(points)
         return xp.sort(xp.sort(tri.simplices, axis=-1), axis=0)
 
+    def test_neighbors(self):
+        points = np.random.RandomState(42).uniform(0, 10, (10, 2))
+        tri = cupyx.scipy.spatial.Delaunay(cupy.asarray(points))
+        simplices = tri.simplices.get()
+        neighbors = tri.neighbors.get()
+
+        # Simplex numbering and vertex order can differ from SciPy's.
+        for i, vertices in enumerate(simplices):
+            for k in range(3):
+                edge = np.delete(vertices, k)
+                shared = np.isin(simplices, edge).sum(axis=1) == 2
+                shared[i] = False
+                other = np.flatnonzero(shared)
+                assert neighbors[i, k] == (other.item() if other.size else -1)
+
     @testing.numpy_cupy_allclose(scipy_name='scp')
     def test_2d_square(self, xp, scp):
         # simple smoke test: 2d square

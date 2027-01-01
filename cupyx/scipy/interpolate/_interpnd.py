@@ -490,7 +490,6 @@ __device__ T clough_tocher_2d_single(
     T w;
     double minval;
     double b1, b2, b3, b4;
-    int itri;
     double c[3];
     double y[2];
 
@@ -539,13 +538,12 @@ __device__ T clough_tocher_2d_single(
     const double* p2 = points + 2 * simplices[3 * isimplex + 2];
 
     for(int k = 0; k < 3; k++) {
-        int tri_opp = neighbors[3 * isimplex + k];
-        if(tri_opp == -1) {
+        int itri = neighbors[3 * isimplex + k];
+        if(itri == -1) {
             g[k] = -0.5;
             continue;
         }
 
-        itri = tri_opp >> 4;
         y[0] = (+ points[0 + 2 * simplices[3 * itri + 0]]
                 + points[0 + 2 * simplices[3 * itri + 1]]
                 + points[0 + 2 * simplices[3 * itri + 2]]) / 3;
