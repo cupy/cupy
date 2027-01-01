@@ -113,6 +113,7 @@ class custom_build_ext(setuptools.command.build_ext.build_ext):
         'cupy.cuda.thrust.cupy_malloc',
         '._streamCallbackFunc',
         '._HostFnFunc',
+        '._restore_device',
     )
 
     def _cythonize(self, nthreads: int) -> None:
