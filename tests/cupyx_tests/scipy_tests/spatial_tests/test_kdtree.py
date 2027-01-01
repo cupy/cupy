@@ -245,9 +245,7 @@ class TestPeriodic:
         kdtree = scp.spatial.KDTree(data, boxsize=1.0, leafsize=100)
 
         res = kdtree.query_ball_point(data + off, 0.5, return_sorted=True)
-        if xp is not cupy:
-            res = [xp.asarray(r, dtype=xp.int64) for r in res]
-        return res
+        return [xp.asarray(r, dtype=xp.int64) for r in res]
 
     @testing.numpy_cupy_allclose(scipy_name='scp')
     def test_kdtree_ball_tree(self, xp, scp):
@@ -280,9 +278,7 @@ class TestBallConsistency:
         x, tree = create_random_kd_tree(xp, scp, *args, scale=1.0)
         res = tree.query_ball_point(
             x, 0.5, return_sorted=True)
-        if xp is not cupy:
-            res = [xp.asarray(r) for r in res]
-        return res
+        return [xp.asarray(r) for r in res]
 
     @pytest.mark.parametrize('args', [
         (100, 4, 1, 0),
@@ -293,9 +289,7 @@ class TestBallConsistency:
         eps = 0.1
         x, tree = create_random_kd_tree(xp, scp, *args, scale=1.0)
         res = tree.query_ball_point(x, 0.5, return_sorted=True, eps=eps)
-        if xp is not cupy:
-            res = [xp.asarray(r) for r in res]
-        return res
+        return [xp.asarray(r) for r in res]
 
 
 @testing.with_requires('scipy')
@@ -339,3 +333,57 @@ class TestPairs:
         _, tree = create_random_kd_tree(xp, scp, *args, scale=1.0)
         res = tree.query_pairs(0.5, output_type='ndarray')
         return res
+
+
+@testing.with_requires('scipy')
+class TestBallPointShape:
+    # gh-10548: one result per query point, in the shape of the query points
+
+    def _trees(self, boxsize=None):
+        data = testing.shaped_random((50, 2), np, np.float64, scale=1,
+                                     seed=1234)
+        return (scipy.spatial.KDTree(data, boxsize=boxsize),
+                cupyx.scipy.spatial.KDTree(cupy.asarray(data),
+                                           boxsize=boxsize))
+
+    @pytest.mark.parametrize('shape', [(5,), (2, 3), (2, 0), (0,)])
+    @pytest.mark.parametrize('boxsize', [None, 1.0])
+    def test_points(self, shape, boxsize):
+        x = testing.shaped_random(shape + (2,), np, np.float64, scale=1,
+                                  seed=0)
+        scipy_tree, tree = self._trees(boxsize)
+        expected = scipy_tree.query_ball_point(x, 0.3, return_sorted=True)
+        res = tree.query_ball_point(cupy.asarray(x), 0.3, return_sorted=True)
+        assert isinstance(res, np.ndarray)
+        assert res.dtype == object
+        assert res.shape == expected.shape == shape
+        for r, e in zip(res.flat, expected.flat):
+            assert isinstance(r, cupy.ndarray)
+            testing.assert_array_equal(r, np.asarray(e, dtype=np.int64))
+
+    @pytest.mark.parametrize('boxsize', [None, 1.0])
+    def test_single_point(self, boxsize):
+        x = np.array([0.5, 0.5])
+        scipy_tree, tree = self._trees(boxsize)
+        expected = scipy_tree.query_ball_point(x, 0.3, return_sorted=True)
+        res = tree.query_ball_point(cupy.asarray(x), 0.3, return_sorted=True)
+        assert isinstance(res, cupy.ndarray)
+        assert res.ndim == 1
+        testing.assert_array_equal(res, np.asarray(expected, dtype=np.int64))
+
+    @pytest.mark.parametrize('shape', [(), (5,), (2, 3), (2, 0)])
+    def test_return_length(self, shape):
+        x = testing.shaped_random(shape + (2,), np, np.float64, scale=1,
+                                  seed=0)
+        scipy_tree, tree = self._trees()
+        expected = scipy_tree.query_ball_point(x, 0.3, return_length=True)
+        res = tree.query_ball_point(cupy.asarray(x), 0.3, return_length=True)
+        assert isinstance(res, cupy.ndarray)
+        assert res.shape == np.shape(expected) == shape
+        testing.assert_array_equal(res, expected)
+
+    def test_array_like(self):
+        x, y = cupy.mgrid[0:4, 0:4]
+        tree = cupyx.scipy.spatial.KDTree(cupy.c_[x.ravel(), y.ravel()])
+        testing.assert_array_equal(tree.query_ball_point([2, 0], 1),
+                                   [4, 8, 9, 12])
