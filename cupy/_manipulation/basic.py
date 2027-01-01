@@ -105,6 +105,15 @@ def copyto(dst, src, casting='same_kind', where=None):
         return
 
     if _can_memcpy(dst, src):
+        dst_data, src_data = dst.data, src.data
+        nbytes = src.nbytes
+        distance = dst_data.ptr - src_data.ptr
+        if -nbytes < distance < nbytes and dst.device == src.device:
+            if distance == 0:
+                return
+            with dst.device:
+                _copy_overlapping(dst_data, src_data, nbytes)
+            return
         if runtime.is_hip and src.device != dst.device:
             # From hip_runtime_api.h (hipMemcpyAsync): "For multi-gpu
             # or peer-to-peer configurations, it is recommended to
@@ -114,12 +123,12 @@ def copyto(dst, src, casting='same_kind', where=None):
             # make the destination device's stream wait for the copy
             # to complete.
             with src.device:
-                dst.data.copy_from_async(src.data, src.nbytes)
+                dst_data.copy_from_async(src_data, nbytes)
                 copy_event = stream.get_current_stream().record()
             with dst.device:
                 stream.get_current_stream().wait_event(copy_event)
         else:
-            dst.data.copy_from_async(src.data, src.nbytes)
+            dst_data.copy_from_async(src_data, nbytes)
         return
 
     device = dst.device
@@ -138,3 +147,34 @@ def _can_memcpy(dst, src):
     f_contiguous = dst.flags.f_contiguous and src.flags.f_contiguous
     return (c_contiguous or f_contiguous) and dst.dtype == src.dtype and \
         dst.size == src.size
+
+
+# A reflection pairs addresses in the overlap. One thread owns both ends
+# of each pair; the remaining threads read only from outside the destination.
+_mirror_copy = _core.ElementwiseKernel(
+    'raw T src, int64 n, int64 offset', 'raw T dst',
+    '''
+    const ptrdiff_t j = n - 1 - i;
+    const ptrdiff_t peer = j + offset;
+    if (peer < 0 || peer >= n) {
+        dst[i] = src[j];
+    } else if (i < peer) {
+        const T value = dst[i];
+        dst[i] = dst[peer];
+        dst[peer] = value;
+    }
+    ''', 'cupy_mirror_copy')
+
+
+def _copy_overlapping(dst, src, nbytes):
+    # Two reflections restore the original order without a temporary whose
+    # storage would have to stay alive across captured graph replays.
+    alignment = dst.ptr | src.ptr | nbytes
+    itemsize = min(8, alignment & -alignment)
+    n = nbytes // itemsize
+    dtype = numpy.dtype(f'u{itemsize}')
+    src_words = _core.ndarray((n,), dtype, memptr=src)
+    dst_words = _core.ndarray((n,), dtype, memptr=dst)
+    _mirror_copy(src_words, n, (src.ptr - dst.ptr) // itemsize,
+                 dst_words, size=n)
+    _mirror_copy(dst_words, n, 0, dst_words, size=n)
