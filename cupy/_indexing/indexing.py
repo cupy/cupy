@@ -128,6 +128,29 @@ def diagonal(a, offset=0, axis1=0, axis2=1):
     return a.diagonal(offset, axis1, axis2)
 
 
+def linalg_diagonal(x, /, *, offset=0):
+    """Returns the specified diagonals of a matrix (or a stack of matrices).
+
+    Parameters
+    ----------
+    x : cupy.ndarray
+        Input array having shape ``(..., M, N)``.
+    offset : int, optional
+        Offset specifying the off-diagonal relative to the main diagonal.
+        Default: ``0``.
+
+    Returns
+    -------
+    out : cupy.ndarray
+        An array containing the diagonals.
+    """
+    if x.ndim < 2:
+        raise ValueError(
+            f'x must be at least 2-dimensional, got {x.ndim}D array'
+        )
+    return diagonal(x, offset=offset, axis1=-2, axis2=-1)
+
+
 def extract(condition, a):
     """Return the elements of an array that satisfy some condition.
 

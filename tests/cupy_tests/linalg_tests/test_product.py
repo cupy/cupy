@@ -751,3 +751,18 @@ class TestLinalgMatrixTranspose:
     def test_matrix_transpose_error(self, xp, dtype):
         a = testing.shaped_arange((10,), xp, dtype)
         return xp.linalg.matrix_transpose(a)
+
+
+class TestLinalgDiagonal:
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_array_equal()
+    def test_diagonal(self, xp, dtype):
+        a = testing.shaped_arange((2, 3, 4), xp, dtype)
+        return xp.linalg.diagonal(a, offset=1)
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_array_equal(accept_error=ValueError)
+    def test_diagonal_error(self, xp, dtype):
+        a = testing.shaped_arange((10,), xp, dtype)
+        return xp.linalg.diagonal(a)
