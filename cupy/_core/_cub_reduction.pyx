@@ -21,6 +21,7 @@ import math
 import string
 from cupy import _environment
 from cupy._core._kernel import _get_param_info
+from cupy._core._kernel import _get_warpsize
 from cupy.cuda import driver
 from cupy import _util
 
@@ -388,10 +389,10 @@ cdef Py_ssize_t _cub_default_block_size = (
 
 @cython.cdivision(True)
 cdef (Py_ssize_t, Py_ssize_t) _get_cub_block_specs(  # NOQA
-        Py_ssize_t contiguous_size) noexcept:
+        Py_ssize_t contiguous_size, Py_ssize_t warp_size) noexcept:
     # This is recommended in the CUB internal and should be an
     # even number.
-    cdef Py_ssize_t block_size, warp_size
+    cdef Py_ssize_t block_size
     cdef Py_ssize_t items_per_thread = 4
 
     # Calculate the reduction block dimensions.
@@ -400,7 +401,6 @@ cdef (Py_ssize_t, Py_ssize_t) _get_cub_block_specs(  # NOQA
     # 2. block size >= segment size: the segment fits in the block
     block_size = (contiguous_size + items_per_thread - 1) // items_per_thread
     block_size = internal.clp2(block_size)
-    warp_size = 32 if not runtime._is_hip_environment else 64
     if block_size < warp_size:
         block_size = warp_size
     elif block_size > _cub_default_block_size:
@@ -571,7 +571,7 @@ def _get_cub_optimized_params(
     out_args = [_reduction._optimizer_copy_arg(a) for a in out_args]
 
     items_per_thread, block_size = (
-        _get_cub_block_specs(contiguous_size))
+        _get_cub_block_specs(contiguous_size, _get_warpsize()))
     default_block_size_log = math.floor(math.log2(block_size))
     default_items_per_thread = items_per_thread
 
@@ -684,7 +684,8 @@ cdef bint _try_to_call_cub_reduction(
     optimize_context = _optimize_config.get_current_context()
     if optimize_context is None:
         # Calculate manually
-        items_per_thread, block_size = _get_cub_block_specs(contiguous_size)
+        items_per_thread, block_size = _get_cub_block_specs(
+            contiguous_size, _get_warpsize())
     else:
         # Optimize dynamically
         key = ('cub_reduction',) + key
