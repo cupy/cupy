@@ -339,3 +339,28 @@ class TestPairs:
         _, tree = create_random_kd_tree(xp, scp, *args, scale=1.0)
         res = tree.query_pairs(0.5, output_type='ndarray')
         return res
+
+
+@testing.with_requires('scipy')
+class TestDistanceUpperBound:
+    @testing.numpy_cupy_allclose(scipy_name='scp')
+    def test_small(self, xp, scp):
+        # Only the first point is within the bound; the others are not
+        # neighbors even though k is larger than 1
+        data = xp.array([[0., 0.], [1., 0.], [5., 5.]])
+        tree = scp.spatial.KDTree(data)
+        dd, ii = tree.query(
+            xp.array([[0.1, 0.]]), k=2, distance_upper_bound=0.5)
+        return dd, ii
+
+    @pytest.mark.parametrize('p', [1, 2, np.inf])
+    @pytest.mark.parametrize('k', [2, 5])
+    @pytest.mark.parametrize('boxsize', [None, 1.0])
+    @testing.numpy_cupy_allclose(scipy_name='scp')
+    def test_some_points_within_bound(self, xp, scp, k, p, boxsize):
+        data = testing.shaped_random(
+            (200, 2), xp, xp.float64, scale=1, seed=1234)
+        x = testing.shaped_random((20, 2), xp, xp.float64, scale=1, seed=5)
+        tree = scp.spatial.KDTree(data, boxsize=boxsize)
+        dd, ii = tree.query(x, k=k, p=p, distance_upper_bound=0.05)
+        return dd, ii

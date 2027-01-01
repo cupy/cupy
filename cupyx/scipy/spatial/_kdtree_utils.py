@@ -334,7 +334,8 @@ __device__ void compute_knn(
 
     volatile long long prev = -1;
     volatile long long curr = 0;
-    volatile double radius = !isinf(p) ? pow(dist_bound, p) : dist_bound;
+    const double bound = !isinf(p) ? pow(dist_bound, p) : dist_bound;
+    volatile double radius = bound;
     int visit_count = 0;
 
     double epsfac = 1.0;
@@ -367,8 +368,10 @@ __device__ void compute_knn(
                 point, cur_point, box_bounds, n_dims, p, 1, false);
 
             if(dist <= radius) {
-                radius = insort<double>(
-                    index[curr], dist, k, n, distances, nodes, true);
+                // insort returns the k-th smallest distance found so far,
+                // which is inf until k points are found, so keep the bound
+                radius = min(bound, insort<double>(
+                    index[curr], dist, k, n, distances, nodes, true));
             }
         }
 
