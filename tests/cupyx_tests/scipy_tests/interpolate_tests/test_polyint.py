@@ -622,6 +622,21 @@ class TestAkima1D:
 
 @testing.with_requires("scipy")
 class TestCubicSpline:
+    @pytest.mark.skipif(runtime.is_hip, reason='cuSPARSE gtsv2 requires CUDA')
+    @pytest.mark.parametrize('n', [4, 7])
+    @pytest.mark.parametrize('axis', [0, 1, -1])
+    @pytest.mark.parametrize('dtype', [numpy.float32, numpy.complex128])
+    @testing.numpy_cupy_allclose(scipy_name='scp', atol=1e-11)
+    def test_batched_not_a_knot(self, xp, scp, n, axis, dtype):
+        x = xp.array([-1., 0., 0.25, 2., 4., 4.5, 7.])[:n]
+        y = xp.arange(n * 6).reshape(n, 2, 3) ** 2
+        if numpy.issubdtype(dtype, numpy.complexfloating):
+            y = y + 1j * y[::-1]
+        y = xp.moveaxis(y.astype(dtype), 0, axis)
+        spl = scp.interpolate.CubicSpline(x, y, axis=axis)
+        q = xp.linspace(-2, 8, 19)
+        return spl.x, spl.c, spl(q), spl(q, 1), spl(q, 2)
+
     @testing.numpy_cupy_allclose(scipy_name='scp', atol=2e-14)
     @pytest.mark.parametrize('n', [2, 3, 8])    # 8 is x.size
     @pytest.mark.parametrize('bc_type',
