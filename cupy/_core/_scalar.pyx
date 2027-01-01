@@ -339,7 +339,10 @@ cdef class CScalar(CPointer):
     def __init__(self, value, dtype=None):
         self.value = value
         if dtype is not None:
-            self.descr = numpy.dtype(dtype)
+            if isinstance(dtype, cnp.dtype):
+                self.descr = <cnp.dtype>dtype
+            else:
+                self.descr = numpy.dtype(dtype)
             self.weak_t = False
         else:
             self.descr, self.weak_t = numpy_dtype_from_pyscalar(value)
@@ -390,7 +393,11 @@ cdef class CScalar(CPointer):
         PyArray_Pack(self.descr, <void*>(self.ptr), self.value)
 
     cpdef apply_dtype(self, dtype):
-        cdef cnp.dtype descr = cnp.dtype(dtype)
+        cdef cnp.dtype descr
+        if isinstance(dtype, cnp.dtype):
+            descr = <cnp.dtype>dtype
+        else:
+            descr = cnp.dtype(dtype)
         if descr.flags & (NPY_ITEM_REFCOUNT | NPY_ITEM_IS_POINTER):
             # Can't support this, so make sure we raise appropriate error.
             _dtype.check_supported_dtype(descr, True)

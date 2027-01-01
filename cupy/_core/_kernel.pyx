@@ -152,7 +152,7 @@ cdef inline _preprocess_arg(int dev_id, arg):
     s = _convert_from_cupy_like(arg, error=False)
     if s is not None:
         _check_peer_access(<_ndarray_base>s, dev_id)
-    elif isinstance(arg, texture.TextureObject):
+    elif isinstance(arg, (_scalar.CScalar, texture.TextureObject)):
         s = arg
     else:  # scalars or invalid args
         s = _scalar.CScalar(arg)

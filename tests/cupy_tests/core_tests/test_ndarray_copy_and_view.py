@@ -312,6 +312,119 @@ class TestArrayFill:
         b.fill(1)
         return b
 
+    @pytest.mark.parametrize(
+        "val",
+        [float("-0"), complex("0-0j"), complex("-0+0j"), complex("-0-0j")]
+    )
+    @testing.numpy_cupy_array_equal()
+    def test_fill_python_scalar_signed_zero(self, xp, val):
+        dtype = xp.complex128 if xp.iscomplexobj(val) else xp.float64
+        a = testing.shaped_arange((2, 3, 4), xp, dtype)
+        a.fill(val)
+        return xp.stack((xp.signbit(a.real), xp.signbit(a.imag)))
+
+    @pytest.mark.parametrize('dtype', [
+        numpy.float16, numpy.float32, numpy.float64,
+    ])
+    @pytest.mark.parametrize('val', [0.0, -0.0])
+    @testing.numpy_cupy_array_equal()
+    def test_fill_signed_zero_float_dtypes(self, xp, dtype, val):
+        a = testing.shaped_arange((2, 3, 4), xp, dtype)
+        a.fill(val)
+        return xp.signbit(a)
+
+    @pytest.mark.parametrize('dtype', [numpy.complex64, numpy.complex128])
+    @pytest.mark.parametrize('val', [
+        complex('0+0j'), complex('-0+0j'), complex('0-0j'), complex('-0-0j'),
+    ])
+    @testing.numpy_cupy_array_equal()
+    def test_fill_signed_zero_complex_dtypes(self, xp, dtype, val):
+        a = testing.shaped_arange((2, 3, 4), xp, dtype)
+        a.fill(val)
+        return xp.stack((xp.signbit(a.real), xp.signbit(a.imag)))
+
+    @testing.for_all_dtypes()
+    @pytest.mark.parametrize('val', [0, 1, -1, 7, 3.25])
+    @testing.numpy_cupy_array_equal()
+    def test_fill_values(self, xp, dtype, val):
+        if (dtype == numpy.bool_
+                or (numpy.issubdtype(dtype, numpy.unsignedinteger)
+                    and val < 0)):
+            val = abs(int(val))
+        a = testing.shaped_arange((2, 3, 4), xp, dtype)
+        a.fill(val)
+        return a
+
+    @pytest.mark.parametrize('dtype', [
+        numpy.int16, numpy.float16, numpy.int32, numpy.float32,
+        numpy.complex64, numpy.float64,
+    ])
+    @pytest.mark.parametrize('val', [0, 1, -0.0, 3.25])
+    @pytest.mark.parametrize('offset', [1, 3])
+    @testing.numpy_cupy_array_equal()
+    def test_fill_offset_view(self, xp, dtype, val, offset):
+        item = numpy.dtype(dtype).itemsize
+        raw = xp.full((offset + 16 + 2) * item, 0xAB, dtype=xp.uint8)
+        view = raw[offset * item:(offset + 16) * item].view(dtype)
+        view.fill(val)
+        return raw
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_array_equal()
+    def test_fill_noncontiguous_slice(self, xp, dtype):
+        a = xp.full((6, 4), 9, dtype=dtype)
+        a[::2, 1::2].fill(1)
+        return a
+
+    @testing.for_all_dtypes()
+    @testing.numpy_cupy_array_equal()
+    def test_fill_empty(self, xp, dtype):
+        a = xp.empty((2, 0, 3), dtype=dtype)
+        a.fill(1)
+        return a
+
+    @pytest.mark.parametrize('dtype,value', [
+        ('i4,i4', (1, 1)),
+        ('i4,i4', (1, 2)),
+        ('i4,f4', (0, -0.0)),
+        ('q,q,q,q,i,i', (1, 2, 3, 4, 5, 6)),
+        ('q,q,q,q,i,i', (-1, -1, -1, -1, -1, -1)),
+        (numpy.dtype([]), ()),
+        ('V4', b'\x01\x02\x01\x02'),
+        ('V5', b'\x01\x02\x03\x04\x05'),
+    ])
+    @testing.numpy_cupy_array_equal()
+    def test_fill_structured_and_void(self, xp, dtype, value):
+        a = xp.zeros(5, dtype=dtype)
+        a.fill(value)
+        return a
+
+    def test_fill_non_default_stream(self):
+        s = cupy.cuda.Stream(non_blocking=True)
+        with s:
+            a = cupy.zeros(1000, dtype=cupy.float32)
+            a.fill(2.5)
+            out = a.get(stream=s)
+        testing.assert_array_equal(
+            out, numpy.full(1000, 2.5, dtype=numpy.float32))
+
+    @pytest.mark.parametrize('val', [
+        numpy.int64(2**31 - 1),
+        2**31 - 1,
+    ])
+    def test_fill_overflow_error(self, val):
+        a = cupy.zeros(3, dtype=cupy.int8)
+        with pytest.raises(OverflowError):
+            a.fill(val)
+
+    @testing.for_float_dtypes()
+    @pytest.mark.parametrize('val', [0.0, -0.0, 1.0])
+    @testing.numpy_cupy_array_equal()
+    def test_fill_0d_cupy_signed_zero(self, xp, dtype, val):
+        a = xp.ones((2, 3), dtype=dtype)
+        a.fill(xp.asarray(val))
+        return xp.signbit(a)
+
 
 class TestArrayAsType:
 
