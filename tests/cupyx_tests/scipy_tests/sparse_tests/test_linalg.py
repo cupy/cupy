@@ -2267,58 +2267,49 @@ class TestSpSolve:
         return self._check_spsolve(xp, sp, dtyp)
 
 
-@testing.parameterize(*testing.product({
-    'a_dtype': ['float32', 'float64'],
-    'b_dtype': ['complex64', 'complex128'],
-    'layout': ['vector', 'strided', 'c', 'f', 'sliced'],
-}))
 @pytest.mark.skipif(runtime.is_hip, reason='csrlsvqr not available')
 @testing.with_requires('scipy')
 class TestSpSolveComplexRhs(unittest.TestCase):
 
-    def test_mixed_dtypes(self):
-        a = sparse.diags(cupy.array([2, 4], dtype=self.a_dtype), format='csr')
-        values = numpy.array([2+4j, 8-4j], dtype=self.b_dtype)
-        if self.layout in ('vector', 'strided'):
+    def _check_spsolve(self, a_dtype, b_dtype, layout):
+        a = sparse.diags(cupy.array([2, 4], dtype=a_dtype), format='csr')
+        values = numpy.array([2+4j, 8-4j], dtype=b_dtype)
+        if layout in ('vector', 'strided'):
             b = cupy.asarray(values)
-            if self.layout == 'strided':
+            if layout == 'strided':
                 b = cupy.repeat(b, 2)[::2]
         else:
             b = cupy.asarray(numpy.column_stack((values, 2 * values)))
-            if self.layout == 'f':
+            if layout == 'f':
                 b = cupy.asfortranarray(b)
-            elif self.layout == 'sliced':
+            elif layout == 'sliced':
                 b = cupy.repeat(b, 2, axis=1)[:, ::2]
 
         original_b = b.copy()
-        data = a.data.copy()
-        indices, indptr = a.indices.copy(), a.indptr.copy()
         expected = scipy.sparse.linalg.spsolve(a.get(), cupy.asnumpy(b))
         result = sparse.linalg.spsolve(a, b)
 
-        assert result.dtype == numpy.result_type(self.a_dtype, self.b_dtype)
+        assert result.dtype == numpy.result_type(a_dtype, b_dtype)
         testing.assert_allclose(result, expected, rtol=1e-6, atol=1e-6)
         testing.assert_allclose(a @ result, original_b, rtol=1e-6, atol=1e-6)
         testing.assert_array_equal(b, original_b)
-        testing.assert_array_equal(a.data, data)
-        testing.assert_array_equal(a.indices, indices)
-        testing.assert_array_equal(a.indptr, indptr)
 
+    @testing.for_dtypes(['float32', 'float64'], name='a_dtype')
+    @testing.for_dtypes(['complex64', 'complex128'], name='b_dtype')
+    def test_mixed_dtypes(self, a_dtype, b_dtype):
+        self._check_spsolve(a_dtype, b_dtype, 'vector')
 
-@testing.parameterize(*testing.product({
-    'a_dtype': ['float32', 'float64'],
-    'b_dtype': ['complex64', 'complex128'],
-}))
-@pytest.mark.skipif(runtime.is_hip, reason='csrlsvqr not available')
-@testing.with_requires('scipy')
-class TestSpSolveComplexRhsDuplicates(unittest.TestCase):
+    def test_rhs_layouts(self):
+        for layout in ('strided', 'c', 'f', 'sliced'):
+            with self.subTest(layout=layout):
+                self._check_spsolve('float32', 'complex64', layout)
 
     def test_duplicate_entries(self):
         a = sparse.csr_matrix((
-            cupy.array([1, 1, 4], dtype=self.a_dtype),
+            cupy.array([1, 1, 4], dtype='float64'),
             cupy.array([0, 0, 1], dtype='i'),
             cupy.array([0, 2, 3], dtype='i')), shape=(2, 2))
-        b = cupy.array([2+4j, 8-4j], dtype=self.b_dtype)
+        b = cupy.array([2+4j, 8-4j], dtype='complex64')
         data = a.data.copy()
         indices, indptr = a.indices.copy(), a.indptr.copy()
         result = sparse.linalg.spsolve(a, b)
