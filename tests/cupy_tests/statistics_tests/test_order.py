@@ -61,6 +61,16 @@ def test_percentile_kernel_accepts_large_dimensions():
     assert out[0] == 1
 
 
+@pytest.mark.parametrize('func, q', [
+    ('quantile', 0.5), ('quantile', [0.5]), ('quantile', [0.5, 0.75]),
+    ('percentile', 50), ('percentile', [50]), ('percentile', [50, 75]),
+])
+@testing.numpy_cupy_array_equal()
+def test_keepdims_q_shape(xp, func, q):
+    a = xp.arange(24, dtype=xp.float32).reshape(2, 4, 3)
+    return getattr(xp, func)(a, q, axis=1, keepdims=True)
+
+
 @testing.with_requires('numpy>=1.22.0rc1')
 class TestQuantile:
 
