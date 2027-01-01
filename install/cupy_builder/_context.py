@@ -146,8 +146,8 @@ class Context:
 
     def calculate_dev_cache_key(self) -> None:
         print('Generating configure cache key...')
-        pattern = os.path.join(
-            self.source_root, 'install', 'cupy_builder', '**')
+        builder = os.path.join(self.source_root, 'install', 'cupy_builder')
+        pattern = os.path.join(glob.escape(builder), '**')
         cache_key, count = self._calculate_checksum(pattern)
         print(f'Configure cache key ({count} files '
               f'matching {pattern}): {cache_key}')

@@ -81,6 +81,16 @@ def test_optional_update(include_dir, group, header_cache_keys, get_cache_key):
             != get_cache_key(source, after))
 
 
+def test_literal_include_root(include_dir, header_cache_keys, monkeypatch):
+    before = header_cache_keys.build_header_cache_keys(hip=False)
+    root = include_dir.parent / 'build [cuda]'
+    root.mkdir()
+    include_dir.rename(root / 'include')
+    monkeypatch.setattr(header_cache_keys, '__file__',
+                        str(root / '_header_cache_keys.py'))
+    assert header_cache_keys.build_header_cache_keys(hip=False) == before
+
+
 def test_transitive_dependencies_and_cycles(include_dir, header_cache_keys):
     _write(include_dir, 'cupy/wrapper.h', '#include "detail/other.h"\n')
     _write(include_dir, 'cupy/detail/other.h',

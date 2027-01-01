@@ -39,6 +39,18 @@ class TestGetEnvPath:
 
 
 class TestContext:
+    def test_configure_cache_literal_root(self, tmp_path) -> None:
+        root = tmp_path / 'build [cuda]'
+        builder = root / 'install' / 'cupy_builder' / '_context.py'
+        builder.parent.mkdir(parents=True)
+        builder.write_text('version = 1\n')
+        ctx = Context(str(root), _env={'CUPY_INSTALL_CONFIGURE_CACHE': '1'},
+                      _argv=['setup.py', 'editable_wheel'])
+        before = ctx.dev_configure_cache_key
+        builder.write_text('version = 2\n')
+        ctx.calculate_dev_cache_key()
+        assert ctx.dev_configure_cache_key != before
+
     def test_header_cache(self) -> None:
         source_root = str(Path(__file__).resolve().parents[3])
         ctx = Context(source_root, _env={}, _argv=[])
