@@ -235,6 +235,30 @@ Use JIT compiler
 Under construction. For now please refer to :ref:`jit_kernel_definition` for a quick introduction.
 
 
+.. _cublas_fp64_emulation:
+
+Emulate float64 matrix multiplication
+-------------------------------------
+
+cuBLAS can speed up double precision (FP64) matrix multiplication with `floating point emulation <https://docs.nvidia.com/cuda/cublas/#floating-point-emulation>`_, which computes the result using fixed-point arithmetic. It is turned on with an environment variable, without changing your code:
+
+.. code-block:: console
+
+    $ CUBLAS_EMULATE_DOUBLE_PRECISION=1 python my_script.py
+
+This affects CuPy operations on ``float64`` arrays that are computed with cuBLAS matrix multiplication, such as :func:`~cupy.matmul` (and the ``@`` operator), :func:`~cupy.dot`, :func:`~cupy.tensordot`, and contractions in :func:`~cupy.einsum` that are carried out by ``matmul``.
+
+FP64 emulation requires cuBLAS from CUDA 13.0 Update 2 or later and a supported GPU (see the support table in the cuBLAS documentation). The following environment variables, which are read by cuBLAS rather than CuPy, control it:
+
+* ``CUBLAS_EMULATE_DOUBLE_PRECISION``: set to ``1`` to enable FP64 emulation, or ``0`` to disable it.
+* ``CUBLAS_EMULATION_STRATEGY``: ``performant`` (the default) uses emulation when it gives a performance benefit, and ``eager`` uses it whenever possible.
+* ``CUBLAS_FIXEDPOINT_EMULATION_MANTISSA_BIT_COUNT``: use a fixed number of mantissa bits. By default this is unset, and cuBLAS chooses the number of bits dynamically to keep accuracy equal to or better than native FP64. A fixed, lower number is faster but can be less accurate.
+
+Emulation needs extra device memory for its workspace, which cuBLAS allocates outside of CuPy's memory pool. Its results are not guaranteed to be bit-wise reproducible between runs, and its handling of ``inf`` and ``nan`` may differ from native FP64. See the cuBLAS documentation for details.
+
+``CUBLAS_EMULATE_SINGLE_PRECISION`` is the corresponding switch for ``float32``. To use FP64 emulation inside your own kernels, see the `cuBLASDx FP64 emulation example <https://github.com/NVIDIA/nvmath-python/blob/main/examples/device/numba_cuda/linalg/matmul/16_dgemm_emulation/cublasdx_fp64_emulation.py>`_ in nvmath-python.
+
+
 Prefer float32 over float64
 ---------------------------
 
