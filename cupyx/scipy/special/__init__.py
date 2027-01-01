@@ -28,6 +28,9 @@ from cupyx.scipy.special._stats_distributions import fdtrc  # NOQA
 from cupyx.scipy.special._stats_distributions import fdtri  # NOQA
 from cupyx.scipy.special._stats_distributions import gdtr  # NOQA
 from cupyx.scipy.special._stats_distributions import gdtrc  # NOQA
+from cupyx.scipy.special._stats_distributions import gdtria  # NOQA
+from cupyx.scipy.special._stats_distributions import gdtrib  # NOQA
+from cupyx.scipy.special._stats_distributions import gdtrix  # NOQA
 from cupyx.scipy.special._stats_distributions import nbdtr  # NOQA
 from cupyx.scipy.special._stats_distributions import nbdtrc  # NOQA
 from cupyx.scipy.special._stats_distributions import nbdtri  # NOQA
