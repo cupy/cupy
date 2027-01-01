@@ -999,6 +999,7 @@ cdef class PooledMemory(BaseMemory):
         """
         cdef cpython.PyObject *pool_ref
         cdef intptr_t ptr
+        cdef _Arena arena
         ptr = self.ptr
         if ptr == 0:
             return
@@ -1007,7 +1008,13 @@ cdef class PooledMemory(BaseMemory):
             pool = <object>pool_ref
             cpython.Py_DECREF(pool)  # pool_ref owned a reference
         else:
-            return  # The pool does not exist anymore
+            # The pool is gone and nothing will reuse this chunk, but it may
+            # be split from a block that is otherwise free. The arena frees
+            # the block once all of its pieces are back. Hold the arena in a
+            # local, since freeing its last chunk drops its last reference.
+            arena = self.chunk.arena
+            arena.free_orphaned(self.chunk)
+            return
 
         size = self.size
         if memory_hook._has_memory_hooks():
@@ -1063,6 +1070,8 @@ cdef class _Arena:
     #   * All access to `index` requires a lock, the callers must ensure this.
     #     these means almost all methods must be called with a lock held.
     #   * `_add_pending_free_atomic` is atomic and safe without a lock, though.
+    #   * Once the pool is deallocated its lock is gone, so `free_orphaned()`
+    #     takes `_orphan_mutex` instead.
     #
     # The index owns all chunks, we have one entry per chunk (rather than
     # buckets) for simplicity. Making it a `map` to buckets may be useful
@@ -1070,6 +1079,7 @@ cdef class _Arena:
     cdef:
         list _pending_free  # "lock free" list to stage chunks
         std_set[index_type]* index  # bin_size, _Chunk
+        cpp_mutex _orphan_mutex
         cdef object __weakref__
 
     def __cinit__(self):
@@ -1150,6 +1160,23 @@ cdef class _Arena:
 
         return bytes_freed
 
+    cdef free_orphaned(self, _Chunk chunk):
+        """Frees all non-split chunks of an arena whose pool is gone, after
+        returning `chunk` (if not None) to the arena.
+
+        Free chunks and their arena keep each other alive, so without this
+        they would never be released once the pool cannot free them.
+        """
+        if not self._orphan_mutex.try_lock():
+            with nogil:
+                self._orphan_mutex.lock()
+        try:
+            if chunk is not None:
+                self.insert_chunk(chunk)
+            self.free_all()
+        finally:
+            self._orphan_mutex.unlock()
+
     cdef bint try_remove_chunk(self, _Chunk chunk) except -1:
         """Checks if the chunk appears to be currently free and if yes
         unlinks (removes) it from the arena (free chunks).
@@ -1226,6 +1253,7 @@ cpdef inline dict _parse_limit_string(limit=None):
 
 
 @cython.final
+@cython.no_gc_clear  # __dealloc__ needs _arenas
 cdef class SingleDeviceMemoryPool:
     """Memory pool implementation for single device.
 
@@ -1275,6 +1303,15 @@ cdef class SingleDeviceMemoryPool:
         self._device_id = device.get_device_id()
 
         self.set_limit(**(_parse_limit_string()))
+
+    def __dealloc__(self):
+        cdef _Arena arena
+        if self._arenas is None:
+            return
+        for ref in self._arenas.values():
+            arena = ref()
+            if arena is not None:
+                arena.free_orphaned(None)
 
     cpdef _Arena _arena(self, intptr_t stream_ident):
         """Returns appropriate arena of a given stream, you should hold the
