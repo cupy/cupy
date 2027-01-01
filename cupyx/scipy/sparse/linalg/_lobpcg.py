@@ -5,6 +5,7 @@ import warnings
 import numpy
 import cupy
 import cupy.linalg as linalg
+import cupyx
 # waiting implementation of the following modules in PR #4172
 # from cupyx.scipy.linalg import (cho_factor, cho_solve)
 from cupyx.scipy.sparse import linalg as splinalg
@@ -12,10 +13,15 @@ from cupyx.scipy.sparse import linalg as splinalg
 
 def _cholesky(B):
     """
-    Wrapper around `cupy.linalg.cholesky` that raises LinAlgError if there are
-    NaNs in the output
+    Wrapper around `cupy.linalg.cholesky` that raises LinAlgError if the
+    factorization failed or if there are NaNs in the output.
+
+    cuSOLVER and rocSOLVER both report a failed factorization through
+    devInfo, which CuPy checks only when the linalg config is 'raise'.
+    rocSOLVER does not write NaN on failure, so the NaN check alone misses it.
     """
-    R = cupy.linalg.cholesky(B)
+    with cupyx.errstate(linalg='raise'):
+        R = cupy.linalg.cholesky(B)
     if cupy.any(cupy.isnan(R)):
         raise numpy.linalg.LinAlgError
     return R
