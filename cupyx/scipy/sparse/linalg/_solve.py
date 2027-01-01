@@ -193,7 +193,7 @@ def lsmr(A, b, x0=None, damp=0.0, atol=1e-6, btol=1e-6, conlim=1e8,
     else:
         if not (x0.shape == (n,) or x0.shape == (n, 1)):
             raise ValueError('x0 has incompatible dimensions')
-        x = x0.astype(A.dtype).ravel()
+        x = x0.astype(dtype).ravel()
         u -= matvec(x)
         beta = cublas.nrm2(u)
 
@@ -398,9 +398,6 @@ def lsmr(A, b, x0=None, damp=0.0, atol=1e-6, btol=1e-6, conlim=1e8,
 
         if istop > 0:
             break
-
-    # The return type of SciPy is always float64. Therefore, x must be casted.
-    x = x.astype(numpy.float64)
 
     return x, istop, itn, normr, normar, normA, condA, normx
 
