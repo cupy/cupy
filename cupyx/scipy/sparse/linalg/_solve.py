@@ -494,6 +494,9 @@ def spsolve_triangular(A, b, lower=True, overwrite_A=False, overwrite_b=False,
 def spsolve(A, b):
     """Solves a sparse linear system ``A x = b``
 
+    The computation uses a common dtype for ``A`` and ``b``, with at least
+    single precision. Promoting ``A`` copies its sparse data and indices.
+
     Args:
         A (cupyx.scipy.sparse.spmatrix):
             Sparse matrix with dimension ``(M, M)``.
@@ -528,8 +531,10 @@ def spsolve(A, b):
 
     cusparse._check_int32_indices(A, 'spsolve')
 
+    dtype = cupy.result_type(A.dtype, b.dtype, numpy.float32)
+    A = A.astype(dtype, copy=False)
     A.sum_duplicates()
-    b = b.astype(A.dtype, copy=False)
+    b = b.astype(dtype, copy=False)
 
     if b.ndim > 1:
         res = cupy.empty_like(b)

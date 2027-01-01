@@ -2267,6 +2267,75 @@ class TestSpSolve:
         return self._check_spsolve(xp, sp, dtyp)
 
 
+@pytest.mark.skipif(runtime.is_hip, reason='csrlsvqr not available')
+@testing.with_requires('scipy')
+class TestSpSolveComplexRhs(unittest.TestCase):
+
+    def _check_spsolve(self, a_dtype, b_dtype, layout):
+        a = sparse.diags(cupy.array([2, 4], dtype=a_dtype), format='csr')
+        values = numpy.array([2+4j, 8-4j], dtype=b_dtype)
+        if layout in ('vector', 'strided'):
+            b = cupy.asarray(values)
+            if layout == 'strided':
+                b = cupy.repeat(b, 2)[::2]
+        else:
+            b = cupy.asarray(numpy.column_stack((values, 2 * values)))
+            if layout == 'f':
+                b = cupy.asfortranarray(b)
+            elif layout == 'sliced':
+                b = cupy.repeat(b, 2, axis=1)[:, ::2]
+
+        original_b = b.copy()
+        expected = scipy.sparse.linalg.spsolve(a.get(), cupy.asnumpy(b))
+        result = sparse.linalg.spsolve(a, b)
+
+        assert result.dtype == numpy.result_type(a_dtype, b_dtype)
+        testing.assert_allclose(result, expected, rtol=1e-6, atol=1e-6)
+        testing.assert_allclose(a @ result, original_b, rtol=1e-6, atol=1e-6)
+        testing.assert_array_equal(b, original_b)
+
+    @testing.for_dtypes(['float32', 'float64'], name='a_dtype')
+    @testing.for_dtypes(['complex64', 'complex128'], name='b_dtype')
+    def test_mixed_dtypes(self, a_dtype, b_dtype):
+        self._check_spsolve(a_dtype, b_dtype, 'vector')
+
+    def test_mixed_precision(self):
+        for a_dtype, b_dtype in (('float32', 'float64'),
+                                 ('float32', 'int32'),
+                                 ('complex64', 'float64'),
+                                 ('complex64', 'complex128')):
+            with self.subTest(a_dtype=a_dtype, b_dtype=b_dtype):
+                a = sparse.diags(cupy.array([1, 2], dtype=a_dtype),
+                                 format='csr')
+                b = cupy.array([1 + 2**-30, 2 + 2**-30], dtype=b_dtype)
+                expected = scipy.sparse.linalg.spsolve(
+                    a.get(), cupy.asnumpy(b))
+                result = sparse.linalg.spsolve(a, b)
+                assert result.dtype == expected.dtype
+                testing.assert_allclose(result, expected, rtol=0, atol=1e-14)
+
+    def test_rhs_layouts(self):
+        for layout in ('strided', 'c', 'f', 'sliced'):
+            with self.subTest(layout=layout):
+                self._check_spsolve('float32', 'complex64', layout)
+
+    def test_duplicate_entries(self):
+        a = sparse.csr_matrix((
+            cupy.array([1, 1, 4], dtype='float64'),
+            cupy.array([0, 0, 1], dtype='i'),
+            cupy.array([0, 2, 3], dtype='i')), shape=(2, 2))
+        b = cupy.array([2+4j, 8-4j], dtype='complex64')
+        data = a.data.copy()
+        indices, indptr = a.indices.copy(), a.indptr.copy()
+        result = sparse.linalg.spsolve(a, b)
+
+        testing.assert_allclose(result, numpy.array([1+2j, 2-1j]),
+                                rtol=1e-6, atol=1e-6)
+        testing.assert_array_equal(a.data, data)
+        testing.assert_array_equal(a.indices, indices)
+        testing.assert_array_equal(a.indptr, indptr)
+
+
 def _eigen_vec_transform(block_vec, xp):
     """Helper to swap sign of each eigen vector based on the first
     non-zero element. ie, to standardize the first non-zero element
