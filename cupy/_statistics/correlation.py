@@ -86,9 +86,6 @@ def cov(a, y=None, rowvar=True, bias=False, ddof=None,
         fweights=None, aweights=None, *, dtype=None):
     """Returns the covariance matrix of an array.
 
-    This function currently does not support ``fweights`` and ``aweights``
-    options.
-
     Args:
         a (cupy.ndarray): Array to compute covariance matrix.
         y (cupy.ndarray): An additional set of variables and observations.
@@ -197,14 +194,14 @@ def cov(a, y=None, rowvar=True, bias=False, ddof=None,
     elif aweights is None:
         fact = w_sum - ddof
     else:
-        fact = w_sum - ddof * sum(w*aweights) / w_sum
+        fact = w_sum - ddof * (w*aweights).sum() / w_sum
 
     if fact <= 0:
         warnings.warn('Degrees of freedom <= 0 for slice',
                       RuntimeWarning, stacklevel=2)
         fact = 0.0
 
-    X -= X.mean(axis=1)[:, None]
+    X -= avg[:, None]
     if w is None:
         X_T = X.T
     else:
