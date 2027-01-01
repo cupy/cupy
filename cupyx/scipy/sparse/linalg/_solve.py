@@ -494,6 +494,9 @@ def spsolve_triangular(A, b, lower=True, overwrite_A=False, overwrite_b=False,
 def spsolve(A, b):
     """Solves a sparse linear system ``A x = b``
 
+    The computation uses a common dtype for ``A`` and ``b``, with at least
+    single precision. Promoting ``A`` copies its sparse data and indices.
+
     Args:
         A (cupyx.scipy.sparse.spmatrix):
             Sparse matrix with dimension ``(M, M)``.

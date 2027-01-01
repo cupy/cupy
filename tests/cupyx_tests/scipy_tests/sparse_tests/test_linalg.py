@@ -2299,6 +2299,21 @@ class TestSpSolveComplexRhs(unittest.TestCase):
     def test_mixed_dtypes(self, a_dtype, b_dtype):
         self._check_spsolve(a_dtype, b_dtype, 'vector')
 
+    def test_mixed_precision(self):
+        for a_dtype, b_dtype in (('float32', 'float64'),
+                                 ('float32', 'int32'),
+                                 ('complex64', 'float64'),
+                                 ('complex64', 'complex128')):
+            with self.subTest(a_dtype=a_dtype, b_dtype=b_dtype):
+                a = sparse.diags(cupy.array([1, 2], dtype=a_dtype),
+                                 format='csr')
+                b = cupy.array([1 + 2**-30, 2 + 2**-30], dtype=b_dtype)
+                expected = scipy.sparse.linalg.spsolve(
+                    a.get(), cupy.asnumpy(b))
+                result = sparse.linalg.spsolve(a, b)
+                assert result.dtype == expected.dtype
+                testing.assert_allclose(result, expected, rtol=0, atol=1e-14)
+
     def test_rhs_layouts(self):
         for layout in ('strided', 'c', 'f', 'sliced'):
             with self.subTest(layout=layout):
