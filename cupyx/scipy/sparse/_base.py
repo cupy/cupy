@@ -717,7 +717,7 @@ class _spbase:
         if out is not None:
             if out.shape != ret.shape:
                 raise ValueError('dimensions do not match')
-            _core.elementwise_copy(ret, out)
+            _core.elementwise_copy(ret, out, dtype=dtype)
             return out
         elif dtype is not None:
             return ret.astype(dtype, copy=False)

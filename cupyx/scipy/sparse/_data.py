@@ -180,6 +180,12 @@ class _data_matrix(_base._spbase):
             # scipy for a non-canonical bool array.)
             return self._bool_reduction_carrier().mean(
                 axis=axis, dtype=dtype, out=out)
+
+        # Integer means must be cast only after the reduction.
+        data = self.data
+        if dtype is not None and np.dtype(dtype) in _sputils.supported_dtypes:
+            data = data.astype(dtype, copy=False)
+
         if self.ndim == 1:
             # Collapse the single axis to a scalar mean directly, without
             # building a throwaway sparse object.  Accumulate the sum in
@@ -190,7 +196,7 @@ class _data_matrix(_base._spbase):
             # the Python-level ``1.0 / N`` raises ZeroDivisionError on an
             # empty axis, like scipy.
             _sputils.validate_axis_1d(axis)
-            total = self.data.sum() * (1.0 / self.shape[0])
+            total = data.sum() * (1.0 / self.shape[0])
             return total.sum(dtype=dtype, out=out)
 
         axis = _sputils.collapse_2d_axis(axis)
@@ -203,12 +209,12 @@ class _data_matrix(_base._spbase):
         else:
             n = nCol
 
-        data = self.data * (1.0 / n)
-        if self.dtype.type is _util.BF16:
+        scaled = data * (1.0 / n)
+        if data.dtype.type is _util.BF16:
             # TODO(seberg): ml-dtypes>0.6.0 should not need this; weak-scalar
             # promotion of ``bfloat16 * float`` currently widens to float32.
-            data = data.astype(self.dtype, copy=False)
-        return self._with_data(data).sum(axis, dtype, out)
+            scaled = scaled.astype(data.dtype, copy=False)
+        return self._with_data(scaled).sum(axis, dtype, out)
 
     def power(self, n, dtype=None):
         """Elementwise power function.
