@@ -568,7 +568,6 @@
 
 # ROCm 7.14 | Linux
 # The lowest ROCm version matrix is intended to cover the lowest supported combination.
-# The latest ROCm version matrix is intended to cover the highest supported combination.
 - project: "cupy.linux.rocm-7-14"
   _url: "https://jenkins.preferred.jp/job/chainer/job/cupy_main/TEST=rocm-7-14,label=mnj-mi50/"
   tags: null  # self-hosted
@@ -585,6 +584,34 @@
   numpy: "2.3"
   scipy: "1.16"
   optuna: "3"
+  ml_dtypes: "0.5"
+  mpi4py: null
+  cython: "3.2"
+  cuda-bindings: null
+  cuda-core: null
+  cuda-cccl: null
+  nvmath-python: null
+  env:CUPY_ACCELERATORS: null
+  test: "unit"
+
+# ROCm 10.2 | Linux
+# The latest ROCm version matrix is intended to cover the highest supported combination.
+- project: "cupy.linux.rocm-10-2"
+  _url: "https://github.com/cupy/self-hosted-ci/actions"
+  tags: null  # self-hosted
+  target: "rocm-10-2"
+  system: "linux"
+  os: "ubuntu:24.04"
+  cuda: null
+  rocm: '10.2'
+  nccl: null
+  cutensor: null
+  cusparselt: null
+  cudnn: null
+  python: "3.15"
+  numpy: "2.5"
+  scipy: "1.18"
+  optuna: "5"
   ml_dtypes: "0.5"
   mpi4py: null
   cython: "3.2"
