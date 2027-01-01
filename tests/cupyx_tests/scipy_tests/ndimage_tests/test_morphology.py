@@ -890,3 +890,33 @@ class TestGreyMorphologyRegression:
                               [True, True, True],
                               [True, True, True]], dtype=bool)
         return scp.ndimage.white_tophat(x, structure=structure)
+
+    @pytest.mark.parametrize('filter_name', ['white_tophat', 'black_tophat'])
+    @pytest.mark.parametrize('parameter_names', [
+        ('structure',), ('footprint', 'structure'), ('footprint',),
+    ], ids=['structure', 'footprint_and_structure', 'footprint'])
+    @testing.with_requires('scipy')
+    @testing.numpy_cupy_array_equal(scipy_name='scp')
+    def test_tophat_boolean(self, filter_name, parameter_names, xp, scp):
+        x = xp.zeros((7, 7), dtype=bool)
+        x[1:6, 1:6] = True
+        x[0, 0] = x[6, 6] = True
+        x[4, 4] = False
+        element = xp.ones((3, 3), dtype=bool)
+        return getattr(scp.ndimage, filter_name)(
+            x, **dict.fromkeys(parameter_names, element))
+
+    @testing.with_requires('scipy')
+    @testing.numpy_cupy_array_equal(scipy_name='scp')
+    def test_white_tophat_boolean_input_bytes(self, xp, scp):
+        # SciPy grey dilation can store 2 as True in a boolean array.
+        x = xp.array([1, 2], dtype=xp.uint8).view(bool)
+        structure = xp.array([True, False, False])
+        return scp.ndimage.white_tophat(x, structure=structure)
+
+    @testing.with_requires('scipy')
+    @testing.numpy_cupy_array_equal(scipy_name='scp')
+    def test_grey_dilation_boolean_sum(self, xp, scp):
+        x = xp.array([False, True, False])
+        structure = xp.ones(3, dtype=bool)
+        return scp.ndimage.grey_dilation(x, structure=structure).sum()
