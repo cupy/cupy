@@ -75,6 +75,30 @@ class TestHistogram(unittest.TestCase):
             x, bins, bins.size, weights, y)
         testing.assert_array_equal(counters, [0, 2, 0])
 
+    @testing.for_float_dtypes()
+    def test_histogram_nan_with_fixed_edges(self, dtype):
+        # Include endpoints and outliers as well as a heavily weighted NaN.
+        values = [-1, 0, 0.5, float('nan'), 1, 1.5, 2, 3]
+        weights = [7, 1, 2, 100, 3, 4, 5, 8]
+        cases = (
+            (2, (0, 2), None, False),
+            ([0, 1, 2], None, numpy.int32, False),
+            (2, (0, 2), numpy.float64, True),
+            ([0, 1, 2], None, numpy.complex128, False),
+        )
+        for bins, range_, weight_dtype, density in cases:
+            results = []
+            for xp in (numpy, cupy):
+                w = (None if weight_dtype is None else
+                     xp.asarray(weights, weight_dtype))
+                if weight_dtype == numpy.complex128:
+                    w = w * (1 + 2j)
+                results.append(xp.histogram(
+                    xp.asarray(values, dtype), bins=bins, range=range_,
+                    weights=w, density=density))
+            testing.assert_allclose(results[0][0], results[1][0])
+            testing.assert_array_equal(results[0][1], results[1][1])
+
     @testing.for_all_dtypes(no_bool=True, no_complex=True)
     @testing.numpy_cupy_allclose(atol=1e-7)
     def test_histogram(self, xp, dtype):
