@@ -230,6 +230,22 @@ class TestTwoArgumentDistribution(_TestDistributionsBase):
 class TestThreeArgumentDistributions(_TestDistributionsBase):
     tol = {numpy.float32: 2.22e-5, "default": 1e-8}
 
+    @testing.for_dtypes('fd')
+    @testing.numpy_cupy_allclose(atol=atol, rtol=rtol, scipy_name='scp')
+    def test_nrdtrimn(self, xp, scp, dtype):
+        p = xp.asarray([0, 0.01, 0.5, 0.9, 1, xp.nan], dtype=dtype)
+        std = xp.asarray([-1, 0, 0.5, 2], dtype=dtype)[:, None]
+        x = xp.asarray([-3, 0, 4], dtype=dtype)[:, None, None]
+        return scp.special.nrdtrimn(p, std, x)
+
+    @testing.for_dtypes('fd')
+    @testing.numpy_cupy_allclose(atol=atol, rtol=rtol, scipy_name='scp')
+    def test_nrdtrisd(self, xp, scp, dtype):
+        mn = xp.asarray([-1, 0, 2], dtype=dtype)[:, None, None]
+        p = xp.asarray([0, 0.01, 0.25, 0.9, 1, xp.nan], dtype=dtype)
+        x = xp.asarray([-3, 0, 4], dtype=dtype)[:, None]
+        return scp.special.nrdtrisd(mn, p, x)
+
     @pytest.mark.parametrize('function', ['fdtr', 'fdtrc',
                                           'fdtri', 'gdtr', 'gdtrc'])
     @testing.for_float_dtypes()
@@ -313,6 +329,9 @@ class TestThreeArgumentDistributions(_TestDistributionsBase):
          ('gdtr', (1, 1, 0), 0.0),
          ('gdtr', (1, 1, cupy.inf), 1.0),
          ('gdtrc', (1, 1, 0), 1.0),
+         ('nrdtrimn', (0.5, 2, 3), 3.0),
+         ('nrdtrisd', (0, 0.5, 1), cupy.inf),
+         ('nrdtrisd', (0, 0.5, 0), cupy.nan),
          ('bdtr', (1, 1, 0.5), 1.0),
          ('bdtrc', (1, 3, 0.5), 0.5),
          ('bdtri', (1, 3, 0.5), 0.5),

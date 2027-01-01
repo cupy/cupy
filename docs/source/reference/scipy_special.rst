@@ -59,6 +59,8 @@ Raw statistical functions
    log_ndtr
    ndtri
    ndtri_exp
+   nrdtrimn
+   nrdtrisd
    owens_t
    tklmbda
    logit
