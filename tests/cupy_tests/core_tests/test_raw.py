@@ -626,7 +626,7 @@ class TestRaw:
             # TODO(leofang): expose get_hipcc_path() to cupy.cuda?
             cc = cupy._environment.get_hipcc_path()
             arch = '-v'  # dummy
-            code = compiler._convert_to_hip_source(_test_source5, None, False)
+            code = compiler._convert_to_hip_source(_test_source5, False)
         # split() is needed because nvcc could come from the env var NVCC
         cmd = cc.split()
         thread_id = threading.get_ident()
